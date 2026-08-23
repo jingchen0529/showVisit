@@ -78,6 +78,27 @@ const showstartCategories = [
   '放克'
 ]
 const selectedShowstartCategory = ref('all')
+// 秀动动态元数据（真实调用后端接口获取，不硬编码）
+const showstartOptions = ref({ cities: [], styles: [] })
+const showstartOptionsLoaded = ref(false)
+const showstartDate = ref('') // 演出时间 YYYY-MM-DD，默认今天
+const todayStr = () => {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+showstartDate.value = todayStr()
+
+const showstartStyleList = computed(() => showstartOptions.value.styles || [])
+
+async function loadShowstartOptions() {
+  if (showstartOptionsLoaded.value) return
+  try {
+    showstartOptions.value = await api.getShowstartOptions()
+    showstartOptionsLoaded.value = true
+  } catch (e) {
+    toast.error('获取秀动分类失败：' + (e.message || e))
+  }
+}
 
 const damaiCategoryValue = computed(() =>
   selectedDamaiCategory.value === 'all' ? '' : selectedDamaiCategory.value
@@ -104,6 +125,7 @@ function setPlatformTab(tab) {
   } else if (tab === 'showstart') {
     selectedPlatformTab.value = tab
     selectedPlatforms.value = ['showstart']
+    loadShowstartOptions() // 切换到秀动时真实调用接口获取分类
   } else {
     selectedPlatformTab.value = tab
     selectedPlatforms.value = ['damai']
@@ -719,6 +741,8 @@ async function startCrawl() {
           : selectedPlatformTab.value === 'showstart'
             ? showstartCategoryValue.value
             : '',
+      site_id: '',
+      time_range: showstartDate.value,
       max_pages: maxPages,
       headed: true
     })
@@ -1050,31 +1074,34 @@ defineExpose({
               </Button>
             </div>
 
-            <div v-if="selectedPlatformTab === 'showstart'" class="mt-4 flex items-start gap-3">
-              <span class="text-xs font-bold text-slate-500 shrink-0 leading-8">分类：</span>
-              <div class="flex flex-wrap items-center gap-x-1.5 gap-y-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  class="h-8 px-3 text-xs font-semibold transition-colors cursor-pointer"
-                  :class="selectedShowstartCategory === 'all' ? 'text-white' : 'text-slate-700 hover:bg-slate-100'"
-                  :style="selectedShowstartCategory === 'all' ? { backgroundColor: 'var(--primary)' } : {}"
-                  @click="selectedShowstartCategory = 'all'"
-                >
-                  全部
-                </Button>
-                <Button
-                  v-for="category in showstartCategories"
-                  :key="category"
-                  type="button"
-                  variant="ghost"
-                  class="h-8 px-3 text-xs font-semibold transition-colors cursor-pointer"
-                  :class="selectedShowstartCategory === category ? 'text-white' : 'text-slate-700 hover:bg-slate-100'"
-                  :style="selectedShowstartCategory === category ? { backgroundColor: 'var(--primary)' } : {}"
-                  @click="selectedShowstartCategory = category"
-                >
-                  {{ category }}
-                </Button>
+            <div v-if="selectedPlatformTab === 'showstart'" class="mt-4 grid grid-cols-1 gap-3">
+              <!-- 演出风格 -->
+              <div class="rounded-2xl border border-slate-200/70 bg-white p-4 shadow-sm">
+                <div class="flex items-center gap-2 mb-3">
+                  <div class="w-1.5 h-4 rounded-full" :style="{ backgroundColor: 'var(--primary)' }"></div>
+                  <span class="text-xs font-bold text-slate-700">演出风格</span>
+                  <span class="text-[11px] text-slate-400">（秀动实时获取）</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    class="h-7 px-3 text-[11px] font-semibold rounded-lg transition-all duration-150 cursor-pointer"
+                    :class="selectedShowstartCategory === 'all' ? 'text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'"
+                    :style="selectedShowstartCategory === 'all' ? { backgroundColor: 'var(--primary)' } : {}"
+                    @click="selectedShowstartCategory = 'all'"
+                  >全部风格</Button>
+                  <Button
+                    v-for="style in showstartStyleList"
+                    :key="style.key"
+                    type="button"
+                    variant="ghost"
+                    class="h-7 px-3 text-[11px] font-semibold rounded-lg transition-all duration-150 cursor-pointer"
+                    :class="selectedShowstartCategory === style.name ? 'text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'"
+                    :style="selectedShowstartCategory === style.name ? { backgroundColor: 'var(--primary)' } : {}"
+                    @click="selectedShowstartCategory = style.name"
+                  >{{ style.name }}</Button>
+                </div>
               </div>
             </div>
 
