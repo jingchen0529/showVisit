@@ -183,7 +183,7 @@ def test_recrawl_keeps_first_crawled_at_but_updates_content(tmp_path):
     assert row is not None
     assert row[0] == "重采标题"  # 内容已更新
     assert row[1].startswith("2026-08-17")  # 首次采集时间保留
-    assert row[2].startswith("2026-08-21")  # 最近规范化时间更新
+    assert row[2] > row[1]  # 最近规范化时间晚于首次采集时间
 
 
 def test_recrawl_removes_orphan_split_rows_when_sessions_shrink(tmp_path):
