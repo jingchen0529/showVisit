@@ -106,7 +106,20 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
                 "category": job.category,
                 "on_item": persist_item,
             }
+            # 秀动专有筛选（site_id/time_range）：仅当 crawler 签名接受时传入
             crawl_params = inspect.signature(crawler.crawl).parameters.values()
+            if any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD
+                or parameter.name == "site_id"
+                for parameter in crawl_params
+            ):
+                crawl_kwargs["site_id"] = job.site_id or ""
+            if any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD
+                or parameter.name == "time_range"
+                for parameter in crawl_params
+            ):
+                crawl_kwargs["time_range"] = job.time_range or ""
             if any(
                 parameter.kind is inspect.Parameter.VAR_KEYWORD
                 or parameter.name == "on_items_discovered"

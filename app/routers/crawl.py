@@ -32,6 +32,9 @@ class CrawlRequest(BaseModel):
     keywords: Optional[list[str]] = None
     # 单平台分类；大麦对应 ctl，猫眼对应 categoryId，秀动对应 showStyle；空值表示全部分类。
     category: str = Field(default="", max_length=50)
+    # 秀动专有筛选（仅单源秀动任务生效）：音乐现场 siteId、演出时间 timeRange（YYYY-MM-DD）
+    site_id: str = Field(default="", max_length=30)
+    time_range: str = Field(default="", max_length=20)
     # 每个城市/关键词最多翻页数。
     # None / 0 = 不限制，跟大麦 totalPage 采完全部；正整数 = 硬上限。
     max_pages: Optional[int] = Field(default=None, ge=0, le=9999)
@@ -93,6 +96,9 @@ async def start_crawl(req: CrawlRequest) -> dict:
         category=category,
         max_pages=max_pages,
         enrich_detail=True,  # 详情补全固定开启，不由前端控制
+        # 秀动专有筛选仅在单源秀动任务时随 job 传递，多平台任务由 crawler 忽略
+        site_id=req.site_id.strip() if len(sources) == 1 else "",
+        time_range=req.time_range.strip() if len(sources) == 1 else "",
     )
 
     manager = get_job_manager()

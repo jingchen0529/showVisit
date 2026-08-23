@@ -149,6 +149,8 @@ class ShowstartCrawler(BaseCrawler):
         keywords: Sequence[str],
         max_pages: int,
         category: str = "",
+        site_id: str = "",
+        time_range: str = "",
         on_item: ItemCallback | None = None,
         on_items_discovered: ItemsCallback | None = None,
     ) -> list[RawShowItem]:
@@ -180,6 +182,8 @@ class ShowstartCrawler(BaseCrawler):
                             city_code=city_code,
                             show_style=show_style,
                             keyword=keyword,
+                            site_id=site_id,
+                            time_range=time_range,
                         )
                         records = page.get("result") or []
                         if not records:

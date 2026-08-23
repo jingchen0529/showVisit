@@ -95,6 +95,8 @@ async def test_crawler_maps_list_and_detail_and_emits_callbacks(monkeypatch):
             "city_code": "10",
             "show_style": "10",
             "keyword": "爵士",
+            "site_id": "",
+            "time_range": "",
         }
     ]
     assert emitted == items

@@ -155,6 +155,9 @@ class CrawlJob(BaseModel):
     # 单平台分类；大麦映射 ctl，猫眼映射 categoryId，秀动映射 showStyle；空字符串 = 全部分类。
     # 多平台任务不共享分类体系，必须为空。
     category: str = ""
+    # 秀动专有筛选（仅单源秀动任务生效）：音乐现场 siteId、演出时间 timeRange（YYYY-MM-DD）
+    site_id: str = ""
+    time_range: str = ""
     # 每个城市/关键词页数上限；0 = 不限制（跟列表 totalPage 采完）
     max_pages: int = 0
     # 列表拿到链接后是否再拉详情（场次/票档/场馆）
