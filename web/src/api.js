@@ -93,6 +93,14 @@ export const api = {
     return request(`/crawl/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
   },
 
+  // --- 秀动动态元数据（城市/风格/音乐现场） ---
+  getShowstartOptions() {
+    return request('/sources/showstart/options')
+  },
+  searchShowstartSites(keyword, cityCode = '') {
+    return request('/sources/showstart/sites' + qs({ keyword, city_code: cityCode }))
+  },
+
   // --- 系统设置 ---
   getSettings() {
     return request('/settings')
