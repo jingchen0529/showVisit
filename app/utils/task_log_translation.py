@@ -1047,6 +1047,10 @@ def translate_task_log(
             "本次未发现有效更新，已暂时跳过"
         )
 
+    # 调试日志直接透传，保留实际 URL / payload / 响应信息
+    if raw.startswith("秀动请求 ") or raw.startswith("秀动响应 "):
+        return raw
+
     if _CJK_RE.search(raw):
         translated = _translate_mixed_chinese(raw)
         if not _ENGLISH_WORD_RE.search(translated):

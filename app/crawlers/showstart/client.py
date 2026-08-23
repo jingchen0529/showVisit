@@ -121,13 +121,21 @@ class ShowstartClient:
             else ""
         )
         trace_id = self._make_nonce()
+        url = f"{_BASE_URL}/api{path}"
+        logger.info("秀动请求 %s 参数=%s", url, body_str)
         response = await self._client().post(
             f"/api{path}",
             content=body_str.encode("utf-8"),
             headers=self._headers(path, body_str, cusat, trace_id),
         )
         response.raise_for_status()
-        return response.json()
+        data = response.json()
+        state = data.get("state")
+        msg = data.get("msg")
+        result = data.get("result")
+        n = len(result) if isinstance(result, list) else (1 if isinstance(result, dict) else 0)
+        logger.info("秀动响应 %s 状态=%s 消息=%s 结果数=%s", path, state, msg, n)
+        return data
 
     @staticmethod
     def _is_success(response: dict[str, Any]) -> bool:
@@ -163,6 +171,11 @@ class ShowstartClient:
     async def list_params(self) -> list[dict[str, Any]]:
         return await self.post("/web/activity/list/params")
 
+    async def all_city(self) -> list[dict[str, Any]]:
+        """全量城市（含 nameEn/isHot 等展示元信息）。"""
+        result = await self.post("/web/city/allCity")
+        return list(result) if isinstance(result, list) else []
+
     async def activity_list(
         self,
         *,
@@ -171,6 +184,8 @@ class ShowstartClient:
         show_style: str = "",
         keyword: str = "",
         sort_type: str = "2",
+        site_id: str = "",
+        time_range: str = "",
     ) -> dict[str, Any]:
         payload = {
             "pageNo": str(page_no),
@@ -182,10 +197,24 @@ class ShowstartClient:
             payload["showStyle"] = show_style
         if keyword:
             payload["keyword"] = keyword
+        if site_id:
+            payload["siteId"] = site_id
+        if time_range:
+            payload["timeRange"] = time_range
         return await self.post("/web/activity/list", payload)
 
     async def activity_info(self, activity_id: str) -> dict[str, Any]:
         return await self.post("/web/activity/info", {"activityId": str(activity_id)})
+
+    async def site_search(self, keyword: str, city_code: str = "") -> list[dict[str, Any]]:
+        """搜索音乐现场（场地）。"""
+        payload: dict[str, str] = {"pageNo": "1", "pageSize": "20", "searchKeyword": keyword}
+        if city_code:
+            payload["cityCode"] = str(city_code)
+        result = await self.post("/web/site/list", payload)
+        if isinstance(result, dict):
+            return list(result.get("result") or [])
+        return []
 
     async def aclose(self) -> None:
         if self._owns_client and self._http_client is not None:
