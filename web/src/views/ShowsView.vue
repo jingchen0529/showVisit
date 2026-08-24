@@ -287,9 +287,12 @@ function formatSingleChip(val, index = 0) {
 }
 
 function parsePriceChips(priceVal) {
+  const UNAVAILABLE = '该渠道不支持购买'
+  if (String(priceVal || '').trim() === UNAVAILABLE) return [{ text: UNAVAILABLE, raw: true }]
   if (!priceVal) return [{ text: '暂无票价数据', raw: true }]
 
   let str = String(priceVal).trim()
+  if (str === UNAVAILABLE) return [{ text: UNAVAILABLE, raw: true }]
   if (!str || str === '[object Object]' || str === 'Object' || str === 'null' || str === 'undefined') {
     return [{ text: '暂无票价数据', raw: true }]
   }
@@ -804,6 +807,12 @@ function fmtPriceNum(p) {
  * 优先 sessions.ticket_tiers；其次 price.raw 已是 ladder；再回退 min|max。
  */
 function formatPriceLadder(row) {
+  const UNAVAILABLE = '该渠道不支持购买'
+  const price = row.price || {}
+  const rawDirect = String(price.raw || '').trim()
+  if (rawDirect === UNAVAILABLE || row.extras?.price_unavailable) return UNAVAILABLE
+  const rawExtra = String(row.extras?.price_raw || '').trim()
+  if (rawExtra === UNAVAILABLE) return UNAVAILABLE
   const nums = []
   for (const s of row.sessions || []) {
     for (const t of s.ticket_tiers || []) {
@@ -816,12 +825,11 @@ function formatPriceLadder(row) {
     const uniq = [...new Set(nums)].sort((a, b) => a - b)
     return uniq.map(fmtPriceNum).join('|')
   }
-  const price = row.price || {}
   const raw = String(price.raw || row.extras?.price_ladder || '').trim()
+  if (raw === UNAVAILABLE) return UNAVAILABLE
   if (raw.includes('|')) {
     return raw
   }
-  // 从 80-1080 / 80.00-1080.00 拆不出中间档，只能 min|max
   if (price.min_price != null && price.max_price != null) {
     if (price.min_price === price.max_price) return fmtPriceNum(price.min_price)
     return `${fmtPriceNum(price.min_price)}|${fmtPriceNum(price.max_price)}`

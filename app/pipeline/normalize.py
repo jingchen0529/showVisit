@@ -100,12 +100,16 @@ def format_price_ladder(prices: list[float]) -> str:
     return "|".join(_fmt_price_num(p) for p in uniq)
 
 
+PRICE_UNAVAILABLE_TEXT = "该渠道不支持购买"
+
+
 def build_price_range(
     *,
     tier_prices: list[float],
     price_raw: str,
 ) -> PriceRange:
-    """优先用票档全量价格拼 ladder；否则解析列表摘要区间。"""
+    if (price_raw or "").strip() == PRICE_UNAVAILABLE_TEXT:
+        return PriceRange(raw=PRICE_UNAVAILABLE_TEXT)
     if tier_prices:
         ladder = format_price_ladder(tier_prices)
         return PriceRange(
@@ -269,6 +273,8 @@ def normalize_one(raw: RawShowItem) -> Show | None:
             "start_time_raw": raw.start_time_raw,
             "price_raw": price.raw or raw.price_raw,
             "price_ladder": price.raw if "|" in (price.raw or "") else "",
+            "price_unavailable": bool(detail_blob.get("price_unavailable")),
+            "price_unavailable_reason": clean_text(str(detail_blob.get("price_unavailable_reason") or "")),
             "from_api": raw.raw_payload.get("from_api"),
             "detail_enriched": bool(detail_blob),
             "detail_complete": bool(detail_blob.get("detail_complete", bool(raw.sessions_raw))),

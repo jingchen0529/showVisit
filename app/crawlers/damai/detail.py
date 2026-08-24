@@ -95,8 +95,15 @@ class PcDetailSemanticError(DetailCompletenessError):
     """PC 返回可解析响应，但项目或场次语义不匹配；禁止移动端降级。"""
 
 
+PRICE_UNAVAILABLE_TEXT = "该渠道不支持购买"
+
+
 class PcDetailNoPriceError(DetailCompletenessError):
     """PC 详情完整且明确没有价格；这是唯一允许移动端降级的信号。"""
+
+    def __init__(self, message: str = "", *, detail: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.detail: dict[str, Any] | None = detail
 
 
 class PcDetailAppOnlyError(PcDetailNoPriceError):
@@ -1337,28 +1344,30 @@ def apply_detail_to_raw(item: RawShowItem, detail: dict[str, Any]) -> RawShowIte
     if detail.get("city") and not item.city:
         item.city = detail["city"]
 
-    # 全部票档价格升序去重 → 80|180|280
-    prices: list[float] = []
-    for s in sessions:
-        for t in s.get("ticket_tiers") or []:
-            p = t.get("price")
-            if isinstance(p, (int, float)):
-                prices.append(float(p))
-    if prices:
-        uniq = sorted(set(prices))
-        item.price_raw = "|".join(
-            str(int(p)) if float(p) == int(p) else str(p) for p in uniq
-        )
+    if detail.get("price_unavailable") or detail.get("price_range") == PRICE_UNAVAILABLE_TEXT:
+        item.price_raw = PRICE_UNAVAILABLE_TEXT
     else:
-        ladder = parse_price_text_to_ladder(str(detail.get("price_text") or ""))
-        if ladder:
-            item.price_raw = ladder
+        prices: list[float] = []
+        for s in sessions:
+            for t in s.get("ticket_tiers") or []:
+                p = t.get("price")
+                if isinstance(p, (int, float)):
+                    prices.append(float(p))
+        if prices:
+            uniq = sorted(set(prices))
+            item.price_raw = "|".join(
+                str(int(p)) if float(p) == int(p) else str(p) for p in uniq
+            )
         else:
-            pr = detail.get("price_range") or ""
-            if pr:
-                item.price_raw = (
-                    str(pr).replace("￥", "").replace("¥", "").replace(" ", "")
-                )
+            ladder = parse_price_text_to_ladder(str(detail.get("price_text") or ""))
+            if ladder:
+                item.price_raw = ladder
+            else:
+                pr = detail.get("price_range") or ""
+                if pr:
+                    item.price_raw = (
+                        str(pr).replace("￥", "").replace("¥", "").replace(" ", "")
+                    )
 
     # 主时间
     if sessions and not item.start_time_raw:
@@ -1394,6 +1403,8 @@ def apply_detail_to_raw(item: RawShowItem, detail: dict[str, Any]) -> RawShowIte
         "lat": detail.get("lat"),
         "lng": detail.get("lng"),
         "price_range": detail.get("price_range"),
+        "price_unavailable": bool(detail.get("price_unavailable")),
+        "price_unavailable_reason": detail.get("price_unavailable_reason") or "",
         "session_count": len(sessions),
         "detail_complete": bool(detail.get("detail_complete", sessions)),
         "calendar_date_count": int(detail.get("calendar_date_count") or 0),
@@ -2010,8 +2021,16 @@ async def enrich_item_detail(
                     static.get("_buy_btn_status"),
                     static.get("_buy_btn_origin"),
                 )
+                app_only_detail: dict[str, Any] = dict(static) if isinstance(static, dict) else {}
+                app_only_detail["price_range"] = PRICE_UNAVAILABLE_TEXT
+                app_only_detail["price_text"] = PRICE_UNAVAILABLE_TEXT
+                app_only_detail["price_unavailable_reason"] = "app_only"
+                app_only_detail["price_unavailable"] = True
+                app_only_detail["detail_complete"] = True
+                app_only_detail["detail_source"] = "damai_pc_app_only"
                 raise PcDetailAppOnlyError(
-                    f"大麦 PC 项目正常存在但仅支持 App 购买 item={item_id}"
+                    f"大麦 PC 项目正常存在但仅支持 App 购买 item={item_id}",
+                    detail=app_only_detail,
                 )
             raise PcDetailSemanticError(
                 "大麦 PC App 专购候选响应未通过项目与购买状态校验 "
@@ -2210,8 +2229,13 @@ async def enrich_item_detail(
             len(detail.get("sessions") or []),
             len(ticket_details_fetched),
         )
+        detail["price_range"] = PRICE_UNAVAILABLE_TEXT
+        detail["price_text"] = PRICE_UNAVAILABLE_TEXT
+        detail["price_unavailable_reason"] = "pc_no_price"
+        detail["price_unavailable"] = True
         raise PcDetailNoPriceError(
-            f"大麦 PC 详情已完整返回但未展示价格 item={item_id}"
+            f"大麦 PC 详情已完整返回但未展示价格 item={item_id}",
+            detail=detail,
         )
 
     logger.info(
@@ -2297,8 +2321,13 @@ async def enrich_item_mobile_detail(
             f"大麦移动端详情重试耗尽 item={item_id} attempts={request_attempts}"
         )
     detail = extract_detail_from_mobile(payload, expected_item_id=item_id)
-    if not detail.get("detail_complete") or not _detail_has_price(detail):
-        raise DetailCompletenessError(f"大麦移动端详情缺少场次或价格 item={item_id}")
+    if not detail.get("detail_complete"):
+        raise DetailCompletenessError(f"大麦移动端详情缺少场次 item={item_id}")
+    if not _detail_has_price(detail):
+        detail["price_range"] = PRICE_UNAVAILABLE_TEXT
+        detail["price_text"] = PRICE_UNAVAILABLE_TEXT
+        detail["price_unavailable_reason"] = "mobile_no_price"
+        detail["price_unavailable"] = True
 
     # 使用真正可访问的官方移动详情链接，避免保留会返回业务 404 的
     # PC 链接。
@@ -2398,14 +2427,39 @@ async def enrich_items_detail(
                     retry_delay_s=retry_delay_s,
                 )
             except Exception as mobile_error:  # noqa: BLE001
-                skipped += 1
-                logger.warning(
-                    "damai detail skipped item=%s reason=%s",
-                    item.source_id,
-                    mobile_error,
-                )
-                logger.info("damai detail progress %s/%s id=%s", idx, total, item.source_id)
-                continue
+                pc_detail = getattr(no_price_error, "detail", None)
+                if isinstance(pc_detail, dict) and pc_detail:
+                    pc_detail.setdefault("price_range", PRICE_UNAVAILABLE_TEXT)
+                    pc_detail.setdefault("price_text", PRICE_UNAVAILABLE_TEXT)
+                    pc_detail.setdefault("price_unavailable_reason", fallback_reason)
+                    pc_detail["price_unavailable"] = True
+                    try:
+                        enriched = apply_detail_to_raw(item, pc_detail)
+                        logger.info(
+                            "damai detail fallback to pc save item=%s reason=%s mobile_error=%s",
+                            item.source_id,
+                            fallback_reason,
+                            mobile_error,
+                        )
+                    except Exception as apply_error:  # noqa: BLE001
+                        skipped += 1
+                        logger.warning(
+                            "damai detail skipped item=%s reason=%s apply_error=%s",
+                            item.source_id,
+                            mobile_error,
+                            apply_error,
+                        )
+                        logger.info("damai detail progress %s/%s id=%s", idx, total, item.source_id)
+                        continue
+                else:
+                    skipped += 1
+                    logger.warning(
+                        "damai detail skipped item=%s reason=%s",
+                        item.source_id,
+                        mobile_error,
+                    )
+                    logger.info("damai detail progress %s/%s id=%s", idx, total, item.source_id)
+                    continue
         except (PcDetailRetryableError, PcDetailCircuitOpenError) as pc_error:
             logger.error(
                 "damai pc detail batch suspended item=%s progress=%s/%s reason=%s",
