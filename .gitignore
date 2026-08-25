@@ -3,6 +3,9 @@ node_modules/
 
 # --- python ---
 .venv/
+.omo/
+.playwright-mcp/
+packaging/*
 venv/
 __pycache__/
 *.py[cod]

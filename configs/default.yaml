@@ -25,9 +25,12 @@ crawl:
   - 北京
   - 上海
   keywords: []
-  max_pages: 3
+  # 0 = follow the list API's totalPage and collect all pages.
+  max_pages: 0
   request_delay_seconds: 1.5
   scroll_pause_ms: 800
+  # searchajax 某页再次命中验证时，最多重新验证并重放 3 次。
+  search_captcha_retries: 3
   enrich_detail: true
   # subpage 全局最小间隔（秒），实际会再加 0～25% 随机抖动。
   detail_delay_seconds: 1.5

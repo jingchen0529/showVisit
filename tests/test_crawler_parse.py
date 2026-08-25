@@ -42,7 +42,7 @@ def _page_with_api(*responses):
         url="https://search.damai.cn/search.htm",
         context=SimpleNamespace(request=SimpleNamespace(get=request_get)),
         evaluate=AsyncMock(
-            side_effect=AssertionError("searchajax must not use the page execution context")
+            side_effect=RuntimeError("page execution context unavailable")
         ),
         wait_for_timeout=AsyncMock(),
     )
@@ -266,7 +266,9 @@ async def test_damai_maybe_solve_passes_early_payload_hint():
 
 @pytest.mark.asyncio
 async def test_damai_punish_navigation_does_not_solve_twice():
-    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    cfg = AppConfig()
+    cfg.crawl.search_captcha_retries = 1
+    crawler = DamaiCrawler(_DummySession(), cfg)  # type: ignore[arg-type]
     crawler.goto = AsyncMock(return_value=None)  # type: ignore[method-assign]
     crawler._fetch_search_ajax = AsyncMock(  # type: ignore[method-assign]
         return_value={"ret": ["FAIL_SYS_USER_VALIDATE"], "data": {"url": "https://x/punish"}}
@@ -393,7 +395,7 @@ async def test_damai_later_searchajax_failure_does_not_return_partial_results():
         await crawler._crawl_city_keyword(page, "上海", "", 3)
 
     assert page.context.request.get.await_count == 2
-    assert page.evaluate.await_count == 0
+    assert page.evaluate.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -409,7 +411,76 @@ async def test_damai_fetch_helper_raises_typed_error_for_non_json_payload():
 
 
 @pytest.mark.asyncio
-async def test_damai_searchajax_does_not_depend_on_page_execution_context():
+async def test_damai_searchajax_prefers_page_fetch():
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    payload = {
+        "pageData": {
+            "totalPage": 5,
+            "resultData": [{"projectid": "page-5", "nameNoHtml": "赵雷演唱会"}],
+        }
+    }
+    page = SimpleNamespace(
+        evaluate=AsyncMock(
+            return_value={
+                "status": 200,
+                "ok": True,
+                "url": "https://search.damai.cn/searchajax.html",
+                "parsed": True,
+                "json": payload,
+                "body": "",
+                "contentType": "application/json",
+            }
+        ),
+        context=SimpleNamespace(
+            request=SimpleNamespace(
+                get=AsyncMock(side_effect=AssertionError("fallback must stay unused"))
+            )
+        ),
+    )
+
+    out = await crawler._fetch_search_ajax(
+        page, city="北京", keyword="", page_no=5, category="演唱会"
+    )
+
+    assert out == payload
+    assert page.evaluate.await_count == 1
+    assert page.context.request.get.await_count == 0
+    args = page.evaluate.await_args.args[1]
+    assert "currPage=5" in args["url"]
+    assert "%E5%8C%97%E4%BA%AC" in args["url"]
+    assert "%E6%BC%94%E5%94%B1%E4%BC%9A" in args["url"]
+
+
+@pytest.mark.asyncio
+async def test_damai_captcha_payload_is_consumed_once():
+    from app.crawlers.damai.fruit_slider import CaptchaPayload
+
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    hint = CaptchaPayload(
+        encrypt_token="tok",
+        image_data=b"\xff\xd8\xff" + b"\x00" * 200,
+        ques=b"\x89PNG\r\n\x1a\n" + b"\x00" * 100,
+    )
+    crawler._early_payloads = [hint]
+    crawler.captcha.ensure_cleared = AsyncMock(
+        return_value=CaptchaSolveResult(
+            ok=True,
+            method="fruit_slider:provider",
+            message="ok",
+        )
+    )
+    page = SimpleNamespace(wait_for_timeout=AsyncMock())
+
+    assert await crawler._maybe_solve_captcha(page) is True  # type: ignore[arg-type]
+    assert await crawler._maybe_solve_captcha(page) is True  # type: ignore[arg-type]
+
+    calls = crawler.captcha.ensure_cleared.await_args_list
+    assert calls[0].kwargs["payload_hint"] is hint
+    assert calls[1].kwargs["payload_hint"] is None
+
+
+@pytest.mark.asyncio
+async def test_damai_searchajax_falls_back_when_page_execution_context_is_unavailable():
     crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
     crawler.goto = AsyncMock(return_value=None)  # type: ignore[method-assign]
     payload = {
@@ -424,7 +495,7 @@ async def test_damai_searchajax_does_not_depend_on_page_execution_context():
     items = await crawler._crawl_city_keyword(page, "北京", "", 1)
 
     assert [item.source_id for item in items] == ["nav-1"]
-    assert page.evaluate.await_count == 0
+    assert page.evaluate.await_count == 1
     response.dispose.assert_awaited_once()
     request_kwargs = page.context.request.get.await_args.kwargs
     assert request_kwargs["max_redirects"] == 0
@@ -459,7 +530,7 @@ async def test_damai_searchajax_challenge_redirect_uses_existing_solver_flow():
     assert crawler.goto.await_args_list[1].args[1].startswith(
         "https://risk.damai.cn/punish"
     )
-    assert page.evaluate.await_count == 0
+    assert page.evaluate.await_count == 2
     challenge.dispose.assert_awaited_once()
     success.dispose.assert_awaited_once()
 
@@ -519,6 +590,53 @@ async def test_damai_deduplicates_projects_before_detail_fetch(monkeypatch):
         "音乐会",
         "音乐会",
     ]
+
+
+@pytest.mark.asyncio
+async def test_damai_detail_skip_keeps_list_item_in_crawler_result(monkeypatch):
+    import app.crawlers.damai.crawler as crawler_module
+
+    @asynccontextmanager
+    async def page_context():
+        yield object()
+
+    session = SimpleNamespace(page=page_context)
+    cfg = AppConfig()
+    cfg.crawl.request_delay_seconds = 0
+    crawler = DamaiCrawler(session, cfg)  # type: ignore[arg-type]
+    first = crawler._record_to_raw(
+        {"projectid": "done", "name": "详情成功项目"}, city="北京", from_api=True
+    )
+    pending = crawler._record_to_raw(
+        {"projectid": "pending", "name": "详情待补项目"}, city="北京", from_api=True
+    )
+    assert first is not None and pending is not None
+    crawler._crawl_city_keyword = AsyncMock(  # type: ignore[method-assign]
+        return_value=[first, pending]
+    )
+
+    async def fake_enrich(_page, items, **_kwargs):
+        items[0].sessions_raw = [
+            {
+                "id": "s1",
+                "start_time": "2026-09-01 19:30",
+                "date_key": "20260901",
+            }
+        ]
+        return [items[0]]
+
+    monkeypatch.setattr(crawler_module, "enrich_items_detail", fake_enrich)
+
+    items = await crawler.crawl(
+        cities=["北京"],
+        keywords=[],
+        max_pages=1,
+        category="演唱会",
+    )
+
+    assert [item.source_id for item in items] == ["done", "pending"]
+    assert len(items[0].sessions_raw) == 1
+    assert items[1].sessions_raw == []
 
 
 def test_damai_city_matches_normalizes_suffix():

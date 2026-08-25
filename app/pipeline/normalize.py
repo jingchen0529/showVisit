@@ -278,6 +278,10 @@ def normalize_one(raw: RawShowItem) -> Show | None:
             "from_api": raw.raw_payload.get("from_api"),
             "detail_enriched": bool(detail_blob),
             "detail_complete": bool(detail_blob.get("detail_complete", bool(raw.sessions_raw))),
+            "detail_pending": bool(
+                raw.source.value == "damai"
+                and not detail_blob.get("detail_complete", bool(raw.sessions_raw))
+            ),
             "calendar_date_count": int(detail_blob.get("calendar_date_count") or 0),
             "calendar_dates_fetched": int(detail_blob.get("calendar_dates_fetched") or 0),
             "calendar_dates_failed": detail_blob.get("calendar_dates_failed") or [],

@@ -2,7 +2,8 @@
 
 策略特点：
 - 列表数据走 search.damai.cn/searchajax.html（pageData.resultData）
-- 先打开一次 search.htm 建会话/cookie，再用 BrowserContext.request 翻页
+- 先打开一次 search.htm 建会话/cookie，再优先用页面内 fetch 翻页
+- 页面内 fetch 失败时才回退 BrowserContext.request，保留风控诊断能力
 - 命中 FAIL_SYS_USER_VALIDATE / 水果滑块时调用 captcha solver，同页重试
 - 首屏接口成功但无记录时回退 DOM 卡片解析
 """
@@ -89,6 +90,22 @@ class DamaiCrawler(BaseCrawler):
         seen_projects: set[str] = set()
         kw_list = list(keywords) if keywords else [""]
 
+        async def remember_discovered(batch: list[RawShowItem]) -> None:
+            """全局去重并立即交给编排层保存，避免后续页/详情失败丢列表。"""
+            fresh: list[RawShowItem] = []
+            for item in batch:
+                key = item.source_id or item.url
+                if key and key in seen_projects:
+                    continue
+                if key:
+                    seen_projects.add(key)
+                items.append(item)
+                fresh.append(item)
+            if fresh and on_items_discovered is not None:
+                discovered_result = on_items_discovered(fresh)
+                if inspect.isawaitable(discovered_result):
+                    await discovered_result
+
         async with self.session.page() as page:
             for city in cities:
                 for keyword in kw_list:
@@ -101,25 +118,19 @@ class DamaiCrawler(BaseCrawler):
                         pages_label,
                     )
                     page_items = await self._crawl_city_keyword(
-                        page, city, keyword, max_pages, category
+                        page,
+                        city,
+                        keyword,
+                        max_pages,
+                        category,
+                        on_items_discovered=remember_discovered,
                     )
-                    # 同一项目可能同时命中多个关键词、城市入口或翻页响应。详情只拉一次，
-                    # 展示条数由真实场次决定，不由列表接口重复返回次数决定。
-                    for item in page_items:
-                        key = item.source_id or item.url
-                        if key and key in seen_projects:
-                            continue
-                        if key:
-                            seen_projects.add(key)
-                        items.append(item)
+                    # 测试替身或旧实现可能没有逐页调用 callback；返回值再兜底一次。
+                    await remember_discovered(page_items)
                     await self._delay()
 
             # 列表完成后：用同一浏览器上下文拉 subpage，补全场次/票档/场馆
             if items and self._should_enrich_detail():
-                if on_items_discovered is not None:
-                    discovered_result = on_items_discovered(items)
-                    if inspect.isawaitable(discovered_result):
-                        await discovered_result
                 self.log.info("damai detail enrich start count=%s", len(items))
                 raw_delay = getattr(self.config.crawl, "detail_delay_seconds", 1.5)
                 delay = float(raw_delay) if raw_delay is not None else 1.5
@@ -182,7 +193,7 @@ class DamaiCrawler(BaseCrawler):
                         2,
                     )
                 )
-                items = await enrich_items_detail(
+                enriched_items = await enrich_items_detail(
                     page,
                     items,
                     delay_s=delay,
@@ -199,8 +210,20 @@ class DamaiCrawler(BaseCrawler):
                     checkpoint_path=paths.data_dir() / "damai_detail_checkpoint.json",
                     on_item=on_item,
                 )
+                # 详情通道可能只返回成功项目；列表发现本身仍是有效采集结果，
+                # 不能因此从 crawler 返回值和任务统计中消失。成功详情按同键覆盖，
+                # 未成功项目保留列表字段并由存储层标记 detail_pending。
+                enriched_by_key = {
+                    (item.source_id or item.url): item for item in enriched_items
+                }
+                items = [
+                    enriched_by_key.get(item.source_id or item.url, item)
+                    for item in items
+                ]
                 self.log.info(
-                    "damai detail enrich done with_sessions=%s",
+                    "damai detail enrich done success=%s pending=%s with_sessions=%s",
+                    len(enriched_items),
+                    len(items) - len(enriched_items),
                     sum(1 for i in items if i.sessions_raw),
                 )
             elif on_item is not None:
@@ -224,7 +247,7 @@ class DamaiCrawler(BaseCrawler):
         """
         self.log.debug("goto %s", url)
         await page.goto(url, wait_until=wait_until)
-        hint = self._latest_early_payload()
+        hint = self._consume_early_payload()
         if hint is not None:
             self.log.info(
                 "damai early captcha payload ready image=%sB ques=%sB token=%s",
@@ -270,9 +293,14 @@ class DamaiCrawler(BaseCrawler):
                 f"unexpected destination after search recovery: {page.url}"
             )
 
-    def _latest_early_payload(self) -> CaptchaPayload | None:
-        early = getattr(self, "_early_payloads", None) or []
-        return early[-1] if early else None
+    def _consume_early_payload(self) -> CaptchaPayload | None:
+        """取出当前题并清空缓存，禁止把上一题图片复用于下一次验证。"""
+        early = getattr(self, "_early_payloads", None)
+        if not early:
+            return None
+        hint = early[-1]
+        early.clear()
+        return hint
 
     async def _attach_early_payload_listener(self, page: Page) -> Any:
         """在导航前挂 newslidecaptcha 监听；测试用假 page 无 on 时跳过。"""
@@ -298,6 +326,7 @@ class DamaiCrawler(BaseCrawler):
         keyword: str,
         max_pages: int,
         category: str = "",
+        on_items_discovered: ItemsCallback | None = None,
     ) -> list[RawShowItem]:
         """search.htm 建会话 → searchajax 翻页 → 风控时过验证后从当前页重试。"""
         collected: list[RawShowItem] = []
@@ -306,7 +335,13 @@ class DamaiCrawler(BaseCrawler):
         detach_early = await self._attach_early_payload_listener(page)
         try:
             return await self._crawl_city_keyword_body(
-                page, city, keyword, max_pages, collected, category
+                page,
+                city,
+                keyword,
+                max_pages,
+                collected,
+                category,
+                on_items_discovered=on_items_discovered,
             )
         finally:
             try:
@@ -323,6 +358,7 @@ class DamaiCrawler(BaseCrawler):
         max_pages: int,
         collected: list[RawShowItem],
         category: str = "",
+        on_items_discovered: ItemsCallback | None = None,
     ) -> list[RawShowItem]:
         # 1) 打开搜索页一次，建立 XSRF / 站点 cookie（会顺带打一发 currPage=1）
         entry = self._build_search_url(city, keyword, 1, category)
@@ -349,7 +385,12 @@ class DamaiCrawler(BaseCrawler):
         await page.wait_for_timeout(1200)
 
         captcha_retries = 0
-        max_captcha_retries = 1
+        raw_captcha_retries = getattr(
+            self.config.crawl,
+            "search_captcha_retries",
+            3,
+        )
+        max_captcha_retries = max(1, int(raw_captcha_retries or 3))
         page_no = 1
         # max_pages<=0：不设硬上限，以大麦 totalPage / 空页为准
         page_cap = max_pages if max_pages and max_pages > 0 else None
@@ -461,6 +502,10 @@ class DamaiCrawler(BaseCrawler):
                 break
 
             collected.extend(batch)
+            if on_items_discovered is not None:
+                discovered_result = on_items_discovered(batch)
+                if inspect.isawaitable(discovered_result):
+                    await discovered_result
             total_page = None
             if isinstance(payload, dict):
                 pd = payload.get("pageData") or {}
@@ -492,13 +537,119 @@ class DamaiCrawler(BaseCrawler):
         category: str = "",
         timeout_ms: int = 12000,
     ) -> dict[str, Any] | list[Any]:
-        """通过 BrowserContext.request 请求 searchajax（共享浏览器 cookie）。
+        """优先从真实 search 页面内 fetch，失败时回退独立 request context。
 
-        请求不依赖页面 JS execution context，因此页面刷新或风控导航不会中断它。
-        禁止自动跟随重定向，以便把 punish/captcha Location 交给现有验证码流程。
+        页面内请求会自然携带 Chromium 的真实 UA / client hints / fetch metadata，
+        与已经验证成功的线上探针保持一致。独立 request context 仅用于页面上下文
+        临时不可用或 CORS/导航异常时的兜底，并继续负责识别 302 punish。
         """
         url = self._build_ajax_url(city, keyword, page_no, category)
         referer = self._build_search_url(city, keyword, 1, category)
+        try:
+            return await self._fetch_search_ajax_in_page(
+                page,
+                url=url,
+                timeout_ms=timeout_ms,
+            )
+        except _SearchAjaxError as page_error:
+            self.log.warning(
+                "damai page fetch failed page=%s; fallback context request: %s",
+                page_no,
+                page_error,
+            )
+
+        try:
+            return await self._fetch_search_ajax_context(
+                page,
+                url=url,
+                referer=referer,
+                timeout_ms=timeout_ms,
+            )
+        except _SearchAjaxError as context_error:
+            raise _SearchAjaxError(
+                f"page fetch failed; context fallback failed: {context_error}"
+            ) from context_error
+
+    async def _fetch_search_ajax_in_page(
+        self,
+        page: Page,
+        *,
+        url: str,
+        timeout_ms: int,
+    ) -> dict[str, Any] | list[Any]:
+        try:
+            result = await page.evaluate(
+                """async ({url, timeoutMs}) => {
+                      const ctrl = new AbortController();
+                      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+                      try {
+                        const response = await fetch(url, {
+                          credentials: 'include',
+                          cache: 'no-store',
+                          signal: ctrl.signal,
+                          headers: {
+                            'Accept': 'application/json, text/javascript, */*; q=0.01',
+                            'X-Requested-With': 'XMLHttpRequest'
+                          }
+                        });
+                        const body = await response.text();
+                        let parsed = false;
+                        let json = null;
+                        try {
+                          json = JSON.parse(body);
+                          parsed = true;
+                        } catch (_) {}
+                        return {
+                          status: response.status,
+                          ok: response.ok,
+                          url: response.url,
+                          redirected: response.redirected,
+                          contentType: response.headers.get('content-type') || '',
+                          parsed,
+                          json,
+                          body: parsed ? '' : body.slice(0, 4000)
+                        };
+                      } finally {
+                        clearTimeout(timer);
+                      }
+                }""",
+                {"url": url, "timeoutMs": timeout_ms},
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise _SearchAjaxError(f"page fetch failed: {str(exc)[:240]}") from exc
+
+        if not isinstance(result, dict):
+            raise _SearchAjaxError("page fetch returned invalid envelope")
+
+        response_url = str(result.get("url") or url)
+        body = str(result.get("body") or "")
+        challenge_url = self._challenge_url_from_response(response_url, {}, body)
+        if challenge_url:
+            return {
+                "ret": ["FAIL_SYS_USER_VALIDATE"],
+                "data": {"url": challenge_url},
+            }
+
+        raw = result.get("json") if result.get("parsed") else None
+        if isinstance(raw, (dict, list)):
+            return raw
+
+        status = int(result.get("status") or 0)
+        if not bool(result.get("ok")):
+            raise _SearchAjaxError(f"page fetch http status={status}")
+        content_type = str(result.get("contentType") or "unknown")
+        raise _SearchAjaxError(
+            f"page fetch non-json response status={status} content-type={content_type[:80]}"
+        )
+
+    async def _fetch_search_ajax_context(
+        self,
+        page: Page,
+        *,
+        url: str,
+        referer: str,
+        timeout_ms: int,
+    ) -> dict[str, Any] | list[Any]:
         configured_ua = str(getattr(self.config.browser, "user_agent", "") or "").strip()
         user_agent = (configured_ua or DAMAI_DESKTOP_UA).replace("HeadlessChrome", "Chrome")
         response = None
@@ -577,7 +728,7 @@ class DamaiCrawler(BaseCrawler):
         return None
 
     async def _maybe_solve_captcha(self, page: Page) -> bool:
-        hint = self._latest_early_payload()
+        hint = self._consume_early_payload()
         if hint is not None:
             self.log.info(
                 "damai solve with early payload image=%sB ques=%sB",

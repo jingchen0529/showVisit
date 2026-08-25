@@ -71,9 +71,12 @@ class PlatformCaptchaOverride(BaseModel):
 class CrawlConfig(BaseModel):
     cities: list[str] = Field(default_factory=lambda: ["北京", "上海"])
     keywords: list[str] = Field(default_factory=list)
-    max_pages: int = 3
+    # 0 = follow each source's reported total pages; a positive value is a hard cap.
+    max_pages: int = 0
     request_delay_seconds: float = 1.5
     scroll_pause_ms: int = 800
+    # 单页 searchajax 命中验证后允许重新验证并重放当前页的次数。
+    search_captcha_retries: int = Field(default=3, ge=1, le=8)
     # 列表后是否补全详情（场次/票档/场馆）
     enrich_detail: bool = True
     # subpage 全局最小请求间隔；带 0～25% 抖动，避免长档期形成突发流量。

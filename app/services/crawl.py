@@ -56,14 +56,22 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
                 run_config.crawl.enrich_detail = bool(job.enrich_detail)
 
             async def persist_discovered(items: list[RawShowItem]) -> None:
-                """详情开始前持久化列表；异常退出后可从 base 整项补跑。"""
+                """列表一发现就进入 raw + shows；详情成功后再按同键覆盖。"""
                 for discovered in items:
                     raw_checkpoint[raw_key(discovered)] = discovered
-                storage.save_raw(list(raw_checkpoint.values()))
+                if (config.storage.backend or "").lower() == "json":
+                    raw_snapshot = list(raw_checkpoint.values())
+                    show_snapshot = normalize_items(raw_snapshot, config.pipeline)
+                else:
+                    raw_snapshot = items
+                    show_snapshot = normalize_items(items, config.pipeline)
+                storage.save_raw(raw_snapshot)
+                storage.save_shows(show_snapshot)
                 logger.info(
-                    "source %s list checkpoint persisted projects=%s",
+                    "source %s list checkpoint persisted projects=%s pending_rows=%s",
                     src.value,
                     len(items),
+                    len(show_snapshot),
                 )
 
             async def persist_item(item: RawShowItem) -> None:
@@ -84,7 +92,7 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
                 storage.save_raw(raw_snapshot)
                 show_snapshot = (
                     normalize_items(
-                        list(completed_checkpoint.values()),
+                        list(raw_checkpoint.values()),
                         config.pipeline,
                     )
                     if (config.storage.backend or "").lower() == "json"
@@ -164,9 +172,10 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
             logger.exception("crawler failed: %s", msg)
             result.errors.append(msg)
 
-    # crawler 在某个后续项目触发熔断时不会正常 return；此前通过 on_item
-    # 流式落库的完整项目仍应进入本次结果和最终 JSON 快照。
-    merged_completed = dict(completed_checkpoint)
+    # crawler 在后续页或详情阶段中断时，已经发现的列表项目仍是有效采集结果；
+    # 完整详情按同键覆盖列表版本，未完成项目保留 detail_complete=false。
+    merged_completed = dict(raw_checkpoint)
+    merged_completed.update(completed_checkpoint)
     for item in raw_all:
         merged_completed[raw_key(item)] = item
     raw_all = list(merged_completed.values())

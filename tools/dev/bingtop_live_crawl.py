@@ -3,7 +3,10 @@
 
 用法:
   source .venv/bin/activate
-  python scripts/bingtop_live_crawl.py [--start 16] [--end 40] [--headless]
+  python tools/dev/bingtop_live_crawl.py [--start 16] [--end 40] [--headless]
+  python tools/dev/bingtop_live_crawl.py --start 1 --end 10 \
+    --city 北京 --category 演唱会 \
+    --out data/damai_beijing_concert_p1-10.json --headless
 
 默认开启 DAXI_CAPTCHA_PROBE=1，每轮拖动后落盘：
   data/captcha_probe/bingtop_live/last_compare.png   # 对照图
@@ -23,8 +26,9 @@ import os
 import sys
 import time
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
-_ROOT = Path(__file__).resolve().parents[1]
+_ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
@@ -46,7 +50,6 @@ from app.crawlers.damai.fruit_slider import (  # noqa: E402
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bingtop_live")
 OUT = Path("data/captcha_probe/bingtop_live")
-MERGED = Path("data/damai_search_items_merged.json")
 
 
 def _kid(it: dict) -> str:
@@ -87,6 +90,10 @@ async def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", type=int, default=16)
     ap.add_argument("--end", type=int, default=40)
+    ap.add_argument("--city", default="", help="城市筛选，例如 北京")
+    ap.add_argument("--category", default="", help="大麦一级分类，例如 演唱会")
+    ap.add_argument("--keyword", default="", help="可选关键词；本次列表抓取留空")
+    ap.add_argument("--out", default="", help="逐页结果 JSON 输出路径")
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--max-solves", type=int, default=3)
     ap.add_argument(
@@ -163,8 +170,18 @@ async def main() -> None:
 
         log.info("goto search.htm")
         try:
+            entry_params = {
+                "order": "1",
+                "cty": args.city or "",
+                "ctl": args.category or "",
+                "currPage": "1",
+                "keyword": args.keyword or "",
+            }
+            entry = "https://search.damai.cn/search.htm?" + urlencode(
+                entry_params, quote_via=quote
+            )
             await page.goto(
-                "https://search.damai.cn/search.htm?order=1",
+                entry,
                 wait_until="domcontentloaded",
                 timeout=35000,
             )
@@ -175,8 +192,15 @@ async def main() -> None:
         async def fetch_page(n: int) -> dict:
             return await asyncio.wait_for(
                 page.evaluate(
-                    """async (n) => {
-                      const url = 'https://search.damai.cn/searchajax.html?keyword=&cty=&ctl=&sctl=&tsg=0&st=&et=&order=1&pageSize=30&currPage=' + n + '&tn=';
+                    """async ({n, city, category, keyword}) => {
+                      const params = new URLSearchParams({
+                        keyword: keyword || '',
+                        cty: city || '',
+                        ctl: category || '',
+                        sctl: '', tsg: '0', st: '', et: '', order: '1',
+                        pageSize: '30', currPage: String(n), tn: ''
+                      });
+                      const url = 'https://search.damai.cn/searchajax.html?' + params.toString();
                       const ctrl = new AbortController();
                       const timer = setTimeout(() => ctrl.abort(), 12000);
                       try {
@@ -196,7 +220,12 @@ async def main() -> None:
                         clearTimeout(timer);
                       }
                     }""",
-                    n,
+                    {
+                        "n": n,
+                        "city": args.city,
+                        "category": args.category,
+                        "keyword": args.keyword,
+                    },
                 ),
                 timeout=18.0,
             )
@@ -311,50 +340,59 @@ async def main() -> None:
             await page.wait_for_timeout(180)
 
         detach()
-        # merge
-        old = json.loads(MERGED.read_text()) if MERGED.exists() else {"items": [], "pages_ok": []}
-        items = list(old.get("items") or [])
-        seen = {_kid(x) for x in items if _kid(x)}
-        pages = set(old.get("pages_ok") or [])
-        added = 0
+        # Keep this run isolated.  The existing merged file contains results
+        # from unrelated searches and must not be polluted by this query.
+        raw_items = []
+        seen: set[str] = set()
+        items = []
         for pk, its in results["items"].items():
-            pages.add(int(pk))
             for it in its:
                 k = _kid(it)
-                if k and k not in seen:
-                    seen.add(k)
-                    items.append(it)
-                    added += 1
+                raw_items.append({"page": int(pk), **it})
+                if not k or k not in seen:
+                    if k:
+                        seen.add(k)
+                    items.append({"page": int(pk), **it})
+
         out = {
-            "pages_ok": sorted(pages),
-            "count": len(items),
-            "items": items,
-            "last_run": {
-                "pages_ok": results["pages_ok"],
-                "added": added,
-                "solves": results["solves"],
+            "query": {
+                "city": args.city,
+                "category": args.category,
+                "keyword": args.keyword,
+                "start": args.start,
+                "end": args.end,
             },
+            "pages_ok": results["pages_ok"],
+            "blocked": results["blocked"],
+            "solves": results["solves"],
+            "count_before_dedupe": len(raw_items),
+            "count_after_dedupe": len(items),
+            "items": items,
         }
-        MERGED.write_text(json.dumps(out, ensure_ascii=False, indent=2))
+        page_out = Path(args.out) if args.out else Path("data/damai_beijing_concert_p1-10.json")
+        page_out.parent.mkdir(parents=True, exist_ok=True)
+        page_out.write_text(json.dumps(out, ensure_ascii=False, indent=2))
         (OUT / "run_meta.json").write_text(
             json.dumps(
                 {
                     "pages_ok": results["pages_ok"],
-                    "added": added,
                     "solves": results["solves"],
                     "blocked": results["blocked"][-5:],
-                    "total": len(items),
+                    "count_before_dedupe": len(raw_items),
+                    "count_after_dedupe": len(items),
+                    "page_out": str(page_out),
                 },
                 ensure_ascii=False,
                 indent=2,
             )
         )
         log.info(
-            "DONE run_pages=%s added=%s total=%s solves=%s",
+            "DONE run_pages=%s count_before_dedupe=%s count_after_dedupe=%s solves=%s page_out=%s",
             results["pages_ok"],
-            added,
+            len(raw_items),
             len(items),
             results["solves"],
+            page_out,
         )
         if cfg.captcha.persist_cookies and any(s.get("ok") for s in results["solves"]):
             await save_storage_state(ctx, storage_path)

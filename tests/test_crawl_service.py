@@ -209,15 +209,23 @@ async def test_run_crawl_keeps_discovered_list_checkpoint_when_detail_stops(
     result = await crawl_service.run_crawl(job, config)
 
     assert result.errors == ["damai: PC detail circuit open"]
-    assert result.raw_count == 1
-    assert result.show_count == 1
-    assert result.by_source == {"damai": 1}
+    assert result.raw_count == 2
+    assert result.show_count == 2
+    assert result.by_source == {"damai": 2}
     with sqlite3.connect(config.storage.db_path) as conn:
         rows = conn.execute(
             "SELECT source_id, payload FROM raw_items ORDER BY source_id"
         ).fetchall()
         assert [row[0] for row in rows] == ["1007108168970", "2"]
-        assert conn.execute("SELECT COUNT(*) FROM shows").fetchone()[0] == 1
+        show_rows = conn.execute(
+            "SELECT source_id, payload FROM shows ORDER BY source_id"
+        ).fetchall()
+        assert [row[0] for row in show_rows] == ["1007108168970", "2"]
+        pending = {
+            row[0]: bool(__import__("json").loads(row[1])["extras"]["detail_pending"])
+            for row in show_rows
+        }
+        assert pending == {"1007108168970": False, "2": True}
 
 
 @pytest.mark.asyncio
@@ -274,4 +282,9 @@ async def test_json_snapshots_survive_cancellation_during_detail(monkeypatch, tm
     raw_payload = json.loads((tmp_path / "raw_items.json").read_text(encoding="utf-8"))
     show_payload = json.loads((tmp_path / "shows.json").read_text(encoding="utf-8"))
     assert {item["source_id"] for item in raw_payload} == {"done", "pending"}
-    assert [show["source_id"] for show in show_payload] == ["done"]
+    assert {show["source_id"] for show in show_payload} == {"done", "pending"}
+    pending_by_id = {
+        show["source_id"]: bool(show["extras"]["detail_pending"])
+        for show in show_payload
+    }
+    assert pending_by_id == {"done": False, "pending": True}
