@@ -119,6 +119,18 @@ class DamaiCaptchaSolver(CaptchaSolver):
                 self.fruit_strategy,
             )
 
+    def _challenge_from_payload_hint(self, payload_hint: Any) -> CaptchaChallenge | None:
+        """newslidecaptcha 双图是一次性响应，本身足以证明水果滑块已启动。"""
+        if not getattr(payload_hint, "image_data", None):
+            return None
+        if not getattr(payload_hint, "encrypt_token", ""):
+            return None
+        return CaptchaChallenge(
+            kind=CaptchaKind.SLIDER,
+            reason="captured_newslidecaptcha",
+            meta={"fruit": True},
+        )
+
     async def detect(self, page: Page) -> CaptchaChallenge | None:
         url = page.url.lower()
         # fruit 标志看完整 URL（x5secdata 里常带 capslidev2），不要只看命中的 marker 子串

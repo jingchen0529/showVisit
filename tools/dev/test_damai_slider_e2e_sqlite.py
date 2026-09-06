@@ -12,20 +12,20 @@
 用法（在项目根目录）：
   source .venv/bin/activate
   # 有头观察，从高页触发风控（更容易出滑块）
-  python scripts/test_damai_slider_e2e_sqlite.py --headed --start 16 --end 25
+  python tools/dev/test_damai_slider_e2e_sqlite.py --headed --start 16 --end 25
 
   # 无头 + 指定固定库路径
-  python scripts/test_damai_slider_e2e_sqlite.py --start 1 --end 3 \\
+  python tools/dev/test_damai_slider_e2e_sqlite.py --start 1 --end 3 \\
       --db data/daxi_e2e_test.sqlite3
 
   # 只测过码不写库
-  python scripts/test_damai_slider_e2e_sqlite.py --headed --start 20 --end 30 --no-db
+  python tools/dev/test_damai_slider_e2e_sqlite.py --headed --start 20 --end 30 --no-db
 
   # 强制关掉 manual 兜底（纯自动）
-  python scripts/test_damai_slider_e2e_sqlite.py --headed --start 16 --end 22 --no-manual
+  python tools/dev/test_damai_slider_e2e_sqlite.py --headed --start 16 --end 22 --no-manual
 
 依赖配置：
-  configs/default.yaml 里 captcha.provider=bingtop + username/password
+  用户数据配置里 captcha.provider=bingtop + username/password
   或环境变量 DAXI_CAPTCHA_USERNAME / DAXI_CAPTCHA_PASSWORD
 """
 
@@ -41,7 +41,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parents[1]
+_ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
@@ -113,7 +113,7 @@ def _sample_titles(db_path: Path, limit: int = 5) -> list[str]:
 async def run_e2e(args: argparse.Namespace) -> dict:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    cfg = load_config(_ROOT / "configs" / "default.yaml")
+    cfg = load_config()
     cfg.browser.headless = not args.headed
     if args.no_manual:
         cfg.captcha.allow_manual = False
@@ -146,7 +146,7 @@ async def run_e2e(args: argparse.Namespace) -> dict:
         cfg.captcha.username and cfg.captcha.password
     ):
         raise SystemExit(
-            "冰拓凭证缺失：请在 configs/default.yaml 填 captcha.username/password "
+            "冰拓凭证缺失：请在用户数据配置中填 captcha.username/password "
             "或 export DAXI_CAPTCHA_USERNAME / DAXI_CAPTCHA_PASSWORD"
         )
 
@@ -190,7 +190,14 @@ async def run_e2e(args: argparse.Namespace) -> dict:
             # 关键就挂 listener：出题包常在 searchajax 挂起期间就返回，
             # 若等过码时再挂会永远 miss → 冰拓 1358 无双图。
             early_payloads: list[CaptchaPayload] = []
-            detach_payload = await attach_payload_listener(page, early_payloads)
+            early_payload_ready = asyncio.Event()
+            crawler._early_payloads = early_payloads
+            crawler._early_payload_ready = early_payload_ready
+            detach_payload = await attach_payload_listener(
+                page,
+                early_payloads,
+                ready_event=early_payload_ready,
+            )
 
             entry = crawler._build_search_url(args.city, args.keyword, 1)
             log.info("goto search entry %s", entry[:120])
@@ -342,7 +349,7 @@ async def run_e2e(args: argparse.Namespace) -> dict:
                         result = None
                     # 用过一次出题包就清掉，避免下一轮拿过期 token
                     if last_pl is not None and early_payloads and early_payloads[-1] is last_pl:
-                        early_payloads.clear()
+                        crawler._discard_early_payloads()
                     dt = round(time.time() - t0, 2)
                     ok = bool(
                         result

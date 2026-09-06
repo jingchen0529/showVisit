@@ -1919,7 +1919,12 @@ def decode_newslidevalidate_code(text: str) -> int | None:
     return None
 
 
-async def attach_payload_listener(page: Page, sink: list[CaptchaPayload]) -> Callable[[], None]:
+async def attach_payload_listener(
+    page: Page,
+    sink: list[CaptchaPayload],
+    *,
+    ready_event: asyncio.Event | None = None,
+) -> Callable[[], None]:
     """监听 newslidecaptcha，解析 imageData/ques → CaptchaPayload。
 
     只认带 imageData+encryptToken 的 JSON；优先 URL 含 newslidecaptcha。
@@ -1943,7 +1948,11 @@ async def attach_payload_listener(page: Page, sink: list[CaptchaPayload]) -> Cal
             ct = (response.headers or {}).get("content-type", "")
             if "json" not in ct and "text" not in ct and "javascript" not in ct:
                 return
-            text = await response.text()
+            try:
+                text = await asyncio.wait_for(response.text(), timeout=8.0)
+            except asyncio.TimeoutError:
+                logger.warning("newslidecaptcha response body timed out url=%s", url[:160])
+                return
             if "imageData" not in text or "encryptToken" not in text:
                 return
             payload = decode_newslidecaptcha_json(text)
@@ -1964,6 +1973,8 @@ async def attach_payload_listener(page: Page, sink: list[CaptchaPayload]) -> Cal
                 )
                 # ques 坏了仍记下主图，但双图打码会拒绝
             sink.append(payload)
+            if ready_event is not None:
+                ready_event.set()
             logger.info(
                 "fruit payload captured via %s (image=%sB ques=%sB has_token=%s)",
                 "newslidecaptcha" if "newslidecaptcha" in low else "captcha-json",
@@ -2046,7 +2057,14 @@ async def attach_validation_listener(
             if pending is None:
                 return
             request_seq, puzzle_key, token_matches, per, width, has_token = pending
-            text = await response.text()
+            try:
+                text = await asyncio.wait_for(response.text(), timeout=5.0)
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "newslidevalidate response body timed out url=%s",
+                    response.url[:160],
+                )
+                return
             code = decode_newslidevalidate_code(text)
             tracker.events.append(
                 ValidationEvent(

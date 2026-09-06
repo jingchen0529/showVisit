@@ -277,3 +277,35 @@ async def test_ensure_cleared_does_not_retry_internal_type_error():
         await solver.ensure_cleared(page, payload_hint=object())
 
     solver.solve_auto.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_damai_payload_hint_is_challenge_even_before_ui_is_ready():
+    from app.crawlers.damai.fruit_slider import CaptchaPayload
+
+    solver = DamaiCaptchaSolver(AppConfig())
+    solver.detect = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    solver.solve_auto = AsyncMock(  # type: ignore[method-assign]
+        return_value=CaptchaSolveResult(
+            ok=True,
+            method="fruit_slider:provider",
+            message="ok",
+        )
+    )
+    solver._confirm_cleared = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    page = AsyncMock()
+    page.url = "https://search.damai.cn/search.htm"
+    hint = CaptchaPayload(
+        encrypt_token="tok",
+        image_data=b"\xff\xd8\xff" + b"\x00" * 200,
+        ques=b"\x89PNG\r\n\x1a\n" + b"\x00" * 100,
+    )
+
+    result = await solver.ensure_cleared(page, payload_hint=hint)
+
+    assert result.ok is True
+    challenge = solver.solve_auto.await_args.args[1]
+    assert challenge.kind == CaptchaKind.SLIDER
+    assert challenge.reason == "captured_newslidecaptcha"
+    assert challenge.meta["fruit"] is True
+    assert solver.solve_auto.await_args.kwargs["payload_hint"] is hint

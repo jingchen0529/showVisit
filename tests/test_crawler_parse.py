@@ -1,5 +1,6 @@
 """不启浏览器：只测各策略的 API 记录解析。"""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -7,6 +8,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from app.browser.captcha.base import CaptchaSolveResult
 from app.core.config import AppConfig
@@ -262,6 +264,195 @@ async def test_damai_maybe_solve_passes_early_payload_hint():
     crawler.captcha.ensure_cleared.assert_awaited_once()
     kwargs = crawler.captcha.ensure_cleared.await_args.kwargs
     assert kwargs.get("payload_hint") is hint
+
+
+@pytest.mark.asyncio
+async def test_damai_goto_payload_interrupts_domcontentloaded_wait():
+    """题面先到时不得继续卡在导航 load-state promise。"""
+    from app.crawlers.damai.fruit_slider import CaptchaPayload
+
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    hint = CaptchaPayload(
+        encrypt_token="tok",
+        image_data=b"\xff\xd8\xff" + b"\x00" * 200,
+        ques=b"\x89PNG\r\n\x1a\n" + b"\x00" * 100,
+    )
+    crawler._early_payloads = []
+    crawler._early_payload_ready = asyncio.Event()
+    load_started = asyncio.Event()
+
+    async def wait_for_load_state(_state):
+        load_started.set()
+        await asyncio.Future()
+
+    page = SimpleNamespace(
+        url="https://search.damai.cn/search.htm",
+        goto=AsyncMock(return_value=object()),
+        wait_for_load_state=AsyncMock(side_effect=wait_for_load_state),
+    )
+    crawler.captcha.ensure_cleared = AsyncMock(
+        return_value=CaptchaSolveResult(
+            ok=True,
+            method="fruit_slider:provider",
+            message="ok",
+        )
+    )
+
+    async def publish_payload():
+        await load_started.wait()
+        crawler._early_payloads.append(hint)
+        crawler._early_payload_ready.set()
+
+    publisher = asyncio.create_task(publish_payload())
+    await asyncio.wait_for(
+        crawler.goto(page, "https://search.damai.cn/search.htm"),
+        timeout=1.0,
+    )
+    await publisher
+
+    assert page.goto.await_args.kwargs["wait_until"] == "commit"
+    page.wait_for_load_state.assert_awaited_once_with("domcontentloaded")
+    crawler.captcha.ensure_cleared.assert_awaited_once_with(page, payload_hint=hint)
+    assert crawler._early_payloads == []
+    assert not crawler._early_payload_ready.is_set()
+
+
+@pytest.mark.asyncio
+async def test_damai_goto_payload_interrupts_stuck_commit_wait():
+    """即使 Playwright 的 commit promise 异常悬挂，已到达题面也必须接管。"""
+    from app.crawlers.damai.fruit_slider import CaptchaPayload
+
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    crawler._early_payloads = []
+    crawler._early_payload_ready = asyncio.Event()
+    commit_started = asyncio.Event()
+    hint = CaptchaPayload(
+        encrypt_token="tok",
+        image_data=b"\xff\xd8\xff" + b"\x00" * 200,
+        ques=b"\x89PNG\r\n\x1a\n" + b"\x00" * 100,
+    )
+
+    async def stuck_goto(*_args, **_kwargs):
+        commit_started.set()
+        await asyncio.Future()
+
+    page = SimpleNamespace(
+        url="https://search.damai.cn/search.htm",
+        goto=AsyncMock(side_effect=stuck_goto),
+        wait_for_load_state=AsyncMock(
+            side_effect=AssertionError("payload must win before load-state wait")
+        ),
+    )
+    crawler.captcha.ensure_cleared = AsyncMock(
+        return_value=CaptchaSolveResult(
+            ok=True,
+            method="fruit_slider:provider",
+            message="ok",
+        )
+    )
+
+    async def publish_payload():
+        await commit_started.wait()
+        crawler._early_payloads.append(hint)
+        crawler._early_payload_ready.set()
+
+    publisher = asyncio.create_task(publish_payload())
+    await asyncio.wait_for(
+        crawler.goto(page, "https://search.damai.cn/search.htm"),
+        timeout=1.0,
+    )
+    await publisher
+
+    crawler.captcha.ensure_cleared.assert_awaited_once_with(page, payload_hint=hint)
+    page.wait_for_load_state.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_damai_page_fetch_payload_interrupts_stuck_evaluate():
+    """风控销毁执行上下文时，Python 侧题面事件必须抢占卡死的 evaluate。"""
+    from app.crawlers.damai.fruit_slider import CaptchaPayload
+
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    crawler._early_payloads = []
+    crawler._early_payload_ready = asyncio.Event()
+    evaluate_started = asyncio.Event()
+
+    async def stuck_evaluate(*_args):
+        evaluate_started.set()
+        await asyncio.Future()
+
+    page = SimpleNamespace(
+        url="https://search.damai.cn/search.htm",
+        evaluate=AsyncMock(side_effect=stuck_evaluate),
+    )
+
+    async def publish_payload():
+        await evaluate_started.wait()
+        crawler._early_payloads.append(
+            CaptchaPayload(encrypt_token="tok", image_data=b"image", ques=b"ques")
+        )
+        crawler._early_payload_ready.set()
+
+    publisher = asyncio.create_task(publish_payload())
+    result = await asyncio.wait_for(
+        crawler._fetch_search_ajax_in_page(
+            page,
+            url="https://search.damai.cn/searchajax.html",
+            timeout_ms=12_000,
+        ),
+        timeout=1.0,
+    )
+    await publisher
+
+    assert result == {"ret": ["FAIL_SYS_USER_VALIDATE"], "data": {}}
+
+
+@pytest.mark.asyncio
+async def test_damai_page_fetch_has_python_side_hard_timeout():
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+
+    async def stuck_evaluate(*_args):
+        await asyncio.Future()
+
+    page = SimpleNamespace(
+        url="https://search.damai.cn/search.htm",
+        evaluate=AsyncMock(side_effect=stuck_evaluate),
+    )
+
+    with pytest.raises(_SearchAjaxError, match="hard timeout"):
+        await asyncio.wait_for(
+            crawler._fetch_search_ajax_in_page(
+                page,
+                url="https://search.damai.cn/searchajax.html",
+                timeout_ms=20,
+            ),
+            timeout=1.0,
+        )
+
+
+@pytest.mark.asyncio
+async def test_damai_search_navigation_error_does_not_blindly_retry_usable_page():
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    crawler.goto = AsyncMock(side_effect=PlaywrightError("navigation promise stalled"))  # type: ignore[method-assign]
+    crawler._fetch_search_ajax = AsyncMock(
+        return_value={
+            "pageData": {
+                "totalPage": 1,
+                "resultData": [
+                    {"projectid": "bounded", "nameNoHtml": "有界恢复项目"}
+                ],
+            }
+        }
+    )
+    page = SimpleNamespace(
+        url="https://search.damai.cn/search.htm",
+        wait_for_timeout=AsyncMock(),
+    )
+
+    items = await crawler._crawl_city_keyword(page, "北京", "", 1)
+
+    assert [item.source_id for item in items] == ["bounded"]
+    crawler.goto.assert_awaited_once()
 
 
 @pytest.mark.asyncio

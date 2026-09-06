@@ -129,6 +129,10 @@ class CaptchaSolver(abc.ABC):
         """二次确认自动求解结果；平台可按自己的可见 UI 语义覆盖。"""
         return self._is_expected_page(page) and await self.detect(page) is None
 
+    def _challenge_from_payload_hint(self, payload_hint: Any) -> CaptchaChallenge | None:
+        """平台可把已截获的一次性题面提升为确定的验证码证据。"""
+        return None
+
     def _is_expected_page(self, page: Page) -> bool:
         """当前页是否仍属于平台业务域；平台可覆盖。"""
         return True
@@ -157,6 +161,8 @@ class CaptchaSolver(abc.ABC):
                 message=f"unexpected page before captcha detection: {page.url}",
             )
         challenge = await self.detect(page)
+        if challenge is None and payload_hint is not None:
+            challenge = self._challenge_from_payload_hint(payload_hint)
         if challenge is None:
             return CaptchaSolveResult(ok=True, method="skipped", message="no captcha")
 

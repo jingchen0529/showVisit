@@ -118,10 +118,10 @@ def crawl(
         "-p",
         help="每个城市/关键词最多页数；0=全部（跟列表 totalPage）",
     ),
-    config_path: str = typer.Option(
-        "configs/default.yaml",
+    config_path: Optional[str] = typer.Option(
+        None,
         "--config",
-        help="配置文件路径",
+        help="配置文件路径（默认使用用户数据目录中的配置）",
     ),
     headed: bool = typer.Option(
         False,
@@ -217,7 +217,7 @@ def crawl(
 @app.command("serve")
 def serve(
     host: str = typer.Option("127.0.0.1", "--host", help="监听地址；默认仅本机"),
-    port: int = typer.Option(8000, "--port", help="端口"),
+    port: int = typer.Option(8756, "--port", help="端口；默认与前端固定端口一致"),
     reload: bool = typer.Option(False, "--reload", help="改代码自动重启（开发用）"),
     supervised: bool = typer.Option(
         False,
@@ -263,7 +263,11 @@ def serve(
 
 @app.command("show-config")
 def show_config(
-    config_path: str = typer.Option("configs/default.yaml", "--config"),
+    config_path: Optional[str] = typer.Option(
+        None,
+        "--config",
+        help="配置文件路径（默认使用用户数据目录中的配置）",
+    ),
 ) -> None:
     """打印当前配置。"""
     cfg = load_config(config_path)
@@ -273,7 +277,11 @@ def show_config(
 @app.command("captcha-test")
 def captcha_test(
     source: str = typer.Option("damai", "--source", "-s", help="damai | maoyan"),
-    config_path: str = typer.Option("configs/default.yaml", "--config"),
+    config_path: Optional[str] = typer.Option(
+        None,
+        "--config",
+        help="配置文件路径（默认使用用户数据目录中的配置）",
+    ),
     headed: bool = typer.Option(True, "--headed/--headless", help="默认有头，便于观察"),
     verbose: bool = typer.Option(True, "--verbose/--quiet", "-v"),
 ) -> None:

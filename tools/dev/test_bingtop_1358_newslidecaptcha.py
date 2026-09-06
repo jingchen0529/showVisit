@@ -7,9 +7,9 @@
   --dry-run   只抓/校验双图，不调用冰拓（0 点）
 
 用法（在项目根目录）：
-  python scripts/test_bingtop_1358_newslidecaptcha.py --offline
-  python scripts/test_bingtop_1358_newslidecaptcha.py --live --headed
-  python scripts/test_bingtop_1358_newslidecaptcha.py --live --dry-run --start-page 20
+  python tools/dev/test_bingtop_1358_newslidecaptcha.py --offline
+  python tools/dev/test_bingtop_1358_newslidecaptcha.py --live --headed
+  python tools/dev/test_bingtop_1358_newslidecaptcha.py --live --dry-run --start-page 20
 
   # 或已 editable 安装后：
   #   pip install -e .
@@ -25,8 +25,8 @@ import sys
 import time
 from pathlib import Path
 
-# 允许未 pip install -e . 时直接 python scripts/...（把 backend 根加进 path）
-_ROOT = Path(__file__).resolve().parents[1]
+# 允许未 pip install -e . 时直接从 tools/dev/ 运行（把仓库根加进 path）
+_ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
@@ -59,7 +59,8 @@ def _resolve_offline_pair() -> tuple[Path, Path]:
         if a.is_file() and b.is_file():
             return a, b
     raise SystemExit(
-        "缺少双图样张。请先跑: python scripts/test_bingtop_1358_newslidecaptcha.py --live --dry-run"
+        "缺少双图样张。请先跑: "
+        "python tools/dev/test_bingtop_1358_newslidecaptcha.py --live --dry-run"
     )
 
 
@@ -67,7 +68,9 @@ def _provider(cfg) -> BingtopProvider:
     user = cfg.captcha.username or ""
     pwd = cfg.captcha.password or ""
     if not user or not pwd:
-        raise SystemExit("缺少冰拓账号：configs/default.yaml captcha.username/password 或环境变量")
+        raise SystemExit(
+            "缺少冰拓账号：用户数据配置 captcha.username/password 或环境变量"
+        )
     return BingtopProvider(user, pwd, fruit_type=1358)
 
 

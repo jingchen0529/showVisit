@@ -2,8 +2,8 @@
 """大麦 searchajax 翻页探针（与 MCP 验证一致）。
 
 用法（在项目根目录）:
-  .venv/bin/python scripts/damai_search_paginate.py --start 1 --end 15 --headed
-  .venv/bin/python scripts/damai_search_paginate.py --start 11 --end 30 --headed
+  .venv/bin/python tools/dev/damai_search_paginate.py --start 1 --end 15 --headed
+  .venv/bin/python tools/dev/damai_search_paginate.py --start 11 --end 30 --headed
 
 逻辑：
 1. 打开 search.htm 建会话
@@ -19,7 +19,7 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -38,7 +38,7 @@ async def main() -> int:
     ap.add_argument("--out", default="data/damai_search_probe.json")
     args = ap.parse_args()
 
-    cfg = load_config(ROOT / "configs" / "default.yaml")
+    cfg = load_config()
     if args.headed:
         cfg.browser.headless = False
 
