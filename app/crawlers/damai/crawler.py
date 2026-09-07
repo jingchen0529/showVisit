@@ -17,8 +17,8 @@ import logging
 import re
 import time
 from datetime import datetime
-from typing import Any, Awaitable, Sequence
-from urllib.parse import quote, urlencode, urljoin, urlparse
+from typing import Any, Awaitable, Callable, Sequence
+from urllib.parse import parse_qs, quote, urlencode, urljoin, urlparse
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
@@ -28,8 +28,14 @@ from app.core import paths
 from app.crawlers.base import BaseCrawler, ItemCallback, ItemsCallback
 from app.crawlers.damai.captcha import DamaiCaptchaSolver
 from app.crawlers.damai.detail import DAMAI_DESKTOP_UA, enrich_items_detail
-from app.crawlers.damai.fruit_slider import CaptchaPayload, attach_payload_listener
+from app.crawlers.damai.fruit_slider import (
+    CaptchaPayload,
+    attach_payload_listener,
+    close_listener,
+    wait_fruit_slider,
+)
 from app.models import RawShowItem, SourcePlatform
+from app.utils.identity import stable_fallback_source_id
 from app.utils.text import clean_text
 
 logger = logging.getLogger(__name__)
@@ -248,51 +254,175 @@ class DamaiCrawler(BaseCrawler):
         return max(5.0, min(20.0, raw_ms / 1000.0))
 
     def _has_early_payload(self) -> bool:
-        return bool(getattr(self, "_early_payloads", None))
+        early = getattr(self, "_early_payloads", None) or []
+        ignored = getattr(self, "_early_ignored_keys", set())
+        for payload in early:
+            # The listener creates a fresh object for every response.  Identity,
+            # rather than image content, prevents a late copy of the consumed
+            # response from racing the next navigation while allowing a server to
+            # legitimately issue the same image again.
+            key = str(id(payload))
+            if key not in ignored:
+                return True
+        return False
 
     async def _cancel_task(self, task: asyncio.Task[Any]) -> None:
         if not task.done():
             task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=0.25)
+        except asyncio.TimeoutError:
+            self._track_detached_operation(task)
+        except asyncio.CancelledError:
+            # A cancellation raised by the target itself is expected.  If the
+            # owner task was cancelled while the target is still alive, retain
+            # it so a late Playwright callback cannot become an unobserved task.
+            if task.done():
+                return
+            self._track_detached_operation(task)
+            raise
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _track_detached_operation(
+        self,
+        task: asyncio.Future[Any],
+        cleanup: Callable[[Any], Awaitable[None] | None] | None = None,
+    ) -> None:
+        """Keep a Playwright operation alive until its protocol callback settles."""
+        registry: set[asyncio.Task[Any]] = getattr(self, "_detached_operations", set())
+        self._detached_operations = registry
+        tracked_ids: set[int] = getattr(self, "_detached_operation_ids", set())
+        self._detached_operation_ids = tracked_ids
+        task_id = id(task)
+        if task_id in tracked_ids:
+            return
+        tracked_ids.add(task_id)
+
+        async def drain() -> None:
+            try:
+                result = await task
+            except BaseException:  # noqa: BLE001
+                return
+            if cleanup is not None:
+                try:
+                    outcome = cleanup(result)
+                    if inspect.isawaitable(outcome):
+                        await outcome
+                except Exception:  # noqa: BLE001
+                    self.log.debug("detached Damai operation cleanup failed", exc_info=True)
+
+        monitor = asyncio.create_task(drain())
+        registry.add(monitor)
+
+        def forget(_done: asyncio.Task[Any]) -> None:
+            registry.discard(_done)
+            tracked_ids.discard(task_id)
+
+        monitor.add_done_callback(forget)
 
     async def _await_operation_or_payload(
         self,
         operation: Awaitable[Any],
         *,
         timeout_s: float,
+        retain_on_payload: bool = False,
+        retain_on_timeout: bool = False,
+        cleanup: Callable[[Any], Awaitable[None] | None] | None = None,
+        retained_tasks: list[asyncio.Task[Any]] | None = None,
     ) -> tuple[bool, Any]:
         """等待页面操作；一次性验证码题面先到时立即抢占。"""
-        operation_task = asyncio.create_task(operation)
+        operation_task = asyncio.ensure_future(operation)
         ready_event = getattr(self, "_early_payload_ready", None)
         payload_task: asyncio.Task[Any] | None = None
         if isinstance(ready_event, asyncio.Event):
             payload_task = asyncio.create_task(ready_event.wait())
         deadline = asyncio.get_running_loop().time() + max(0.05, float(timeout_s))
+        operation_retained = False
+
+        def retain_operation() -> None:
+            """Keep the underlying Playwright operation observable and cancellable.
+
+            A Python task cancellation does not necessarily cancel a browser-side
+            navigation.  Callers that need to release a retained navigation later
+            therefore receive the original task through ``retained_tasks``.
+            """
+
+            nonlocal operation_retained
+            if operation_retained:
+                return
+            self._track_detached_operation(operation_task, cleanup)
+            operation_retained = True
+            if retained_tasks is not None and operation_task not in retained_tasks:
+                retained_tasks.append(operation_task)
+
+        def operation_result_if_successful() -> tuple[bool, Any] | None:
+            if not operation_task.done() or operation_task.cancelled():
+                return None
+            try:
+                return False, operation_task.result()
+            except BaseException:  # noqa: BLE001
+                return None
+
+        async def payload_result() -> tuple[bool, Any]:
+            if retain_on_payload:
+                retain_operation()
+            else:
+                await self._cancel_task(operation_task)
+            return True, None
+
         try:
             while True:
+                # If both the page operation and payload callback completed in
+                # the same loop turn, retain the operation result so callers can
+                # dispose a response and avoid losing a completed navigation.
+                if operation_task.done():
+                    # A one-shot challenge is authoritative even when the
+                    # navigation promise happened to resolve in the same event
+                    # loop turn.  Treat it as the race winner so callers retain
+                    # and quiesce the browser operation before solving.
+                    if self._has_early_payload() and retain_on_payload:
+                        return await payload_result()
+                    successful = operation_result_if_successful()
+                    if successful is not None:
+                        return successful
+                    if self._has_early_payload():
+                        return await payload_result()
+                    return False, await operation_task
                 if self._has_early_payload():
-                    await self._cancel_task(operation_task)
-                    return True, None
+                    return await payload_result()
 
                 waiters = {operation_task}
                 if payload_task is not None:
                     waiters.add(payload_task)
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
-                    await self._cancel_task(operation_task)
+                    if retain_on_timeout:
+                        retain_operation()
+                    else:
+                        await self._cancel_task(operation_task)
                     raise asyncio.TimeoutError
                 done, _ = await asyncio.wait(
                     waiters,
                     timeout=remaining,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
-                if self._has_early_payload():
-                    await self._cancel_task(operation_task)
-                    return True, None
                 if operation_task in done:
+                    if self._has_early_payload() and retain_on_payload:
+                        return await payload_result()
+                    successful = operation_result_if_successful()
+                    if successful is not None:
+                        return successful
+                    if self._has_early_payload():
+                        return await payload_result()
                     return False, await operation_task
+                if self._has_early_payload():
+                    return await payload_result()
                 if not done:
-                    await self._cancel_task(operation_task)
+                    if retain_on_timeout:
+                        retain_operation()
+                    else:
+                        await self._cancel_task(operation_task)
                     raise asyncio.TimeoutError
 
                 # Event may remain set after an external probe clears its shared list.
@@ -302,9 +432,99 @@ class DamaiCrawler(BaseCrawler):
                     payload_task = asyncio.create_task(ready_event.wait())
         finally:
             if not operation_task.done():
-                await self._cancel_task(operation_task)
+                if not operation_retained:
+                    await self._cancel_task(operation_task)
             if payload_task is not None:
                 await self._cancel_task(payload_task)
+
+    async def _stop_page_loading(self, page: Page) -> None:
+        """Stop a browser-side navigation after its Python waiter is abandoned."""
+        context = getattr(page, "context", None)
+        new_cdp_session = getattr(context, "new_cdp_session", None)
+        if callable(new_cdp_session):
+            session = None
+            try:
+                session = await asyncio.wait_for(new_cdp_session(page), timeout=1.0)
+                send = getattr(session, "send", None)
+                if callable(send):
+                    await asyncio.wait_for(send("Page.stopLoading"), timeout=1.0)
+                    return
+            except Exception:  # noqa: BLE001
+                self.log.debug("could not stop Damai page loading through CDP", exc_info=True)
+            finally:
+                detach = getattr(session, "detach", None)
+                if callable(detach):
+                    try:
+                        result = detach()
+                        if inspect.isawaitable(result):
+                            await asyncio.wait_for(result, timeout=1.0)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+        # Firefox/WebKit and test doubles may not expose CDP.  window.stop is
+        # best-effort and is deliberately bounded so it cannot reintroduce the
+        # original navigation hang.
+        try:
+            await asyncio.wait_for(page.evaluate("window.stop()"), timeout=0.5)
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def _release_retained_navigation(
+        self,
+        page: Page,
+        retained_tasks: Sequence[asyncio.Task[Any]],
+        *,
+        force_stop: bool = False,
+    ) -> None:
+        """Stop and release browser navigations retained for captcha resources.
+
+        When a one-shot captcha response wins the race, cancelling the Python
+        ``page.goto`` task alone does not stop Chromium.  Let the captcha solver
+        finish loading/using the challenge first, then stop the browser-side
+        load and cancel the retained waiter so it cannot later replace the page.
+        """
+        pending = [task for task in retained_tasks if not task.done()]
+        if force_stop or pending:
+            await self._stop_page_loading(page)
+        for task in retained_tasks:
+            await self._cancel_task(task)
+
+    async def _quiesce_retained_navigation(
+        self,
+        page: Page,
+        retained_tasks: Sequence[asyncio.Task[Any]],
+    ) -> bool:
+        """Wait for the fruit UI, then stop a retained navigation before solving.
+
+        The payload body can arrive a little before the external captcha script
+        finishes rendering.  Stopping at payload time drops that script; waiting
+        for the slider and then stopping gives the solver a stable DOM while also
+        preventing a late navigation callback from replacing it during the drag.
+        """
+        if not retained_tasks:
+            return False
+        try:
+            ready = await wait_fruit_slider(page, timeout_s=3.0)
+        except Exception:  # noqa: BLE001
+            ready = False
+        if ready:
+            # Let the final render/microtasks settle before issuing
+            # Page.stopLoading.  If the UI did not appear in the bounded window,
+            # stopping is still required: otherwise the retained navigation can
+            # replace the execution context while the solver is running.
+            try:
+                await page.wait_for_timeout(200)
+            except Exception:  # noqa: BLE001
+                await asyncio.sleep(0.2)
+        # Even if the ``commit`` promise resolved while the payload callback was
+        # running, client-side redirects/subresource navigation may still be in
+        # flight.  Stop the page after the bounded render grace in all cases.
+        await self._release_retained_navigation(
+            page,
+            retained_tasks,
+            force_stop=True,
+        )
+        return ready
 
     async def goto(self, page: Page, url: str, *, wait_until: str = "domcontentloaded") -> None:
         """导航并过验证；优先使用外层已截获的 newslidecaptcha 双图。
@@ -314,6 +534,7 @@ class DamaiCrawler(BaseCrawler):
         """
         started = time.monotonic()
         guard_s = self._navigation_guard_seconds()
+        retained_navigation: list[asyncio.Task[Any]] = []
         self.log.info("damai navigation start wait=%s url=%s", wait_until, url[:180])
         try:
             payload_won, _ = await self._await_operation_or_payload(
@@ -323,6 +544,8 @@ class DamaiCrawler(BaseCrawler):
                     timeout=max(1, int(guard_s * 1000)),
                 ),
                 timeout_s=guard_s + 1.0,
+                retain_on_payload=True,
+                retained_tasks=retained_navigation,
             )
             if payload_won:
                 self.log.warning(
@@ -336,6 +559,7 @@ class DamaiCrawler(BaseCrawler):
                 raise PlaywrightError(
                     f"damai navigation commit failed after {time.monotonic() - started:.1f}s: {exc}"
                 ) from exc
+            await self._stop_page_loading(page)
             self.log.warning(
                 "damai navigation commit interrupted by captcha payload elapsed=%.1fs url=%s",
                 time.monotonic() - started,
@@ -345,8 +569,13 @@ class DamaiCrawler(BaseCrawler):
         if wait_until != "commit" and not self._has_early_payload():
             try:
                 payload_won, _ = await self._await_operation_or_payload(
-                    page.wait_for_load_state(wait_until),
+                    page.wait_for_load_state(
+                        wait_until,
+                        timeout=max(1, int(guard_s * 1000)),
+                    ),
                     timeout_s=guard_s,
+                    retain_on_payload=True,
+                    retained_tasks=retained_navigation,
                 )
                 if payload_won:
                     self.log.warning(
@@ -366,6 +595,7 @@ class DamaiCrawler(BaseCrawler):
                             f"damai navigation {wait_until} failed after "
                             f"{time.monotonic() - started:.1f}s: {exc}"
                         ) from exc
+                await self._stop_page_loading(page)
                 self.log.warning(
                     "damai navigation wait ended with captcha evidence elapsed=%.1fs url=%s",
                     time.monotonic() - started,
@@ -380,9 +610,17 @@ class DamaiCrawler(BaseCrawler):
                 len(hint.ques or b""),
                 bool(hint.encrypt_token),
             )
-        result = await self.captcha.ensure_cleared(page, payload_hint=hint)
+        if retained_navigation:
+            await self._quiesce_retained_navigation(page, retained_navigation)
+        try:
+            result = await self.captcha.ensure_cleared(page, payload_hint=hint)
+        finally:
+            # Do this only after the solver had a chance to load and use the
+            # challenge.  Stopping immediately when the payload arrives can
+            # abort the external captcha script before its UI is rendered.
+            await self._release_retained_navigation(page, retained_navigation)
         if result.method != "skipped":
-            self._discard_early_payloads()
+            self._discard_early_payloads(consumed=hint)
         if not result.ok:
             raise RuntimeError(
                 f"[{self.captcha.platform}] captcha not cleared via {result.method}: "
@@ -412,16 +650,57 @@ class DamaiCrawler(BaseCrawler):
 
     @classmethod
     def _is_search_page(cls, page: Page) -> bool:
-        current_url = str(page.url or "").lower()
-        return cls._page_host(page) == "search.damai.cn" and not any(
-            marker in current_url for marker in ("punish", "_____tmd_____")
+        current_url = str(page.url or "")
+        parsed = urlparse(current_url)
+        path = (parsed.path or "").rstrip("/").lower()
+        return (
+            cls._page_host(page) == "search.damai.cn"
+            and path == "/search.htm"
+            and not any(
+                marker in current_url.lower() for marker in _DAMAI_CHALLENGE_URL_MARKERS
+            )
         )
+
+    @classmethod
+    def _is_search_entry_page(cls, page: Page, entry: str) -> bool:
+        """验证当前文档确实对应本轮 search entry，而非旧 search DOM。
+
+        仅检查 host 会把一次失败的导航误当成成功，并继续在上一轮城市/分类
+        的页面上下文里发 searchajax。路径和筛选 query 是大麦 search 页的稳定
+        语义字段；``currPage`` 则由页面脚本自行改写，故不参与匹配。
+        """
+        if not cls._is_search_page(page):
+            return False
+        expected = urlparse(str(entry or ""))
+        actual = urlparse(str(page.url or ""))
+        if (expected.hostname or "").lower() != (actual.hostname or "").lower():
+            return False
+        expected_path = (expected.path or "").rstrip("/").lower()
+        actual_path = (actual.path or "").rstrip("/").lower()
+        if expected_path != actual_path:
+            return False
+
+        expected_q = parse_qs(expected.query, keep_blank_values=True)
+        actual_q = parse_qs(actual.query, keep_blank_values=True)
+
+        def first(values: dict[str, list[str]], key: str) -> str:
+            return str((values.get(key) or [""])[0])
+
+        # These are the filters used to build ``entry``.  Compare decoded values
+        # so harmless URL escaping/order differences do not reject a valid page.
+        # Missing and blank values both normalize to "", while pagination keys
+        # remain irrelevant because the page script may rewrite them.
+        for key in ("cty", "ctl", "tn", "keyword"):
+            expected_value = first(expected_q, key)
+            if expected_value != first(actual_q, key):
+                return False
+        return True
 
     async def _return_to_search(self, page: Page, entry: str) -> None:
         """重新进入搜索页，并校验导航最终没有再次落到风控或跨域页面。"""
         await self.goto(page, entry, wait_until="domcontentloaded")
         await page.wait_for_timeout(800)
-        if not self._is_search_page(page):
+        if not self._is_search_entry_page(page, entry):
             raise RuntimeError(
                 f"unexpected destination after search recovery: {page.url}"
             )
@@ -431,22 +710,58 @@ class DamaiCrawler(BaseCrawler):
         early = getattr(self, "_early_payloads", None)
         if not early:
             return None
-        hint = early[-1]
-        self._discard_early_payloads()
-        return hint
-
-    def _discard_early_payloads(self) -> None:
-        """丢弃已由当前求解流程接管的题面，避免下一请求复用旧题。"""
-        early = getattr(self, "_early_payloads", None)
-        if early is not None:
-            early.clear()
+        ignored = getattr(self, "_early_ignored_keys", set())
+        hint = None
+        hint_index = -1
+        for candidate in reversed(early):
+            key = str(id(candidate))
+            if key not in ignored:
+                hint = candidate
+                ignored.add(key)
+                hint_index = early.index(candidate)
+                break
+        if hint is None:
+            self._discard_early_payloads()
+            return None
+        # Drop the selected payload and anything older, but preserve a newer
+        # challenge that may have arrived while the current one was consumed.
+        for stale in early[: hint_index + 1]:
+            ignored.add(str(id(stale)))
+        del early[: hint_index + 1]
         ready_event = getattr(self, "_early_payload_ready", None)
         if isinstance(ready_event, asyncio.Event):
-            ready_event.clear()
+            if self._has_early_payload():
+                ready_event.set()
+            else:
+                ready_event.clear()
+        return hint
+
+    def _discard_early_payloads(self, consumed: CaptchaPayload | None = None) -> None:
+        """丢弃已接管题面；可保留并发期间抵达的更新题。"""
+        early = getattr(self, "_early_payloads", None)
+        ignored = getattr(self, "_early_ignored_keys", None)
+        if early is not None:
+            if consumed is None:
+                if ignored is not None:
+                    for payload in early:
+                        ignored.add(str(id(payload)))
+                early.clear()
+            else:
+                consumed_key = str(id(consumed))
+                if ignored is not None:
+                    ignored.add(consumed_key)
+                early[:] = [payload for payload in early if str(id(payload)) != consumed_key]
+        ready_event = getattr(self, "_early_payload_ready", None)
+        if isinstance(ready_event, asyncio.Event):
+            if self._has_early_payload():
+                ready_event.set()
+            else:
+                ready_event.clear()
 
     async def _attach_early_payload_listener(self, page: Page) -> Any:
         """在导航前挂 newslidecaptcha 监听；测试用假 page 无 on 时跳过。"""
         self._early_payloads: list[CaptchaPayload] = []
+        self._early_ignored_keys: set[str] = set()
         self._early_payload_ready = asyncio.Event()
 
         def _noop() -> None:
@@ -492,10 +807,11 @@ class DamaiCrawler(BaseCrawler):
             )
         finally:
             try:
-                detach_early()
+                await close_listener(detach_early)
             except Exception:  # noqa: BLE001
                 pass
             self._early_payloads = []
+            self._early_ignored_keys = set()
 
     async def _crawl_city_keyword_body(
         self,
@@ -520,16 +836,17 @@ class DamaiCrawler(BaseCrawler):
             # 风控重定向可能让 Playwright 的导航 promise 失败，但页面 URL 与
             # execution context 已经可用。不要再做一次更容易重复卡住的盲导航；
             # searchajax 自身有 Python 硬超时、context fallback 和验证码抢占。
-            if not self._is_search_page(page):
+            if not self._is_search_entry_page(page, entry):
                 raise RuntimeError(
                     f"damai search.htm navigation failed city={city} keyword={keyword!r}: "
                     f"{exc}"
                 ) from exc
+            await self._stop_page_loading(page)
             self.log.warning(
                 "damai search navigation promise failed but search context is usable; "
                 "continue with bounded searchajax"
             )
-        if not self._is_search_page(page):
+        if not self._is_search_entry_page(page, entry):
             raise RuntimeError(
                 f"damai search.htm reached unexpected destination city={city} "
                 f"keyword={keyword!r}: {page.url}"
@@ -634,7 +951,7 @@ class DamaiCrawler(BaseCrawler):
                         )
                 # 过验证后显式回到 search 域，再直接重试当前 page_no。
                 # 不能只看 punish 字样，否则淘宝/登录等异常导航会污染后续请求。
-                if not self._is_search_page(page):
+                if not self._is_search_entry_page(page, entry):
                     try:
                         await self._return_to_search(page, entry)
                     except Exception as exc:  # noqa: BLE001
@@ -771,6 +1088,8 @@ class DamaiCrawler(BaseCrawler):
                 {"url": url, "timeoutMs": timeout_ms},
                 ),
                 timeout_s=hard_timeout_s,
+                retain_on_payload=True,
+                retain_on_timeout=True,
             )
             if payload_won:
                 self.log.warning(
@@ -821,6 +1140,16 @@ class DamaiCrawler(BaseCrawler):
         configured_ua = str(getattr(self.config.browser, "user_agent", "") or "").strip()
         user_agent = (configured_ua or DAMAI_DESKTOP_UA).replace("HeadlessChrome", "Chrome")
         response = None
+        body_timeout_s = max(0.25, timeout_ms / 1000.0 + 0.5)
+
+        async def dispose_detached_response(response_obj: Any) -> None:
+            if response_obj is None:
+                return
+            try:
+                await asyncio.wait_for(response_obj.dispose(), timeout=body_timeout_s)
+            except Exception:  # noqa: BLE001
+                self.log.debug("detached Damai response dispose failed", exc_info=True)
+
         try:
             payload_won, response = await self._await_operation_or_payload(
                 page.context.request.get(
@@ -837,6 +1166,9 @@ class DamaiCrawler(BaseCrawler):
                     },
                 ),
                 timeout_s=max(0.25, timeout_ms / 1000.0 + 0.5),
+                retain_on_payload=True,
+                retain_on_timeout=True,
+                cleanup=dispose_detached_response,
             )
             if payload_won:
                 return {"ret": ["FAIL_SYS_USER_VALIDATE"], "data": {}}
@@ -852,7 +1184,7 @@ class DamaiCrawler(BaseCrawler):
 
             text = await asyncio.wait_for(
                 response.text(),
-                timeout=max(0.25, timeout_ms / 1000.0 + 0.5),
+                timeout=body_timeout_s,
             )
             raw = self._try_parse_json(text)
             if isinstance(raw, (dict, list)):
@@ -881,7 +1213,13 @@ class DamaiCrawler(BaseCrawler):
         finally:
             if response is not None:
                 try:
-                    await response.dispose()
+                    await asyncio.wait_for(response.dispose(), timeout=body_timeout_s)
+                except asyncio.TimeoutError:
+                    self.log.warning(
+                        "damai context response dispose timed out after %.2fs url=%s",
+                        body_timeout_s,
+                        str(getattr(response, "url", "") or "")[:160],
+                    )
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -913,7 +1251,7 @@ class DamaiCrawler(BaseCrawler):
             )
         result = await self.captcha.ensure_cleared(page, payload_hint=hint)
         if result and result.method != "skipped":
-            self._discard_early_payloads()
+            self._discard_early_payloads(consumed=hint)
         if result and result.ok and result.method != "skipped":
             self.log.info("damai captcha solved: %s", result.method)
         await page.wait_for_timeout(500)
@@ -1193,7 +1531,7 @@ class DamaiCrawler(BaseCrawler):
 
         return RawShowItem(
             source=SourcePlatform.DAMAI,
-            source_id=source_id or self._fallback_id(title, venue, start_raw),
+            source_id=source_id or self._fallback_id(title, venue, start_raw, url),
             url=url,
             title=title,
             city=city_name,
@@ -1279,7 +1617,9 @@ class DamaiCrawler(BaseCrawler):
                 items.append(
                     RawShowItem(
                         source=SourcePlatform.DAMAI,
-                        source_id=source_id or self._fallback_id(title, venue, start_raw),
+                        source_id=source_id or self._fallback_id(
+                            title, venue, start_raw, href or ""
+                        ),
                         url=href or "",
                         title=title,
                         city=city,
@@ -1297,8 +1637,11 @@ class DamaiCrawler(BaseCrawler):
         return items
 
     @staticmethod
-    def _fallback_id(title: str, venue: str, start: str) -> str:
-        import hashlib
-
-        raw = f"{title}|{venue}|{start}"
-        return hashlib.md5(raw.encode("utf-8")).hexdigest()[:16]
+    def _fallback_id(title: str, venue: str, start: str, url: str = "") -> str:
+        return stable_fallback_source_id(
+            source=SourcePlatform.DAMAI.value,
+            url=url,
+            title=title,
+            venue=venue,
+            start_time=start,
+        )

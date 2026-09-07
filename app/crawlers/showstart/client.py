@@ -183,15 +183,12 @@ class ShowstartClient:
         city_code: str,
         show_style: str = "",
         keyword: str = "",
-        sort_type: str = "2",
         site_id: str = "",
-        time_range: str = "",
     ) -> dict[str, Any]:
         payload = {
             "pageNo": str(page_no),
             "pageSize": "30",
             "cityCode": str(city_code),
-            "sortType": sort_type,
         }
         if show_style:
             payload["showStyle"] = show_style
@@ -199,8 +196,6 @@ class ShowstartClient:
             payload["keyword"] = keyword
         if site_id:
             payload["siteId"] = site_id
-        if time_range:
-            payload["timeRange"] = time_range
         return await self.post("/web/activity/list", payload)
 
     async def activity_info(self, activity_id: str) -> dict[str, Any]:

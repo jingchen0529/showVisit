@@ -1,44 +1,68 @@
 """猫眼演出 crawler 策略。
 
 策略特点：
-- 移动端直连 m.dianping.com API（最快最稳）
-- 城市ID 映射 + 分页抓取
+- 与 show.maoyan.com 前端同源：先打开 SPA（/qqw），再从页面上下文
+  fetch my/ianvs/categoryChannel/wonderfulPerformances 列表接口。
+  openresty WAF 只放行 SPA origin + 页面 cookie，脚本直连/httpx 会被 403。
+- 分页按响应 paging.hasMore 推进；categoryId=0 表示全部分类（null 会报 500）。
+- 城市 ID 与旧 m.dianping.com 体系完全不同（如 上海=10、成都=59），
+  取自猫眼前端城市配置接口的官方映射表。
 - 验证码：crawlers/maoyan/captcha.py（美团 Yoda / 滑块，自动过验证）
 """
 
 from __future__ import annotations
 
-import hashlib
+import asyncio
+import inspect
 import json
 import logging
+import random
 import re
 from datetime import datetime
 from typing import Any, Sequence
 from urllib.parse import quote, urlencode
 
-import httpx
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page
 
 from app.browser.captcha.base import CaptchaSolver
 from app.crawlers.base import BaseCrawler, ItemCallback, ItemsCallback
 from app.crawlers.maoyan.captcha import MaoyanCaptchaSolver
+from app.crawlers.maoyan.detail import (
+    build_detail_url,
+    fetch_maoyan_detail,
+    parse_maoyan_detail,
+)
 from app.models import RawShowItem, SourcePlatform
+from app.utils.identity import stable_fallback_source_id
 from app.utils.text import clean_text
 
 logger = logging.getLogger(__name__)
 
+# 城市 ID 来自猫眼前端配置（maoyansh/myshow/ajax/config/...frontEnd.config.cities），
+# 与旧 m.dianping.com 接口的体系完全不同（上海=10、成都=59 等）。
 _MAOYAN_CITY_IDS = {
-    "北京": 1, "上海": 2, "广州": 3, "深圳": 4,
-    "杭州": 5, "成都": 6, "武汉": 7, "南京": 8,
-    "西安": 9, "重庆": 10, "天津": 11, "苏州": 12,
-    "长沙": 13, "青岛": 14, "郑州": 15, "厦门": 16,
-    "福州": 17, "合肥": 18, "宁波": 19, "无锡": 20,
-    "沈阳": 21, "大连": 22, "济南": 23, "昆明": 24,
-    "佛山": 25, "东莞": 26, "珠海": 27, "温州": 28,
-    "贵阳": 29, "石家庄": 30, "太原": 31, "哈尔滨": 32,
-    "南昌": 33, "南宁": 34, "兰州": 35, "乌鲁木齐": 36,
-    "海口": 37, "三亚": 38, "银川": 39, "呼和浩特": 40,
-    "银川": 39,
+    "北京": 1, "上海": 10, "广州": 20, "深圳": 30,
+    "杭州": 50, "成都": 59, "武汉": 57, "南京": 55,
+    "西安": 42, "重庆": 45, "天津": 40, "苏州": 80,
+    "长沙": 70, "青岛": 60, "郑州": 73, "厦门": 62,
+    "福州": 44, "合肥": 56, "宁波": 51, "无锡": 52,
+    "沈阳": 66, "大连": 65, "济南": 96, "昆明": 114,
+    "佛山": 92, "东莞": 91, "珠海": 108, "温州": 112,
+    "贵阳": 107, "石家庄": 76, "太原": 101, "哈尔滨": 105,
+    "南昌": 83, "南宁": 99, "兰州": 361, "乌鲁木齐": 387,
+    "海口": 94, "三亚": 111, "银川": 382, "呼和浩特": 139,
 }
+
+# categoryChannel「精彩演出」列表接口（POST JSON）。
+# 必须在 show.maoyan.com 页面上下文内调用，uuid 等指纹参数可省略。
+_MAOYAN_CHANNEL_API_PATH = "/my/ianvs/categoryChannel/wonderfulPerformances"
+_MAOYAN_CHANNEL_PAGE = 20
+# 经纬度只影响「附近」类排序参考，不影响按 cityId 过滤；统一给北京中心点。
+_MAOYAN_CHANNEL_LNG = "116.4075"
+_MAOYAN_CHANNEL_LAT = "39.9040"
+
+_MAOYAN_EMERGENCY_PAGE_LIMIT = 1000
 
 _MAOYAN_CATEGORY_IDS = {
     "演唱会": 1,
@@ -59,10 +83,33 @@ _MAOYAN_CATEGORY_IDS = {
     "其他": 8,
 }
 
+_MAOYAN_CATEGORY_ID_NAMES = {value: name for name, value in _MAOYAN_CATEGORY_IDS.items()}
+
+_MAOYAN_CHANNEL_FETCH_JS = """
+async ({ url, body }) => {
+    const resp = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        credentials: "include",
+    });
+    return { status: resp.status, text: await resp.text() };
+}
+"""
+
+
+def maoyan_supported_cities() -> list[str]:
+    """Return the exact city names accepted by the Maoyan API adapter."""
+    return list(_MAOYAN_CITY_IDS)
+
 
 def _get_city_id(city: str) -> int:
     """将城市名映射为猫眼 cityId。"""
-    return _MAOYAN_CITY_IDS.get(city.strip(), 1)
+    normalized = clean_text(city)
+    try:
+        return _MAOYAN_CITY_IDS[normalized]
+    except KeyError as exc:
+        raise ValueError(f"unknown maoyan city: {normalized or city}") from exc
 
 
 class MaoyanCrawler(BaseCrawler):
@@ -81,34 +128,65 @@ class MaoyanCrawler(BaseCrawler):
         on_item: ItemCallback | None = None,
         on_items_discovered: ItemsCallback | None = None,
     ) -> list[RawShowItem]:
-        _ = on_items_discovered
         items: list[RawShowItem] = []
         seen_projects: set[str] = set()
-        kw_list = list(keywords) if keywords else [""]
+        normalized_keywords: list[str] = []
+        for keyword in keywords:
+            normalized = clean_text(str(keyword)).casefold()
+            if normalized and normalized not in normalized_keywords:
+                normalized_keywords.append(normalized)
+        city_list = [clean_text(str(city)) for city in cities]
+        for city in city_list:
+            _get_city_id(city)
+        page_callback_invoked = False
+
+        async def persist_page(page_items: list[RawShowItem]) -> None:
+            nonlocal page_callback_invoked
+            page_callback_invoked = True
+            fresh_items: list[RawShowItem] = []
+            for item in page_items:
+                key = item.source_id or item.url
+                if key and key in seen_projects:
+                    continue
+                if key:
+                    seen_projects.add(key)
+                fresh_items.append(item)
+            if on_items_discovered is not None:
+                callback_result = on_items_discovered(fresh_items)
+                if inspect.isawaitable(callback_result):
+                    await callback_result
+            if not fresh_items:
+                return
+            items.extend(fresh_items)
+            for item in fresh_items:
+                await self._emit_item(item, on_item)
 
         async with self.session.page() as page:
-            for city in cities:
-                for keyword in kw_list:
-                    pages_label = "全部" if not max_pages or max_pages <= 0 else str(max_pages)
-                    self.log.info(
-                        "maoyan crawl city=%s category=%r keyword=%r pages=%s",
-                        city,
-                        category,
-                        keyword,
-                        pages_label,
-                    )
-                    page_items = await self._crawl_city_keyword(
-                        page, city, keyword, max_pages, category
-                    )
-                    for item in page_items:
-                        key = item.source_id or item.url
-                        if key and key in seen_projects:
-                            continue
-                        if key:
-                            seen_projects.add(key)
-                        items.append(item)
-                        await self._emit_item(item, on_item)
-                    await self._delay()
+            await self._ensure_channel_page(page)
+            for city in city_list:
+                page_callback_invoked = False
+                pages_label = "全部" if max_pages <= 0 else str(max_pages)
+                self.log.info(
+                    "maoyan crawl city=%s category=%r keywords=%r pages=%s",
+                    city,
+                    category,
+                    normalized_keywords,
+                    pages_label,
+                )
+                page_items = await self._crawl_city_keyword(
+                    page,
+                    city,
+                    "",
+                    max_pages,
+                    category,
+                    keywords=normalized_keywords,
+                    on_items_discovered=persist_page,
+                )
+                # Compatibility for test doubles or adapters that return a sequence
+                # without invoking the page callback themselves.
+                if page_items and not page_callback_invoked:
+                    await persist_page(page_items)
+                await self._delay()
 
         self.log.info("maoyan done raw=%s", len(items))
         return items
@@ -120,12 +198,15 @@ class MaoyanCrawler(BaseCrawler):
         keyword: str,
         max_pages: int,
         category: str = "",
+        *,
+        keywords: Sequence[str] | None = None,
+        on_items_discovered: ItemsCallback | None = None,
     ) -> list[RawShowItem]:
         collected: list[RawShowItem] = []
         city_id = _get_city_id(city)
         category_id = self._category_id(category)
         self.log.info(
-            "maoyan mobile API crawl: city=%s cityId=%s category=%r categoryId=%s keyword=%r",
+            "maoyan channel crawl: city=%s cityId=%s category=%r categoryId=%s keyword=%r",
             city,
             city_id,
             category,
@@ -133,61 +214,110 @@ class MaoyanCrawler(BaseCrawler):
             keyword,
         )
 
-        page_cap = max_pages if max_pages and max_pages > 0 else 5
+        normalized_keywords: list[str] = []
+        for value in keywords if keywords is not None else [keyword]:
+            normalized = clean_text(str(value)).casefold()
+            if normalized and normalized not in normalized_keywords:
+                normalized_keywords.append(normalized)
         page_no = 1
         seen_ids: set[str] = set()
+        seen_page_fingerprints: set[tuple[str, ...]] = set()
+        api_url = self._build_channel_url(city_id)
 
-        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
-            while page_no <= page_cap:
-                api_url = self._build_api_url(city_id, page_no, category)
-                self.log.info("maoyan fetching page=%s", page_no)
+        while max_pages <= 0 or page_no <= max_pages:
+            payload = self._build_channel_payload(page_no, category_id)
+            self.log.info("maoyan fetching page=%s", page_no)
 
-                try:
-                    resp = await client.get(api_url, headers={
-                        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
-                        "Referer": f"https://m.dianping.com/myshow/{city_id}",
-                        "Accept": "application/json",
-                        "X-Requested-With": "XMLHttpRequest",
-                    })
+            try:
+                result = await self._fetch_channel(page, api_url, payload)
+            except (PlaywrightError, TimeoutError) as exc:
+                raise RuntimeError(
+                    f"maoyan API error city={city} page={page_no} "
+                    f"request failed: {exc}"
+                ) from exc
 
-                    if resp.status_code != 200:
-                        self.log.warning("maoyan API status=%s page=%s", resp.status_code, page_no)
-                        break
+            if result["status"] != 200:
+                raise RuntimeError(
+                    f"maoyan API error city={city} page={page_no} "
+                    f"status={result['status']}"
+                )
 
-                    data = self._try_parse_json(resp.text)
-                    if not data or not isinstance(data, dict):
-                        self.log.warning("maoyan invalid JSON response page=%s", page_no)
-                        break
+            data = self._try_parse_json(result["text"])
+            if data is None or not isinstance(data, dict):
+                raise RuntimeError(
+                    f"maoyan API error city={city} page={page_no} invalid JSON"
+                )
+            if data.get("success") is not True:
+                error = data.get("error")
+                if not isinstance(error, dict):
+                    error = {}
+                code = error.get("code")
+                message = clean_text(str(error.get("message") or "unknown"))
+                raise RuntimeError(
+                    f"maoyan API error city={city} page={page_no} "
+                    f"business error code={code} message={message}"
+                )
 
-                    records = data.get("data", [])
-                    if not isinstance(records, list) or not records:
-                        self.log.info("maoyan empty page=%s, stopping", page_no)
-                        break
+            records = self._extract_channel_records(data.get("data"))
+            if not records:
+                self.log.info("maoyan empty page=%s, stopping", page_no)
+                break
 
-                    batch_items: list[RawShowItem] = []
-                    for rec in records:
-                        if not isinstance(rec, dict):
-                            continue
-                        item = self._record_to_raw(rec, city=city, from_api=True)
-                        if item and item.source_id not in seen_ids:
-                            seen_ids.add(item.source_id)
-                            batch_items.append(item)
+            parsed_items: list[RawShowItem] = []
+            for rec in records:
+                item = self._record_to_raw(rec, city=city, from_api=True)
+                if item is not None:
+                    parsed_items.append(item)
 
-                    self.log.info(
-                        "maoyan page=%s records=%s new_items=%s",
-                        page_no, len(records), len(batch_items),
-                    )
+            fingerprint = tuple(
+                item.source_id or item.url for item in parsed_items
+            )
+            if fingerprint in seen_page_fingerprints:
+                raise RuntimeError(
+                    f"maoyan repeated page city={city} page={page_no}"
+                )
+            seen_page_fingerprints.add(fingerprint)
 
-                    if not batch_items:
-                        break
+            batch_items: list[RawShowItem] = []
+            for item in parsed_items:
+                identity = item.source_id or item.url
+                if identity in seen_ids:
+                    continue
+                seen_ids.add(identity)
+                title = clean_text(item.title).casefold()
+                if normalized_keywords and not any(
+                    keyword_filter in title
+                    for keyword_filter in normalized_keywords
+                ):
+                    continue
+                batch_items.append(item)
 
-                    collected.extend(batch_items)
-                    page_no += 1
-                    await self._delay()
+            self.log.info(
+                "maoyan page=%s records=%s new_items=%s",
+                page_no,
+                len(records),
+                len(batch_items),
+            )
+            if batch_items and self._should_enrich_detail():
+                await self._enrich_details(page, city_id, batch_items)
+            collected.extend(batch_items)
+            if on_items_discovered is not None:
+                callback_result = on_items_discovered(batch_items)
+                if inspect.isawaitable(callback_result):
+                    await callback_result
 
-                except Exception as exc:  # noqa: BLE001
-                    self.log.warning("maoyan API error page=%s: %s", page_no, exc)
-                    break
+            paging = data.get("paging")
+            if isinstance(paging, dict) and paging.get("hasMore") is False:
+                self.log.info("maoyan last page=%s reached, stopping", page_no)
+                break
+
+            if max_pages <= 0 and page_no >= _MAOYAN_EMERGENCY_PAGE_LIMIT:
+                raise RuntimeError(
+                    f"maoyan emergency page limit city={city} "
+                    f"page={page_no} limit={_MAOYAN_EMERGENCY_PAGE_LIMIT}"
+                )
+            page_no += 1
+            await self._delay()
 
         self.log.info("maoyan crawl finished: city=%s total_items=%s", city, len(collected))
         return collected
@@ -201,12 +331,116 @@ class MaoyanCrawler(BaseCrawler):
         except KeyError as exc:
             raise ValueError(f"unknown maoyan category: {category}") from exc
 
-    def _build_api_url(self, city_id: int, page_no: int, category: str = "") -> str:
-        category_id = self._category_id(category)
+    def _build_channel_url(self, city_id: int) -> str:
+        base = self.config.sources.maoyan.base_url or "https://show.maoyan.com"
         return (
-            f"https://m.dianping.com/myshow/ajax/performances/{category_id}"
-            f";st=0;p={page_no};s=10;tft=0?cityId={city_id}&sellChannel=7"
+            f"{base}{_MAOYAN_CHANNEL_API_PATH}"
+            "?optimus_risk_level=71&optimus_code=10"
+            f"&clientPlatform=3&sellChannel=13&cityId={city_id}"
+            f"&lng={_MAOYAN_CHANNEL_LNG}&lat={_MAOYAN_CHANNEL_LAT}"
+            "&yodaReady=h5&csecplatform=4&csecversion=4.3.0"
         )
+
+    @staticmethod
+    def _build_channel_payload(page_no: int, category_id: int = 0) -> dict[str, Any]:
+        # categoryId=0 表示全部分类；传 null 会被网关判 500
+        return {
+            "pageNo": page_no,
+            "pageSize": _MAOYAN_CHANNEL_PAGE,
+            "categoryId": category_id,
+            "sortType": 2,
+            "startTime": None,
+            "endTime": None,
+            "currentCity": True,
+            "celebrityFilterIdList": None,
+            "quickFilterIdList": [],
+        }
+
+    async def _ensure_channel_page(self, page: Page) -> None:
+        """打开猫眼 SPA，让后续页内 fetch 拿到 show.maoyan.com origin 与 cookie。
+
+        WAF 只放行同源页面上下文请求，脚本直连必 403。
+        """
+        base = self.config.sources.maoyan.base_url or "https://show.maoyan.com"
+        entry = f"{base}/qqw"
+        try:
+            await page.goto(entry, wait_until="domcontentloaded", timeout=30_000)
+        except (PlaywrightError, TimeoutError) as exc:
+            raise RuntimeError(f"maoyan SPA 加载失败: {entry}: {exc}") from exc
+
+    async def _fetch_channel(
+        self,
+        page: Page,
+        url: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        raw = await page.evaluate(_MAOYAN_CHANNEL_FETCH_JS, {"url": url, "body": payload})
+        if not isinstance(raw, dict) or raw.get("status") is None or raw.get("text") is None:
+            raise PlaywrightError(f"maoyan channel fetch returned {raw!r}")
+        return {"status": int(raw["status"]), "text": str(raw["text"])}
+
+    def _should_enrich_detail(self) -> bool:
+        crawl = self.config.crawl
+        return bool(getattr(crawl, "enrich_detail", True))
+
+    async def _enrich_details(
+        self,
+        page: Page,
+        city_id: int,
+        items: list[RawShowItem],
+    ) -> None:
+        for item in items:
+            url = build_detail_url(
+                self.config.sources.maoyan.base_url, item.source_id, city_id
+            )
+            try:
+                result = await self._fetch_detail(page, url)
+                if result["status"] != 200:
+                    raise RuntimeError(f"status={result['status']}")
+                data = self._try_parse_json(result["text"])
+                if not isinstance(data, dict) or data.get("success") is not True:
+                    error = data.get("error") if isinstance(data, dict) else None
+                    if not isinstance(error, dict):
+                        error = {}
+                    raise RuntimeError(
+                        f"code={error.get('code')} message={error.get('message')}"
+                    )
+                blob = parse_maoyan_detail(data.get("data"))
+                if blob.get("detail_complete"):
+                    self._apply_detail(item, blob)
+                    self.log.info(
+                        "maoyan detail id=%s status=%s price=%s",
+                        item.source_id,
+                        item.status_raw,
+                        item.price_raw,
+                    )
+                else:
+                    self.log.info("maoyan detail id=%s empty payload", item.source_id)
+            except (PlaywrightError, TimeoutError, RuntimeError) as exc:
+                self.log.warning(
+                    "maoyan detail failed id=%s error=%s", item.source_id, exc
+                )
+            delay = self.config.crawl.detail_delay_seconds
+            if delay > 0:
+                await asyncio.sleep(delay * random.uniform(1.0, 1.25))
+
+    @staticmethod
+    def _apply_detail(item: RawShowItem, blob: dict[str, Any]) -> None:
+        status_text = str(blob.get("status_raw") or "")
+        if status_text:
+            item.status_raw = status_text
+        if not item.price_raw and blob.get("price_raw"):
+            item.price_raw = str(blob["price_raw"])
+        address = clean_text(str(blob.get("address") or ""))
+        if address and not item.venue_address:
+            item.venue_address = address
+        for name in blob.get("celebrities") or []:
+            if name and name not in item.artists:
+                item.artists.append(name)
+        item.raw_payload["detail"] = blob
+
+    async def _fetch_detail(self, page: Page, url: str) -> dict[str, Any]:
+        return await fetch_maoyan_detail(page, url)
 
     def _build_list_url(self, city: str, keyword: str, page_no: int) -> str:
         """构造猫眼演出列表 / 搜索 URL。
@@ -267,89 +501,46 @@ class MaoyanCrawler(BaseCrawler):
         except json.JSONDecodeError:
             return None
 
-    def _parse_api_payload(self, payload: dict[str, Any], *, city: str) -> list[RawShowItem]:
-        records = self._extract_records(payload.get("data"))
-        items: list[RawShowItem] = []
-        for rec in records:
-            item = self._record_to_raw(rec, city=city, from_api=True)
-            if item:
-                items.append(item)
-        return items
+    @staticmethod
+    def _extract_channel_records(data: Any) -> list[dict[str, Any]]:
+        """categoryChannel data 形如 [{itemType: 1, itemInfo: {projectInfo}}]。
 
-    def _extract_records(self, data: Any) -> list[dict[str, Any]]:
-        if data is None:
+        itemType=2 是榜单楼层（itemInfo 里只有 rankInfo），跳过。
+        """
+        if not isinstance(data, list):
             return []
-        if isinstance(data, list):
-            return [x for x in data if isinstance(x, dict)]
-        if not isinstance(data, dict):
-            return []
+        records: list[dict[str, Any]] = []
+        for entry in data:
+            if not isinstance(entry, dict):
+                continue
+            info = entry.get("itemInfo")
+            if not isinstance(info, dict):
+                continue
+            project = info.get("projectInfo")
+            if isinstance(project, dict):
+                records.append(project)
+        return records
 
-        # Much more comprehensive Maoyan keys (newer responses often use these)
-        for key in (
-            "projects",
-            "shows",
-            "list",
-            "records",
-            "performanceList",
-            "projectList",
-            "data",
-            "result",
-            "performances",
-            "items",
-            "content",
-            "pageData",
-            "resultData",
-            "dataList",
-            "listData",
-            "resultList",
-            "performanceList",
-            "projectList",
-            "itemList",
-            "showList",
-            "eventList",
-            "activities",
-            "recommend",
-            "recommendList",
-        ):
-            val = data.get(key)
-            if isinstance(val, list) and val and isinstance(val[0], dict):
-                self.log.debug("maoyan extracted %s records from key=%s", len(val), key)
-                return val  # type: ignore[return-value]
-            if isinstance(val, dict):
-                nested = self._extract_records(val)
-                if nested:
-                    return nested
-
-        # Enhanced walk for nested objects (very common in Maoyan JSON)
-        found: list[dict[str, Any]] = []
-
-        def walk(node: Any) -> None:
-            if isinstance(node, list) and node and isinstance(node[0], dict):
-                sample = node[0]
-                keys = {str(k).lower() for k in sample.keys()}
-                if keys & {"performanceid", "projectid", "showid", "id", "itemid", "performanceid", "projectid"} and keys & {
-                    "name",
-                    "title",
-                    "performancename",
-                    "projectname",
-                    "showname",
-                    "venue",
-                    "shop",
-                    "nameNoHtml",
-                    "title",
-                }:
-                    found.extend(x for x in node if isinstance(x, dict))
-                    self.log.debug("maoyan walk found %s items", len(found))
-                    return
-            if isinstance(node, dict):
-                for v in node.values():
-                    walk(v)
-            elif isinstance(node, list):
-                for v in node:
-                    walk(v)
-
-        walk(data)
-        return found
+    @staticmethod
+    def _channel_price_raw(rec: dict[str, Any]) -> str:
+        price_info = rec.get("priceInfo")
+        if isinstance(price_info, dict):
+            min_price = price_info.get("minPrice")
+            max_price = price_info.get("maxPrice")
+            if min_price is not None and max_price is not None:
+                return f"{clean_text(str(min_price))}-{clean_text(str(max_price))}"
+            if min_price is not None or max_price is not None:
+                return clean_text(str(min_price if min_price is not None else max_price))
+            return clean_text(str(price_info.get("priceDisplayText") or ""))
+        return clean_text(
+            str(
+                rec.get("priceRange")
+                or rec.get("price")
+                or rec.get("minPrice")
+                or rec.get("lowestPrice")
+                or ""
+            )
+        )
 
     def _record_to_raw(
         self,
@@ -378,6 +569,13 @@ class MaoyanCrawler(BaseCrawler):
         )
         if not title and not source_id:
             return None
+        artists: list[str] = []
+        celebrities = rec.get("celebrityList")
+        if isinstance(celebrities, list):
+            for value in celebrities:
+                name = clean_text(str(value))
+                if name and name not in artists:
+                    artists.append(name)
 
         venue = clean_text(
             str(
@@ -391,15 +589,7 @@ class MaoyanCrawler(BaseCrawler):
         city_name = clean_text(
             str(rec.get("cityName") or rec.get("city") or rec.get("city_name") or city)
         )
-        price_raw = clean_text(
-            str(
-                rec.get("priceRange")
-                or rec.get("price")
-                or rec.get("minPrice")
-                or rec.get("lowestPrice")
-                or ""
-            )
-        )
+        price_raw = self._channel_price_raw(rec)
         if isinstance(rec.get("minPrice"), (int, float)) and not price_raw:
             max_p = rec.get("maxPrice")
             if max_p is not None:
@@ -426,6 +616,13 @@ class MaoyanCrawler(BaseCrawler):
                 or ""
             )
         )
+        if not category:
+            echo_category_id = rec.get("categoryId")
+            if isinstance(echo_category_id, (int, str)):
+                try:
+                    category = _MAOYAN_CATEGORY_ID_NAMES.get(int(echo_category_id), "")
+                except (TypeError, ValueError):
+                    category = ""
         poster = str(
             rec.get("posterUrl")
             or rec.get("poster")
@@ -434,15 +631,18 @@ class MaoyanCrawler(BaseCrawler):
             or rec.get("cover")
             or ""
         )
-        url = str(rec.get("detailUrl") or rec.get("url") or rec.get("link") or "")
+        url = str(
+            rec.get("jumpDetailUrl") or rec.get("detailUrl") or rec.get("url") or rec.get("link") or ""
+        )
         if source_id and not url:
             url = f"https://show.maoyan.com/qqw#/detail/{source_id}"
 
         return RawShowItem(
             source=SourcePlatform.MAOYAN,
-            source_id=source_id or self._fallback_id(title, venue, start_raw),
+            source_id=source_id or self._fallback_id(title, venue, start_raw, url),
             url=url,
             title=title,
+            artists=artists,
             city=city_name,
             venue_name=venue,
             category=category,
@@ -539,7 +739,9 @@ class MaoyanCrawler(BaseCrawler):
                 items.append(
                     RawShowItem(
                         source=SourcePlatform.MAOYAN,
-                        source_id=source_id or self._fallback_id(title, venue, start_raw),
+                        source_id=source_id or self._fallback_id(
+                            title, venue, start_raw, href or ""
+                        ),
                         url=href or "",
                         title=title,
                         city=city,
@@ -559,6 +761,11 @@ class MaoyanCrawler(BaseCrawler):
         return items
 
     @staticmethod
-    def _fallback_id(title: str, venue: str, start: str) -> str:
-        raw = f"{title}|{venue}|{start}"
-        return hashlib.md5(raw.encode("utf-8")).hexdigest()[:16]
+    def _fallback_id(title: str, venue: str, start: str, url: str = "") -> str:
+        return stable_fallback_source_id(
+            source=SourcePlatform.MAOYAN.value,
+            url=url,
+            title=title,
+            venue=venue,
+            start_time=start,
+        )

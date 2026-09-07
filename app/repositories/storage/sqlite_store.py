@@ -12,7 +12,7 @@ import orjson
 from app.core.cities import seed_cities_table
 from app.models import CrawlResult, RawShowItem, Show
 from app.pipeline.normalize import split_show_by_sessions
-from app.repositories.storage.base import Storage
+from app.repositories.storage.base import Storage, cleanup_staged, stage_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,17 @@ CREATE TABLE IF NOT EXISTS cities (
     sort_order INTEGER DEFAULT 0
 );
 """
+
+_PROJECT_KEY_CHUNK_SIZE = 300
+
+
+def _project_key_chunks(
+    keys: list[tuple[str, str]],
+) -> list[list[tuple[str, str]]]:
+    return [
+        keys[index : index + _PROJECT_KEY_CHUNK_SIZE]
+        for index in range(0, len(keys), _PROJECT_KEY_CHUNK_SIZE)
+    ]
 
 
 class SqliteStorage(Storage):
@@ -116,7 +127,15 @@ class SqliteStorage(Storage):
                 tier_count += len(tiers) if isinstance(tiers, list) else 0
         return (len(payloads), enriched, complete, tier_count)
 
-    def save_raw(self, items: list[RawShowItem]) -> Path:
+    def _prepare_raw_db(
+        self,
+        conn: sqlite3.Connection,
+        items: list[RawShowItem],
+    ) -> tuple[
+        list[RawShowItem],
+        dict[tuple[str, str], str],
+        set[tuple[str, str]],
+    ]:
         # 同一批内也先去重。旧实现只先 DELETE 再批量 INSERT；若批次本身含
         # 4 个相同项目，仍会一次插入 4 行。
         seen: set[tuple[str, str]] = set()
@@ -130,18 +149,25 @@ class SqliteStorage(Storage):
             unique_reversed.append(item)
         unique_items = list(reversed(unique_reversed))
         existing_raw: dict[tuple[str, str], str] = {}
-        for item in unique_items:
-            if not item.source_id:
-                continue
-            row = self._conn.execute(
-                "SELECT payload FROM raw_items WHERE source = ? AND source_id = ? "
-                "ORDER BY id DESC LIMIT 1",
-                (item.source.value, item.source_id),
-            ).fetchone()
-            if row:
-                existing_raw[(item.source.value, item.source_id)] = str(row[0])
+        keys = [
+            (item.source.value, item.source_id)
+            for item in unique_items
+            if item.source_id
+        ]
+        for chunk in _project_key_chunks(keys):
+            conditions = " OR ".join(
+                "(source = ? AND source_id = ?)" for _ in chunk
+            )
+            params = [value for key in chunk for value in key]
+            rows = conn.execute(
+                "SELECT id, source, source_id, payload FROM raw_items "
+                f"WHERE {conditions} ORDER BY id DESC",
+                params,
+            )
+            for _row_id, source, source_id, payload in rows:
+                existing_raw.setdefault((str(source), str(source_id)), str(payload))
 
-        protected_items: list[RawShowItem] = []
+        protected_keys: set[tuple[str, str]] = set()
         for item in unique_items:
             key = (item.source.value, item.source_id)
             old_payload = existing_raw.get(key)
@@ -157,6 +183,7 @@ class SqliteStorage(Storage):
                         item.source_id,
                         old_count,
                     )
+                    protected_keys.add(key)
                     continue
                 if old_count > new_count and not new_complete:
                     logger.warning(
@@ -167,6 +194,7 @@ class SqliteStorage(Storage):
                         old_count,
                         new_count,
                     )
+                    protected_keys.add(key)
                     continue
                 if old_tiers > new_tiers and not new_complete:
                     logger.warning(
@@ -177,9 +205,30 @@ class SqliteStorage(Storage):
                         old_tiers,
                         new_tiers,
                     )
+                    protected_keys.add(key)
                     continue
-            protected_items.append(item)
-        unique_items = protected_items
+        return unique_items, existing_raw, protected_keys
+
+    def _apply_raw_db(
+        self,
+        conn: sqlite3.Connection,
+        items: list[RawShowItem],
+        existing_raw: dict[tuple[str, str], str],
+        blocked_keys: set[tuple[str, str]],
+    ) -> list[RawShowItem]:
+        accepted_items: list[RawShowItem] = []
+        actual_items: list[RawShowItem] = []
+        for item in items:
+            key = (item.source.value, item.source_id)
+            if key in blocked_keys:
+                old_payload = existing_raw.get(key)
+                if old_payload is not None:
+                    actual_items.append(
+                        RawShowItem.model_validate(orjson.loads(old_payload))
+                    )
+                continue
+            accepted_items.append(item)
+            actual_items.append(item)
         rows = [
             (
                 i.source.value,
@@ -188,38 +237,38 @@ class SqliteStorage(Storage):
                 orjson.dumps(i.model_dump(mode="json")).decode(),
                 i.crawled_at.isoformat() if i.crawled_at else None,
             )
-            for i in unique_items
+            for i in accepted_items
         ]
         # 去重：raw_items 原来是纯 INSERT，每次采集无脑追加，同一 (source, source_id)
         # 会重复堆积、库无限膨胀。改为「先删同键旧行再插」，与 shows 的 upsert 口径一致。
         # source_id 为空的条目无法判重，保持原样直接插入。
         keyed = [(s, sid) for s, sid, *_ in rows if sid]
         if keyed:
-            self._conn.executemany(
+            conn.executemany(
                 "DELETE FROM raw_items WHERE source = ? AND source_id = ?",
                 keyed,
             )
-        self._conn.executemany(
+        conn.executemany(
             "INSERT INTO raw_items (source, source_id, title, payload, crawled_at) VALUES (?,?,?,?,?)",
             rows,
         )
-        self._conn.commit()
-        # 同步一份 JSON 方便查看
-        json_path = self._root / "raw_items.json"
-        json_path.write_bytes(
-            orjson.dumps(
-                [i.model_dump(mode="json") for i in unique_items],
-                option=orjson.OPT_INDENT_2,
-            )
-        )
-        return json_path
+        return actual_items
 
-    def save_shows(self, shows: list[Show]) -> Path:
+    def _prepare_shows_db(
+        self,
+        conn: sqlite3.Connection,
+        shows: list[Show],
+    ) -> tuple[
+        list[Show],
+        dict[str, str],
+        dict[tuple[str, str], list[str]],
+        set[tuple[str, str]],
+    ]:
         # 存储边界再兜底一次：调用方即使传入尚未拆分的聚合 Show，也必须按
         # sessions 展开，不能把“接口返回一次”误当成“一条展示记录”。
         split_shows: list[Show] = []
         for show in shows:
-            if len(show.sessions) > 1:
+            if show.sessions:
                 split_shows.extend(split_show_by_sessions(show))
             else:
                 split_shows.append(show)
@@ -235,26 +284,21 @@ class SqliteStorage(Storage):
         existing_by_id: dict[str, str] = {}
         existing_by_key: dict[tuple[str, str], list[str]] = {}
         if incoming_by_key:
-            conds = " OR ".join(
-                "(source = ? AND source_id = ?)" for _ in incoming_by_key
-            )
-            params: list[str] = []
-            for source, source_id in incoming_by_key:
-                params.extend([source, source_id])
-            for row_id, source, source_id, payload in self._conn.execute(
-                f"SELECT id, source, source_id, payload FROM shows WHERE {conds}",
-                params,
-            ):
-                existing_by_id[str(row_id)] = str(payload)
-                existing_by_key.setdefault((str(source), str(source_id)), []).append(
-                    str(payload)
+            keys = list(incoming_by_key)
+            for chunk in _project_key_chunks(keys):
+                conditions = " OR ".join(
+                    "(source = ? AND source_id = ?)" for _ in chunk
                 )
-
-        def content_key(payload: str) -> dict[str, Any]:
-            data = orjson.loads(payload)
-            data.pop("crawled_at", None)
-            data.pop("normalized_at", None)
-            return data
+                params = [value for key in chunk for value in key]
+                for row_id, source, source_id, payload in conn.execute(
+                    "SELECT id, source, source_id, payload FROM shows "
+                    f"WHERE {conditions} ORDER BY id",
+                    params,
+                ):
+                    existing_by_id[str(row_id)] = str(payload)
+                    existing_by_key.setdefault(
+                        (str(source), str(source_id)), []
+                    ).append(str(payload))
 
         protected_keys: set[tuple[str, str]] = set()
         for key, incoming in incoming_by_key.items():
@@ -281,22 +325,49 @@ class SqliteStorage(Storage):
                 source,
                 source_id,
             )
+        return shows, existing_by_id, existing_by_key, protected_keys
 
-        if protected_keys:
-            shows = [
-                show
-                for show in shows
-                if (show.source.value, show.source_id) not in protected_keys
-            ]
+    @staticmethod
+    def _show_content_key(payload: str) -> dict[str, Any]:
+        data = orjson.loads(payload)
+        data.pop("crawled_at", None)
+        data.pop("normalized_at", None)
+        return data
+
+    def _apply_shows_db(
+        self,
+        conn: sqlite3.Connection,
+        shows: list[Show],
+        existing_by_id: dict[str, str],
+        existing_by_key: dict[tuple[str, str], list[str]],
+        blocked_keys: set[tuple[str, str]],
+    ) -> list[Show]:
+        accepted_shows: list[Show] = []
+        actual_shows: list[Show] = []
+        emitted_blocked: set[tuple[str, str]] = set()
         rows = []
         skipped_unchanged = 0
         for s in shows:
+            key = (s.source.value, s.source_id)
+            if key in blocked_keys:
+                if key not in emitted_blocked:
+                    actual_shows.extend(
+                        Show.model_validate(orjson.loads(payload))
+                        for payload in existing_by_key.get(key, [])
+                    )
+                    emitted_blocked.add(key)
+                continue
+            accepted_shows.append(s)
             payload = orjson.dumps(s.model_dump(mode="json")).decode()
             old = existing_by_id.get(s.id)
-            if old is not None and content_key(old) == content_key(payload):
+            if old is not None and self._show_content_key(old) == self._show_content_key(
+                payload
+            ):
                 # 与库中内容完全一致（仅时间戳不同）→ 不入库，保持原行原样。
                 skipped_unchanged += 1
+                actual_shows.append(Show.model_validate(orjson.loads(old)))
                 continue
+            actual_shows.append(s)
             rows.append(
                 (
                     s.id,
@@ -319,24 +390,24 @@ class SqliteStorage(Storage):
             )
         if skipped_unchanged:
             logger.info("sqlite save_shows skipped %s unchanged rows", skipped_unchanged)
-        # 一条演出会按场次拆成多行（id = source:source_id:序号）。重采时若场次
-        # 变少，纯 upsert 会让旧的高序号拆分行残留成孤儿：只删除本批不再出现的
+        # 一条演出会按场次拆成稳定 ID 的多行。重采时若场次变少，纯 upsert
+        # 会让已消失场次的拆分行残留成孤儿：只删除本批不再出现的
         # 拆分行，仍存在的行保留（ON CONFLICT 不覆盖 crawled_at，保住首次采集
         # 时间；否则重采会把历史数据全部归到今天，按采集日期查询/导出失真）。
         ids_by_key: dict[tuple[str, str], list[str]] = {}
-        for s in shows:
+        for s in accepted_shows:
             if s.source_id:
                 ids_by_key.setdefault((s.source.value, s.source_id), []).append(s.id)
         for (source, source_id), ids in ids_by_key.items():
             if not ids:
                 continue
             placeholders = ",".join("?" for _ in ids)
-            self._conn.execute(
+            conn.execute(
                 f"DELETE FROM shows WHERE source = ? AND source_id = ? "
                 f"AND id NOT IN ({placeholders})",
                 (source, source_id, *ids),
             )
-        self._conn.executemany(
+        conn.executemany(
             """
             INSERT INTO shows (
                 id, source, source_id, title, city, venue_name, category, status,
@@ -359,12 +430,125 @@ class SqliteStorage(Storage):
             """,
             rows,
         )
-        self._conn.commit()
-        json_path = self._root / "shows.json"
-        json_path.write_bytes(
-            orjson.dumps([s.model_dump(mode="json") for s in shows], option=orjson.OPT_INDENT_2)
+        return actual_shows
+
+    @staticmethod
+    def _raw_json(items: list[RawShowItem]) -> bytes:
+        return orjson.dumps(
+            [item.model_dump(mode="json") for item in items],
+            option=orjson.OPT_INDENT_2,
         )
-        return json_path
+
+    @staticmethod
+    def _shows_json(shows: list[Show]) -> bytes:
+        return orjson.dumps(
+            [show.model_dump(mode="json") for show in shows],
+            option=orjson.OPT_INDENT_2,
+        )
+
+    def _rollback_after_failure(self) -> None:
+        if not self._conn.in_transaction:
+            return
+        try:
+            self._conn.rollback()
+        except Exception:  # noqa: BLE001
+            logger.exception("sqlite rollback failed")
+
+    def save_raw(self, items: list[RawShowItem]) -> Path:
+        json_path = self._root / "raw_items.json"
+        temp_path: Path | None = None
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            prepared, existing, protected = self._prepare_raw_db(self._conn, items)
+            actual = self._apply_raw_db(
+                self._conn,
+                prepared,
+                existing,
+                protected,
+            )
+            temp_path = stage_bytes(json_path, self._raw_json(actual))
+            self._conn.commit()
+            temp_path.replace(json_path)
+            return json_path
+        except Exception:
+            self._rollback_after_failure()
+            raise
+        finally:
+            cleanup_staged(temp_path)
+
+    def save_shows(self, shows: list[Show]) -> Path:
+        json_path = self._root / "shows.json"
+        temp_path: Path | None = None
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            prepared, existing_by_id, existing_by_key, protected = (
+                self._prepare_shows_db(self._conn, shows)
+            )
+            actual = self._apply_shows_db(
+                self._conn,
+                prepared,
+                existing_by_id,
+                existing_by_key,
+                protected,
+            )
+            temp_path = stage_bytes(json_path, self._shows_json(actual))
+            self._conn.commit()
+            temp_path.replace(json_path)
+            return json_path
+        except Exception:
+            self._rollback_after_failure()
+            raise
+        finally:
+            cleanup_staged(temp_path)
+
+    def save_checkpoint(
+        self,
+        raw_items: list[RawShowItem],
+        shows: list[Show],
+    ) -> tuple[Path, Path]:
+        raw_path = self._root / "raw_items.json"
+        show_path = self._root / "shows.json"
+        raw_temp: Path | None = None
+        show_temp: Path | None = None
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            prepared_raw, existing_raw, protected_raw = self._prepare_raw_db(
+                self._conn,
+                raw_items,
+            )
+            (
+                prepared_shows,
+                existing_shows_by_id,
+                existing_shows_by_key,
+                protected_shows,
+            ) = self._prepare_shows_db(self._conn, shows)
+            protected_keys = protected_raw | protected_shows
+            actual_raw = self._apply_raw_db(
+                self._conn,
+                prepared_raw,
+                existing_raw,
+                protected_keys,
+            )
+            actual_shows = self._apply_shows_db(
+                self._conn,
+                prepared_shows,
+                existing_shows_by_id,
+                existing_shows_by_key,
+                protected_keys,
+            )
+            raw_payload = self._raw_json(actual_raw)
+            show_payload = self._shows_json(actual_shows)
+            raw_temp = stage_bytes(raw_path, raw_payload)
+            show_temp = stage_bytes(show_path, show_payload)
+            self._conn.commit()
+            raw_temp.replace(raw_path)
+            show_temp.replace(show_path)
+            return raw_path, show_path
+        except Exception:
+            self._rollback_after_failure()
+            raise
+        finally:
+            cleanup_staged(raw_temp, show_temp)
 
     def save_result(self, result: CrawlResult) -> Path:
         payload = orjson.dumps(result.model_dump(mode="json")).decode()

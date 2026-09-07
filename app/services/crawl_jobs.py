@@ -25,9 +25,11 @@ from typing import Any, Optional
 from app.core.config import AppConfig, load_config
 from app.models import CrawlJob, CrawlResult
 from app.services.crawl import run_crawl
+from app.utils.logging import get_logger
 from app.utils.task_log_translation import translate_task_error, translate_task_log
 
-logger = logging.getLogger(__name__)
+# logger 名必须保持 "app." 前缀：_JobLogHandler 按前缀捕获进前端 Console
+logger = get_logger(__name__)
 
 # 前端 Console 只关心采集/验证码相关 logger，避免 uvicorn access 刷屏
 _LOG_NAME_PREFIXES = (
@@ -39,6 +41,7 @@ _LOG_NAME_PREFIXES = (
     "showstart",
 )
 _MAX_JOB_LOGS = 10000
+_MAX_COMPLETED_JOBS = 100
 _LEDGER_HIDDEN_LABEL = "展览休闲/体育"
 
 
@@ -57,6 +60,7 @@ class JobState(str, Enum):
     PENDING = "pending"       # 已创建，尚未开始
     RUNNING = "running"       # 采集中（浏览器已启动）
     SUCCEEDED = "succeeded"   # 正常完成
+    PARTIAL = "partial"       # 有结果入库，但部分来源/页面失败
     FAILED = "failed"         # 抛异常中断
     CANCELLED = "cancelled"   # 被主动取消
 
@@ -148,8 +152,8 @@ class JobRecord:
         if len(self.logs) > _MAX_JOB_LOGS:
             del self.logs[: len(self.logs) - _MAX_JOB_LOGS]
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
+    def to_dict(self, include_logs: bool = True) -> dict[str, Any]:
+        payload = {
             "id": self.id,
             "state": self.state.value,
             "job": {
@@ -165,9 +169,12 @@ class JobRecord:
             "finished_at": (self.finished_at.isoformat() + "Z") if self.finished_at else None,
             "error": self.error,
             "result": self._result_summary(),
-            "logs": list(self.logs),
+            "log_count": len(self.logs),
             "manual_captcha_required": self.manual_captcha_required,
         }
+        if include_logs:
+            payload["logs"] = list(self.logs)
+        return payload
 
     def _result_summary(self) -> Optional[dict[str, Any]]:
         r = self.result
@@ -201,11 +208,32 @@ class CrawlJobManager:
         # 新任务在前
         return sorted(self._jobs.values(), key=lambda r: r.created_at, reverse=True)
 
+    def _trim_completed_history(self) -> None:
+        completed = sorted(
+            (
+                record
+                for record in self._jobs.values()
+                if record.id != self._active_id
+                and record.state not in (JobState.PENDING, JobState.RUNNING)
+            ),
+            key=lambda record: record.created_at,
+        )
+        for record in completed[: max(0, len(completed) - _MAX_COMPLETED_JOBS)]:
+            self._jobs.pop(record.id, None)
+
     @property
     def active(self) -> Optional[JobRecord]:
         if self._active_id is None:
             return None
         return self._jobs.get(self._active_id)
+
+    @property
+    def has_active_crawl(self) -> bool:
+        active = self.active
+        return active is not None and active.state in (
+            JobState.PENDING,
+            JobState.RUNNING,
+        )
 
     async def submit(self, job: CrawlJob, config: Optional[AppConfig] = None) -> JobRecord:
         """提交一个采集任务。已有任务在跑时抛 RuntimeError。"""
@@ -227,6 +255,7 @@ class CrawlJobManager:
             )
             self._jobs[record.id] = record
             self._active_id = record.id
+            self._trim_completed_history()
             record._task = asyncio.create_task(self._run(record, cfg))
             logger.info("crawl job submitted id=%s", record.id)
             return record
@@ -262,6 +291,7 @@ class CrawlJobManager:
             record.finished_at = datetime.utcnow()
         if self._active_id == record.id:
             self._active_id = None
+        self._trim_completed_history()
 
     async def _run(self, record: JobRecord, config: AppConfig) -> None:
         record.state = JobState.RUNNING
@@ -294,7 +324,10 @@ class CrawlJobManager:
                 f"隐藏{_LEDGER_HIDDEN_LABEL} {hidden_count} 条"
             )
             if result.errors:
-                record.state = JobState.FAILED
+                has_persisted_results = result.raw_count > 0 or result.show_count > 0
+                record.state = (
+                    JobState.PARTIAL if has_persisted_results else JobState.FAILED
+                )
                 translated_errors = [translate_task_error(err) for err in result.errors]
                 record.error = "；".join(translated_errors)
                 for err in translated_errors:
@@ -306,10 +339,16 @@ class CrawlJobManager:
                         for row in record.logs
                     ):
                         record.append_log("ERROR", err)
-                record.append_log(
-                    "ERROR",
-                    f"采集失败：{result_summary} / 原始 {result.raw_count} 条",
-                )
+                if record.state is JobState.PARTIAL:
+                    record.append_log(
+                        "WARN",
+                        f"采集部分完成：{result_summary} / 原始 {result.raw_count} 条",
+                    )
+                else:
+                    record.append_log(
+                        "ERROR",
+                        f"采集失败：{result_summary} / 原始 {result.raw_count} 条",
+                    )
             else:
                 record.state = JobState.SUCCEEDED
                 record.append_log(
@@ -342,6 +381,7 @@ class CrawlJobManager:
             record.finished_at = datetime.utcnow()
             if self._active_id == record.id:
                 self._active_id = None
+            self._trim_completed_history()
 
 
 # 进程内单例

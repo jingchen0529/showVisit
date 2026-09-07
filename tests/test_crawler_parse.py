@@ -2,8 +2,9 @@
 
 import asyncio
 import json
+import re
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from contextlib import asynccontextmanager
 from urllib.parse import parse_qs, urlparse
 
@@ -15,6 +16,9 @@ from app.core.config import AppConfig
 from app.crawlers.damai import DamaiCrawler
 from app.crawlers.damai.crawler import _SearchAjaxError
 from app.crawlers.maoyan import MaoyanCrawler
+import app.crawlers.maoyan.crawler as maoyan_crawler_module
+from app.pipeline.normalize import _fallback_source_id
+import app.utils.identity as identity_utils
 
 
 class _DummySession:
@@ -38,10 +42,10 @@ def _api_response(
     )
 
 
-def _page_with_api(*responses):
+def _page_with_api(*responses, city="北京"):
     request_get = AsyncMock(side_effect=list(responses))
     return SimpleNamespace(
-        url="https://search.damai.cn/search.htm",
+        url=f"https://search.damai.cn/search.htm?cty={city}",
         context=SimpleNamespace(request=SimpleNamespace(get=request_get)),
         evaluate=AsyncMock(
             side_effect=RuntimeError("page execution context unavailable")
@@ -124,6 +128,108 @@ def test_maoyan_record_to_raw():
     assert "180" in item.price_raw
 
 
+def test_damai_missing_platform_id_uses_shared_sha256_fallback():
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    item = crawler._record_to_raw(
+        {
+            "nameNoHtml": "无 ID 大麦演出",
+            "venue": "北京 | 稳定剧场",
+            "showtime": "9月1日 19:30",
+        },
+        city="北京",
+        from_api=True,
+    )
+
+    assert item is not None
+    assert item.source_id == _fallback_source_id(item)
+    assert re.fullmatch(r"unknown-[0-9a-f]{64}", item.source_id)
+
+
+def test_maoyan_missing_platform_id_uses_shared_sha256_fallback():
+    crawler = MaoyanCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    item = crawler._record_to_raw(
+        {
+            "performanceName": "无 ID 猫眼演出",
+            "shopName": "稳定剧场",
+            "showTime": "9月1日 19:30",
+        },
+        city="北京",
+        from_api=True,
+    )
+
+    assert item is not None
+    assert item.source_id == _fallback_source_id(item)
+    assert re.fullmatch(r"unknown-[0-9a-f]{64}", item.source_id)
+
+
+def test_damai_relative_api_url_matches_dom_absolute_url_fallback():
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    item = crawler._record_to_raw(
+        {
+            "nameNoHtml": "相对链接大麦演出",
+            "venue": "稳定剧场",
+            "showtime": "2030-09-01 19:30",
+            "projectLink": "/no-id",
+        },
+        city="北京",
+        from_api=True,
+    )
+
+    assert item is not None
+    assert item.source_id == crawler._fallback_id(
+        item.title,
+        item.venue_name,
+        item.start_time_raw,
+        "https://detail.damai.cn/no-id",
+    )
+
+
+def test_maoyan_relative_api_url_matches_dom_absolute_url_fallback():
+    crawler = MaoyanCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    item = crawler._record_to_raw(
+        {
+            "performanceName": "相对链接猫眼演出",
+            "shopName": "稳定剧场",
+            "showTime": "2030-09-01 19:30",
+            "detailUrl": "#/detail/no-id",
+        },
+        city="北京",
+        from_api=True,
+    )
+
+    assert item is not None
+    assert item.source_id == crawler._fallback_id(
+        item.title,
+        item.venue_name,
+        item.start_time_raw,
+        "https://show.maoyan.com/qqw#/detail/no-id",
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "raw_url", "expected"),
+    [
+        ("damai", "//detail.damai.cn/no-id", "https://detail.damai.cn/no-id"),
+        ("damai", "?item=no-id", "https://detail.damai.cn/?item=no-id"),
+        ("damai", "#tickets", "https://detail.damai.cn/#tickets"),
+        ("maoyan", "//show.maoyan.com/no-id", "https://show.maoyan.com/no-id"),
+        ("maoyan", "?item=no-id", "https://show.maoyan.com/qqw?item=no-id"),
+        (
+            "maoyan",
+            "#/detail/no-id",
+            "https://show.maoyan.com/qqw#/detail/no-id",
+        ),
+        (
+            "damai",
+            "https://other.example/no-id?x=1#ticket",
+            "https://other.example/no-id?x=1#ticket",
+        ),
+    ],
+)
+def test_identity_url_canonicalizes_basic_platform_forms(source, raw_url, expected):
+    assert identity_utils.canonical_identity_url(source, raw_url) == expected
+
+
 @pytest.mark.parametrize(
     ("category", "category_id"),
     [
@@ -137,20 +243,28 @@ def test_maoyan_record_to_raw():
         ("其他", 8),
     ],
 )
-def test_maoyan_category_is_added_to_api_path(category, category_id):
+def test_maoyan_category_is_added_to_channel_payload(category, category_id):
     crawler = MaoyanCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
 
-    url = crawler._build_api_url(city_id=1, page_no=2, category=category)
+    payload = crawler._build_channel_payload(2, crawler._category_id(category))
 
-    assert f"/performances/{category_id};st=0;p=2;" in url
-    assert "cityId=1" in url
+    assert payload["categoryId"] == category_id
+    assert payload["pageNo"] == 2
+
+
+def test_maoyan_channel_payload_empty_category_targets_all():
+    crawler = MaoyanCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+
+    payload = crawler._build_channel_payload(1, crawler._category_id(""))
+
+    assert payload["categoryId"] == 0
 
 
 def test_maoyan_rejects_unknown_category():
     crawler = MaoyanCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
 
     with pytest.raises(ValueError, match="unknown maoyan category"):
-        crawler._build_api_url(city_id=1, page_no=1, category="不存在")
+        crawler._category_id("不存在")
 
 
 def test_maoyan_reads_category_from_live_response_field():
@@ -164,6 +278,416 @@ def test_maoyan_reads_category_from_live_response_field():
 
     assert item is not None
     assert item.category == "沉浸剧场"
+
+
+def test_maoyan_channel_record_extracts_full_fields():
+    crawler = MaoyanCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    payload = {
+        "success": True,
+        "data": [
+            {
+                "itemType": 2,
+                "itemInfo": {"rankInfo": {"title": "音乐现场热销榜"}},
+            },
+            {
+                "itemType": 1,
+                "itemInfo": {
+                    "projectInfo": {
+                        "projectId": 495220,
+                        "name": "黎明ROBBABA演唱会2026 - 北京站",
+                        "shopName": "国家体育馆",
+                        "cityName": "北京",
+                        "priceInfo": {
+                            "minPrice": "588",
+                            "maxPrice": "1688",
+                            "priceDisplayText": "¥588起",
+                        },
+                        "showTimeRange": "2026.09.12 19:30 周六",
+                        "posterUrl": "https://p1.pipi.cn/poster.jpg",
+                        "celebrityList": ["黎明"],
+                        "categoryId": 1,
+                        "jumpDetailUrl": "https://show.maoyan.com/qqw#/detail/495220?isNewPage=true&categoryId=1",
+                    }
+                },
+            },
+        ],
+        "paging": {"pageNo": 1, "pageSize": 20, "hasMore": False},
+    }
+
+    records = crawler._extract_channel_records(payload["data"])
+    assert len(records) == 1
+
+    item = crawler._record_to_raw(records[0], city="北京", from_api=True)
+
+    assert item is not None
+    assert item.source_id == "495220"
+    assert item.title == "黎明ROBBABA演唱会2026 - 北京站"
+    assert item.artists == ["黎明"]
+    assert item.price_raw == "588-1688"
+    assert item.url == "https://show.maoyan.com/qqw#/detail/495220?isNewPage=true&categoryId=1"
+    assert item.category == "演唱会"
+
+
+def _maoyan_detail_payload(project_id, *, sale_status=3, button="立即购票"):
+    return {
+        "success": True,
+        "data": {
+            "baseProjectVO": {
+                "performanceId": int(project_id),
+                "name": f"项目 {project_id}",
+                "saleStatus": sale_status,
+                "buttonContext": {"code": 11, "message": button},
+                "lowestPrice": "588.0",
+            },
+            "shopVO": {
+                "shopName": "国家体育馆",
+                "address": "天辰东路9号",
+                "lat": 39.996339,
+                "lng": 116.390734,
+            },
+            "priceVO": {"sellPriceList": ["588", "1688"]},
+            "projectParticularsVO": {"detail": "<p><img src=\"x.jpg\"></p>"},
+            "contentVO": {"celebrityList": [{"celebrityName": "黎明"}]},
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_maoyan_crawl_enriches_detail_fields(monkeypatch):
+    events: list[str] = []
+    _install_maoyan_channel(
+        monkeypatch,
+        [
+            _maoyan_page(
+                {"projectId": 1001, "name": "演出一"},
+                {"projectId": 1002, "name": "演出二"},
+                has_more=False,
+            )
+        ],
+    )
+
+    async def fake_detail(_self, _page, url):
+        project_id = re.search(r"projectId=(\d+)", url).group(1)
+        events.append(f"detail:{project_id}")
+        # 7 = 未确证语义，断言按 unknown 透传
+        sale_status = 3 if project_id == "1001" else 7
+        button = "立即购票" if project_id == "1001" else ""
+        return {
+            "status": 200,
+            "text": json.dumps(
+                _maoyan_detail_payload(
+                    project_id, sale_status=sale_status, button=button
+                )
+            ),
+        }
+
+    monkeypatch.setattr(MaoyanCrawler, "_fetch_detail", fake_detail)
+    crawler = _maoyan_crawler()
+    crawler.config.crawl.enrich_detail = True
+
+    items = await crawler._crawl_city_keyword(object(), "北京", "", 1, "演唱会")
+
+    assert events == ["detail:1001", "detail:1002"]
+    assert [item.status_raw for item in items] == ["在售", "saleStatus7"]
+    assert items[0].venue_address == "天辰东路9号"
+    assert items[0].artists == ["黎明"]
+    assert items[0].raw_payload["detail"]["lat"] == 39.996339
+    assert items[0].raw_payload["detail"]["lng"] == 116.390734
+    assert items[0].raw_payload["detail"]["detail_complete"] is True
+    assert items[0].raw_payload["detail"]["price_raw"] == "588-1688"
+
+
+@pytest.mark.asyncio
+async def test_maoyan_detail_failure_keeps_list_fields(monkeypatch):
+    _install_maoyan_channel(
+        monkeypatch,
+        [
+            _maoyan_page(
+                {"projectId": 2001, "name": "演出A", "priceRange": "80-180"},
+                has_more=False,
+            )
+        ],
+    )
+
+    async def failing_detail(_self, _page, _url):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(MaoyanCrawler, "_fetch_detail", failing_detail)
+    crawler = _maoyan_crawler()
+    crawler.config.crawl.enrich_detail = True
+
+    items = await crawler._crawl_city_keyword(object(), "北京", "", 1, "演唱会")
+
+    assert len(items) == 1
+    assert items[0].status_raw == ""
+    assert items[0].price_raw == "80-180"
+    assert "detail" not in items[0].raw_payload
+
+
+@pytest.mark.asyncio
+async def test_maoyan_enrich_disabled_skips_detail_requests(monkeypatch):
+    _install_maoyan_channel(
+        monkeypatch,
+        [_maoyan_page({"projectId": 3001, "name": "演出"}, has_more=False)],
+    )
+
+    async def forbidden(_self, _page, _url):
+        raise AssertionError("detail must not be fetched when enrich is off")
+
+    monkeypatch.setattr(MaoyanCrawler, "_fetch_detail", forbidden)
+
+    items = await _maoyan_crawler()._crawl_city_keyword(object(), "北京", "", 1, "演唱会")
+
+    assert len(items) == 1
+
+
+class _MaoyanChannelResponse:
+    def __init__(self, payload, *, status_code=200):
+        self.status_code = status_code
+        self.text = payload if isinstance(payload, str) else json.dumps(payload)
+
+
+def _maoyan_page(*records, has_more=True):
+    return {
+        "success": True,
+        "data": [
+            {"itemType": 1, "itemInfo": {"projectInfo": record}}
+            for record in records
+        ],
+        "paging": {"pageNo": None, "pageSize": 20, "hasMore": has_more},
+    }
+
+
+def _maoyan_error_page(code, message):
+    return {
+        "success": False,
+        "data": None,
+        "error": {"code": code, "message": message},
+        "paging": None,
+    }
+
+
+def _install_maoyan_channel(monkeypatch, responses, events=None):
+    queued = list(responses)
+    calls = {"payloads": []}
+
+    async def fake_fetch(_self, _page, _url, payload):
+        calls["payloads"].append(dict(payload))
+        if events is not None:
+            events.append(f"request:{payload['pageNo']}")
+        entry = queued.pop(0)
+        if isinstance(entry, BaseException):
+            raise entry
+        if isinstance(entry, _MaoyanChannelResponse):
+            return {"status": entry.status_code, "text": entry.text}
+        return {"status": 200, "text": json.dumps(entry)}
+
+    async def fake_ensure_channel_page(_self, _page):
+        return None
+
+    monkeypatch.setattr(MaoyanCrawler, "_fetch_channel", fake_fetch)
+    monkeypatch.setattr(MaoyanCrawler, "_ensure_channel_page", fake_ensure_channel_page)
+    return calls
+
+
+class _MaoyanSession:
+    @asynccontextmanager
+    async def page(self):
+        yield object()
+
+
+def _maoyan_crawler():
+    config = AppConfig()
+    config.crawl.request_delay_seconds = 0
+    config.crawl.detail_delay_seconds = 0
+    config.crawl.enrich_detail = False
+    return MaoyanCrawler(_MaoyanSession(), config)  # type: ignore[arg-type]
+
+
+def test_maoyan_supported_cities_and_unknown_city_contract():
+    cities = maoyan_crawler_module.maoyan_supported_cities()
+
+    assert cities[:3] == ["北京", "上海", "广州"]
+    assert "呼和浩特" in cities
+    assert len(cities) == len(set(cities))
+    with pytest.raises(ValueError, match="unknown maoyan city.*不存在"):
+        maoyan_crawler_module._get_city_id(" 不存在 ")
+
+
+@pytest.mark.asyncio
+async def test_maoyan_unlimited_pages_continue_until_empty(monkeypatch):
+    responses = [
+        _maoyan_page({"projectId": index, "name": f"项目 {index}"}, has_more=True)
+        for index in range(1, 7)
+    ] + [_maoyan_page(has_more=False)]
+    calls = _install_maoyan_channel(monkeypatch, responses)
+
+    items = await _maoyan_crawler()._crawl_city_keyword(
+        object(), "北京", "", 0
+    )
+
+    assert [item.source_id for item in items] == [str(index) for index in range(1, 7)]
+    assert [
+        payload["pageNo"] for payload in calls["payloads"]
+    ] == list(range(1, 8))
+
+
+@pytest.mark.asyncio
+async def test_maoyan_repeated_nonempty_page_raises_structured_error(monkeypatch):
+    repeated = _maoyan_page({"projectId": 1, "name": "重复项目"})
+    calls = _install_maoyan_channel(monkeypatch, [repeated, repeated])
+
+    with pytest.raises(RuntimeError, match="maoyan repeated page.*city=北京.*page=2"):
+        await _maoyan_crawler()._crawl_city_keyword(object(), "北京", "", 0)
+
+    assert len(calls["payloads"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_maoyan_unlimited_pages_raise_at_emergency_ceiling(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        maoyan_crawler_module,
+        "_MAOYAN_EMERGENCY_PAGE_LIMIT",
+        2,
+        raising=False,
+    )
+    calls = _install_maoyan_channel(
+        monkeypatch,
+        [
+            _maoyan_page({"projectId": 1, "name": "项目 1"}),
+            _maoyan_page({"projectId": 2, "name": "项目 2"}),
+        ],
+    )
+
+    with pytest.raises(RuntimeError, match="maoyan emergency page limit.*city=北京"):
+        await _maoyan_crawler()._crawl_city_keyword(object(), "北京", "", 0)
+
+    assert len(calls["payloads"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_maoyan_keywords_any_match_without_duplicate_network_sequences(
+    monkeypatch,
+):
+    calls = _install_maoyan_channel(
+        monkeypatch,
+        [
+            _maoyan_page(
+                {"projectId": 1, "name": "周杰伦演唱会"},
+                {"projectId": 2, "name": "ROCK 音乐节"},
+                {"projectId": 3, "name": "古典音乐会"},
+            ),
+            _maoyan_page(),
+        ],
+    )
+
+    items = await _maoyan_crawler().crawl(
+        cities=["北京"],
+        keywords=[" 周杰伦 ", " rock ", "周杰伦"],
+        max_pages=0,
+        category="演唱会",
+    )
+
+    assert [item.source_id for item in items] == ["1", "2"]
+    assert len(calls["payloads"]) == 2
+    assert all(payload["categoryId"] == 1 for payload in calls["payloads"])
+
+
+@pytest.mark.asyncio
+async def test_maoyan_page_callback_runs_before_page_two_request(monkeypatch):
+    events: list[str] = []
+    _install_maoyan_channel(
+        monkeypatch,
+        [
+            _maoyan_page({"performanceId": 1, "name": "第一页"}),
+            _maoyan_page(),
+        ],
+        events,
+    )
+
+    async def on_items_discovered(items):
+        events.append(f"checkpoint:{','.join(item.source_id for item in items)}")
+
+    await _maoyan_crawler()._crawl_city_keyword(
+        object(),
+        "北京",
+        "",
+        0,
+        on_items_discovered=on_items_discovered,
+    )
+
+    assert events == ["request:1", "checkpoint:1", "request:2"]
+
+
+@pytest.mark.asyncio
+async def test_maoyan_filtered_empty_page_callback_runs_before_next_request(
+    monkeypatch,
+):
+    events: list[str] = []
+    _install_maoyan_channel(
+        monkeypatch,
+        [
+            _maoyan_page({"performanceId": 1, "name": "古典音乐会"}),
+            _maoyan_page(),
+        ],
+        events,
+    )
+
+    async def on_items_discovered(items):
+        events.append(f"checkpoint:{len(items)}")
+
+    items = await _maoyan_crawler().crawl(
+        cities=["北京"],
+        keywords=["周杰伦"],
+        max_pages=0,
+        on_items_discovered=on_items_discovered,
+    )
+
+    assert items == []
+    assert events == ["request:1", "checkpoint:0", "request:2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        (TimeoutError("network down"), "request failed"),
+        (_MaoyanChannelResponse("bad gateway", status_code=502), "status=502"),
+        (_MaoyanChannelResponse("not-json"), "invalid JSON"),
+        (
+            _maoyan_error_page(500, "业务失败"),
+            "business error.*code=500.*业务失败",
+        ),
+    ],
+)
+async def test_maoyan_page_two_failures_propagate_after_page_one_checkpoint(
+    monkeypatch,
+    failure,
+    message,
+):
+    events: list[str] = []
+    calls = _install_maoyan_channel(
+        monkeypatch,
+        [_maoyan_page({"performanceId": 1, "name": "第一页"}), failure],
+        events,
+    )
+
+    async def on_items_discovered(items):
+        events.append(f"checkpoint:{','.join(item.source_id for item in items)}")
+
+    with pytest.raises(RuntimeError, match=rf"maoyan.*page=2.*{message}"):
+        await _maoyan_crawler()._crawl_city_keyword(
+            object(),
+            "北京",
+            "",
+            0,
+            on_items_discovered=on_items_discovered,
+        )
+
+    assert events[:2] == ["request:1", "checkpoint:1"]
+    assert len(calls["payloads"]) == 2
 
 
 def test_damai_extract_records_nested():
@@ -230,7 +754,7 @@ async def test_damai_block_without_punish_runs_one_solver_batch():
         return_value=CaptchaSolveResult(ok=False, method="fruit", message="rejected")
     )
     page = SimpleNamespace(
-        url="https://search.damai.cn/search.htm",
+        url="https://search.damai.cn/search.htm?cty=上海",
         wait_for_timeout=AsyncMock(),
     )
 
@@ -281,12 +805,12 @@ async def test_damai_goto_payload_interrupts_domcontentloaded_wait():
     crawler._early_payload_ready = asyncio.Event()
     load_started = asyncio.Event()
 
-    async def wait_for_load_state(_state):
+    async def wait_for_load_state(_state, **_kwargs):
         load_started.set()
         await asyncio.Future()
 
     page = SimpleNamespace(
-        url="https://search.damai.cn/search.htm",
+        url="https://search.damai.cn/search.htm?cty=北京",
         goto=AsyncMock(return_value=object()),
         wait_for_load_state=AsyncMock(side_effect=wait_for_load_state),
     )
@@ -311,7 +835,7 @@ async def test_damai_goto_payload_interrupts_domcontentloaded_wait():
     await publisher
 
     assert page.goto.await_args.kwargs["wait_until"] == "commit"
-    page.wait_for_load_state.assert_awaited_once_with("domcontentloaded")
+    page.wait_for_load_state.assert_awaited_once_with("domcontentloaded", timeout=20_000)
     crawler.captcha.ensure_cleared.assert_awaited_once_with(page, payload_hint=hint)
     assert crawler._early_payloads == []
     assert not crawler._early_payload_ready.is_set()
@@ -337,7 +861,7 @@ async def test_damai_goto_payload_interrupts_stuck_commit_wait():
         await asyncio.Future()
 
     page = SimpleNamespace(
-        url="https://search.damai.cn/search.htm",
+        url="https://search.damai.cn/search.htm?cty=北京",
         goto=AsyncMock(side_effect=stuck_goto),
         wait_for_load_state=AsyncMock(
             side_effect=AssertionError("payload must win before load-state wait")
@@ -368,6 +892,159 @@ async def test_damai_goto_payload_interrupts_stuck_commit_wait():
 
 
 @pytest.mark.asyncio
+async def test_damai_goto_quiesces_retained_navigation_before_solver():
+    """题面先到时，停止 retained 导航必须发生在求解器开始前。"""
+    import app.crawlers.damai.crawler as crawler_module
+    from app.crawlers.damai.fruit_slider import CaptchaPayload
+
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    crawler._early_payloads = []
+    crawler._early_payload_ready = asyncio.Event()
+    nav_started = asyncio.Event()
+    release_nav = asyncio.Event()
+    stopped = False
+    order: list[str] = []
+    expected_url = "https://search.damai.cn/search.htm?cty=北京"
+    hint = CaptchaPayload(
+        encrypt_token="tok",
+        image_data=b"\xff\xd8\xff" + b"\x00" * 200,
+        ques=b"\x89PNG\r\n\x1a\n" + b"\x00" * 100,
+    )
+
+    page = SimpleNamespace(url=expected_url)
+
+    async def delayed_goto(*_args, **_kwargs):
+        nonlocal stopped
+        nav_started.set()
+        await release_nav.wait()
+        # A late navigation would replace the page unless Page.stopLoading won.
+        if not stopped:
+            page.url = "https://search.damai.cn/search.htm?cty=上海"
+        return object()
+
+    page.goto = AsyncMock(side_effect=delayed_goto)
+    page.wait_for_load_state = AsyncMock(
+        side_effect=AssertionError("payload must win before load-state wait")
+    )
+    page.wait_for_timeout = AsyncMock()
+
+    async def stop_loading(_page):
+        nonlocal stopped
+        order.append("stop")
+        stopped = True
+        release_nav.set()
+
+    crawler._stop_page_loading = stop_loading  # type: ignore[method-assign]
+
+    async def solve(_page, *, payload_hint=None):
+        order.append("solver")
+        assert payload_hint is hint
+        assert page.url == expected_url
+        return CaptchaSolveResult(ok=True, method="fruit_slider:provider", message="ok")
+
+    crawler.captcha.ensure_cleared = AsyncMock(side_effect=solve)
+
+    async def publish_payload():
+        await nav_started.wait()
+        crawler._early_payloads.append(hint)
+        crawler._early_payload_ready.set()
+
+    publisher = asyncio.create_task(publish_payload())
+    with patch.object(
+        crawler_module,
+        "wait_fruit_slider",
+        AsyncMock(return_value=True),
+    ):
+        await asyncio.wait_for(
+            crawler.goto(page, expected_url),
+            timeout=1.0,
+        )
+    await publisher
+
+    assert order == ["stop", "solver"]
+    assert page.url == expected_url
+    assert crawler.captcha.ensure_cleared.await_count == 1
+
+
+def test_damai_search_entry_validation_rejects_stale_filter_page():
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    page = SimpleNamespace(
+        url="https://search.damai.cn/search.htm?cty=上海&ctl=&keyword="
+    )
+
+    assert not crawler._is_search_entry_page(
+        page,
+        "https://search.damai.cn/search.htm?cty=北京&ctl=&keyword=",
+    )
+
+
+def test_damai_search_entry_validation_rejects_stale_category_when_expected_blank():
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    page = SimpleNamespace(
+        url="https://search.damai.cn/search.htm?cty=北京&ctl=演唱会&tn=&keyword="
+    )
+
+    assert not crawler._is_search_entry_page(
+        page,
+        "https://search.damai.cn/search.htm?cty=北京&ctl=&tn=&keyword=",
+    )
+
+
+def test_damai_search_entry_validation_rejects_stale_theatre_when_expected_blank():
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    page = SimpleNamespace(
+        url="https://search.damai.cn/search.htm?cty=北京&ctl=&tn=儿童亲子&keyword="
+    )
+
+    assert not crawler._is_search_entry_page(
+        page,
+        "https://search.damai.cn/search.htm?cty=北京&ctl=&tn=&keyword=",
+    )
+
+
+def test_damai_search_entry_validation_rejects_stale_keyword_when_expected_blank():
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    page = SimpleNamespace(
+        url="https://search.damai.cn/search.htm?cty=北京&ctl=&tn=&keyword=音乐会"
+    )
+
+    assert not crawler._is_search_entry_page(
+        page,
+        "https://search.damai.cn/search.htm?cty=北京&ctl=&tn=&keyword=",
+    )
+
+
+def test_damai_search_entry_validation_accepts_omitted_empty_parameters():
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    page = SimpleNamespace(url="https://search.damai.cn/search.htm?cty=北京")
+
+    assert crawler._is_search_entry_page(
+        page,
+        "https://search.damai.cn/search.htm?cty=北京&ctl=&tn=&keyword=",
+    )
+
+
+def test_damai_search_entry_validation_accepts_query_order_and_encoding_differences():
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    page = SimpleNamespace(
+        url=(
+            "https://search.damai.cn/search.htm?"
+            "keyword=%E5%91%A8%E6%9D%B0%E4%BC%A6&currPage=7&"
+            "tn=%E5%84%BF%E7%AB%A5%E4%BA%B2%E5%AD%90&"
+            "ctl=%E6%BC%94%E5%94%B1%E4%BC%9A&cty=%E5%8C%97%E4%BA%AC"
+        )
+    )
+
+    assert crawler._is_search_entry_page(
+        page,
+        (
+            "https://search.damai.cn/search.htm?cty=北京&ctl=演唱会&"
+            "tn=儿童亲子&keyword=周杰伦&currPage=1"
+        ),
+    )
+
+
+@pytest.mark.asyncio
 async def test_damai_page_fetch_payload_interrupts_stuck_evaluate():
     """风控销毁执行上下文时，Python 侧题面事件必须抢占卡死的 evaluate。"""
     from app.crawlers.damai.fruit_slider import CaptchaPayload
@@ -382,7 +1059,7 @@ async def test_damai_page_fetch_payload_interrupts_stuck_evaluate():
         await asyncio.Future()
 
     page = SimpleNamespace(
-        url="https://search.damai.cn/search.htm",
+        url="https://search.damai.cn/search.htm?cty=北京",
         evaluate=AsyncMock(side_effect=stuck_evaluate),
     )
 
@@ -415,7 +1092,7 @@ async def test_damai_page_fetch_has_python_side_hard_timeout():
         await asyncio.Future()
 
     page = SimpleNamespace(
-        url="https://search.damai.cn/search.htm",
+        url="https://search.damai.cn/search.htm?cty=北京",
         evaluate=AsyncMock(side_effect=stuck_evaluate),
     )
 
@@ -445,7 +1122,7 @@ async def test_damai_search_navigation_error_does_not_blindly_retry_usable_page(
         }
     )
     page = SimpleNamespace(
-        url="https://search.damai.cn/search.htm",
+        url="https://search.damai.cn/search.htm?cty=北京",
         wait_for_timeout=AsyncMock(),
     )
 
@@ -468,7 +1145,7 @@ async def test_damai_punish_navigation_does_not_solve_twice():
         side_effect=AssertionError("goto already owns captcha solving")
     )
     page = SimpleNamespace(
-        url="https://search.damai.cn/search.htm",
+        url="https://search.damai.cn/search.htm?cty=上海",
         wait_for_timeout=AsyncMock(),
     )
 
@@ -499,7 +1176,7 @@ async def test_damai_search_recovery_rejects_a_second_cross_domain_redirect():
 async def test_damai_cross_domain_punish_recovers_to_search_and_replays_current_page():
     crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
     page = SimpleNamespace(
-        url="https://search.damai.cn/search.htm",
+        url="https://search.damai.cn/search.htm?cty=北京",
         wait_for_timeout=AsyncMock(),
     )
 
@@ -507,7 +1184,7 @@ async def test_damai_cross_domain_punish_recovers_to_search_and_replays_current_
         if "punish" in url:
             page.url = "https://login.taobao.com/member/login.jhtml"
             raise RuntimeError("unexpected_page")
-        page.url = "https://search.damai.cn/search.htm"
+        page.url = "https://search.damai.cn/search.htm?cty=北京"
 
     crawler.goto = AsyncMock(side_effect=fake_goto)  # type: ignore[method-assign]
     crawler._fetch_search_ajax = AsyncMock(  # type: ignore[method-assign]
@@ -549,7 +1226,7 @@ async def test_damai_searchajax_failure_without_captcha_raises(response_or_error
     crawler.captcha.ensure_cleared = AsyncMock(  # type: ignore[method-assign]
         side_effect=AssertionError("ordinary API failures must not enter captcha solving")
     )
-    page = _page_with_api(response_or_error)
+    page = _page_with_api(response_or_error, city="上海")
 
     with pytest.raises(RuntimeError, match=rf"searchajax failed.*page=1.*{message}"):
         await crawler._crawl_city_keyword(page, "上海", "", 1)
@@ -580,6 +1257,7 @@ async def test_damai_later_searchajax_failure_does_not_return_partial_results():
     page = _page_with_api(
         _api_response(json.dumps(first_page, ensure_ascii=False)),
         RuntimeError("request timed out after 12000ms"),
+        city="上海",
     )
 
     with pytest.raises(RuntimeError, match="searchajax failed.*page=2"):
@@ -593,7 +1271,7 @@ async def test_damai_later_searchajax_failure_does_not_return_partial_results():
 async def test_damai_fetch_helper_raises_typed_error_for_non_json_payload():
     crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
     response = _api_response("null", headers={"content-type": "text/plain"})
-    page = _page_with_api(response)
+    page = _page_with_api(response, city="北京")
 
     with pytest.raises(_SearchAjaxError, match="non-json response status=200"):
         await crawler._fetch_search_ajax(page, city="上海", keyword="", page_no=1)
@@ -712,7 +1390,7 @@ async def test_damai_searchajax_challenge_redirect_uses_existing_solver_flow():
         }
     }
     success = _api_response(json.dumps(success_payload, ensure_ascii=False))
-    page = _page_with_api(challenge, success)
+    page = _page_with_api(challenge, success, city="北京")
 
     items = await crawler._crawl_city_keyword(page, "北京", "", 1)
 

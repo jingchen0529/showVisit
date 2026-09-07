@@ -7,14 +7,18 @@ from __future__ import annotations
 
 import os
 import urllib.parse
-from typing import Optional
+from datetime import date as Date
+from datetime import datetime
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from app import BACKEND_BUILD_ID, __version__
 from app.core.config import load_config
+from app.models import ShowStatus
 from app.repositories.show_repo import ShowQuery, ShowRepository
+from app.services.crawl_jobs import get_job_manager
 from app.services.export import to_csv, to_xlsx
 from app.utils.holiday import holiday_label
 from app.utils.showstate import performance_status
@@ -124,6 +128,59 @@ def get_show(show_id: str) -> dict:
     return _enrich(show)
 
 
+class VenuePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Optional[str] = None
+    city: Optional[str] = None
+    address: Optional[str] = None
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+
+
+class PricePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    currency: Optional[str] = None
+    min_price: Optional[float] = None
+    max_price: Optional[float] = None
+    raw: Optional[str] = None
+
+
+class ShowPatch(BaseModel):
+    """允许人工更新的 Show 字段；身份与采集时间字段不在模型中。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: Optional[str] = None
+    title: Optional[str] = None
+    subtitle: Optional[str] = None
+    category: Optional[str] = None
+    tags: Optional[list[str]] = None
+    artists: Optional[list[str]] = None
+    venue: Optional[VenuePatch] = None
+    price: Optional[PricePatch] = None
+    status: Optional[ShowStatus] = None
+    start_time: Optional[datetime] = None
+    end_time: Optional[datetime] = None
+    poster_url: Optional[str] = None
+    description: Optional[str] = None
+    extras: Optional[dict[str, Any]] = None
+
+
+@router.post("/shows/{show_id}/update")
+def update_show(show_id: str, req: ShowPatch) -> dict:
+    repo = _repo()
+    patch = req.model_dump(mode="json", exclude_unset=True)
+    try:
+        updated = repo.update_show(show_id, patch)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="show not found")
+    return _enrich(updated)
+
+
 class ClearRequest(BaseModel):
     """清除数据请求。scope 决定范围，与导出的三态语义对齐：
 
@@ -132,17 +189,19 @@ class ClearRequest(BaseModel):
     - filtered：删全部匹配筛选条件的记录。
     """
 
-    scope: str = "all"
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    scope: Literal["all", "selected", "filtered"] = "all"
     ids: Optional[str] = None
     source: Optional[str] = None
     city: Optional[str] = None
     category: Optional[str] = None
     status: Optional[str] = None
-    perf_state: Optional[str] = None
+    perf_state: Optional[Literal["upcoming", "ongoing", "done", "cancelled"]] = None
     keyword: Optional[str] = None
-    date: Optional[str] = None
-    date_from: Optional[str] = None
-    date_to: Optional[str] = None
+    date: Optional[Date] = None
+    date_from: Optional[Date] = None
+    date_to: Optional[Date] = None
 
 
 @router.post("/data/clear")
@@ -153,23 +212,45 @@ def clear_data(req: ClearRequest | None = None) -> dict:
     用 POST 而非 DELETE：本地 CORS 只放开 GET/POST（见 main.py）。
     不传 body 时默认整库清空，兼容旧前端调用。
     """
-    repo = _repo()
     req = req or ClearRequest()
+    if get_job_manager().has_active_crawl:
+        raise HTTPException(status_code=409, detail="采集任务运行中，不能清除数据")
+
+    repo = _repo()
     if req.scope == "all":
         deleted = repo.clear_data()
         return {"success": True, "deleted": deleted}
 
     if req.scope == "selected":
-        id_list = [i for i in req.ids.split(",") if i] if req.ids else None
+        id_list = [i.strip() for i in req.ids.split(",") if i.strip()] if req.ids else None
         if not id_list:
             raise HTTPException(status_code=400, detail="未指定要清除的记录")
         deleted = repo.delete_shows(ShowQuery(), ids=id_list)
     else:  # filtered
-        q = ShowQuery(
-            source=req.source, city=req.city, category=req.category,
-            status=req.status, perf_state=req.perf_state, keyword=req.keyword,
-            date=req.date, date_from=req.date_from, date_to=req.date_to,
+        filter_names = (
+            "source", "city", "category", "status", "perf_state", "keyword",
+            "date", "date_from", "date_to",
         )
+        filters = {}
+        for name in filter_names:
+            value = getattr(req, name)
+            if value is None:
+                continue
+            normalized = value.strip() if isinstance(value, str) else value.isoformat()
+            if normalized:
+                filters[name] = normalized
+        if filters.get("city", "").lower() in ("all", "全部"):
+            filters.pop("city")
+        for name in ("city", "keyword"):
+            value = filters.get(name)
+            if value is not None and not value.replace("%", "").replace("_", ""):
+                filters.pop(name)
+        if not filters:
+            raise HTTPException(
+                status_code=400,
+                detail="filtered 清除至少需要一个有效筛选条件",
+            )
+        q = ShowQuery(**filters)
         deleted = repo.delete_shows(q)
     return {"success": True, "deleted": deleted}
 

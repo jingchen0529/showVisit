@@ -1,0 +1,89 @@
+function uniqueStrings(values) {
+  const result = []
+  const seen = new Set()
+  for (const raw of Array.isArray(values) ? values : []) {
+    const value = String(raw ?? '').trim()
+    if (!value || seen.has(value)) continue
+    seen.add(value)
+    result.push(value)
+  }
+  return result
+}
+
+function showstartCities(sourceOptions) {
+  return uniqueStrings(
+    (Array.isArray(sourceOptions?.cities) ? sourceOptions.cities : [])
+      .map(city => (typeof city === 'string' ? city : city?.name)),
+  )
+}
+
+export function supportedCitiesForPlatform(platform, staticCities = [], sourceOptions = {}) {
+  const requested = Array.isArray(platform)
+    ? platform
+    : platform === 'all'
+      ? ['damai', 'maoyan', 'showstart']
+      : [platform]
+  const sources = uniqueStrings(requested.map(value => String(value ?? '').toLowerCase()))
+  const result = []
+  const seen = new Set()
+
+  for (const source of sources) {
+    let cities = []
+    if (source === 'damai') cities = uniqueStrings(staticCities)
+    else if (source === 'maoyan') cities = uniqueStrings(sourceOptions?.maoyan_cities)
+    else if (source === 'showstart') cities = showstartCities(sourceOptions)
+    else continue
+
+    for (const city of cities) {
+      if (seen.has(city)) continue
+      seen.add(city)
+      result.push(city)
+    }
+  }
+  return result
+}
+
+function normalizedMaxPages(value) {
+  if (value === null || value === undefined) return 0
+  const raw = String(value).trim()
+  if (!raw) return 0
+  if (!/^\d+$/.test(raw)) {
+    throw new Error('采集页数请留空（全部）或填写 1–9999 的整数')
+  }
+  const number = Number(raw)
+  if (!Number.isInteger(number) || number < 0 || number > 9999) {
+    throw new Error('采集页数请留空（全部）或填写 1–9999 的整数')
+  }
+  return number
+}
+
+export function buildCrawlPayload({
+  platforms,
+  cities,
+  keywords = [],
+  category = '',
+  siteId = '',
+  showstartDate = '',
+  maxPages = 0,
+  headed = true,
+} = {}) {
+  const sources = uniqueStrings(
+    (Array.isArray(platforms) ? platforms : [platforms])
+      .map(value => String(value ?? '').toLowerCase()),
+  )
+  const selectedCities = uniqueStrings(cities)
+  if (sources.length === 0) throw new Error('请至少选择一个平台')
+  if (selectedCities.length === 0) throw new Error('请至少选择一个城市')
+
+  const singleShowstart = sources.length === 1 && sources[0] === 'showstart'
+  return {
+    sources,
+    cities: selectedCities,
+    keywords: uniqueStrings(keywords),
+    category: sources.length === 1 ? String(category ?? '').trim() : '',
+    site_id: singleShowstart ? String(siteId ?? '').trim() : '',
+    time_range: singleShowstart ? String(showstartDate ?? '').trim() : '',
+    max_pages: normalizedMaxPages(maxPages),
+    headed: Boolean(headed),
+  }
+}

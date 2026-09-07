@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
+from collections import Counter, defaultdict
 from datetime import datetime
 
 from app.core.config import PipelineConfig
@@ -16,6 +19,7 @@ from app.models import (
     TicketTier,
     Venue,
 )
+from app.utils.identity import has_explicit_year, stable_fallback_source_id
 from app.utils.text import clean_poster_url, clean_text, split_artists
 from app.utils.timeparse import parse_chinese_datetime, parse_price_range
 
@@ -24,12 +28,23 @@ logger = logging.getLogger(__name__)
 
 _STATUS_MAP: list[tuple[tuple[str, ...], ShowStatus]] = [
     (("售罄", "已售罄", "sold out", "soldout"), ShowStatus.SOLD_OUT),
-    (("预售", "即将开售", "pending", "presale"), ShowStatus.PRESALE),
+    # 「停售」必须排在「售」之前匹配，否则会被「在售」规则先吃掉
+    (("停售", "已停售", "off sale", "off_sale", "offsale"), ShowStatus.OFF_SALE),
+    (("预售", "即将开售", "未开售", "pending", "presale"), ShowStatus.PRESALE),
     (("在售", "热卖", "可购", "onsale", "on sale"), ShowStatus.ONSALE),
     (("延期", "delay"), ShowStatus.DELAYED),
     (("取消", "cancel"), ShowStatus.CANCELLED),
     (("结束", "已结束", "ended"), ShowStatus.ENDED),
 ]
+
+
+def _opt_float(value: object) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _parse_session_start(raw_session: dict) -> datetime | None:
@@ -137,6 +152,62 @@ def build_price_range(
     return parsed if parsed.raw or parsed.min_price is not None else PriceRange(raw=price_raw or "")
 
 
+def _canonical_datetime(value: datetime | None) -> str:
+    return value.isoformat(timespec="seconds") if value is not None else ""
+
+
+def _sha256_hex(parts: list[str]) -> str:
+    payload = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _fallback_source_id(raw: RawShowItem) -> str:
+    """由稳定的规范字段生成缺失平台 ID 的确定性替代值。"""
+    return stable_fallback_source_id(
+        source=raw.source.value,
+        url=raw.url,
+        title=raw.title,
+        venue=raw.venue_name,
+        start_time=raw.start_time_raw,
+        end_time=raw.end_time_raw,
+    )
+
+
+def _session_identity(show: Show, session: ShowSession) -> str:
+    """返回场次稳定身份的 16 位 SHA-256 摘要。"""
+    platform_session_id = clean_text(session.session_id)
+    if platform_session_id:
+        parts = ["session_id", platform_session_id]
+    else:
+        project_id = Show.make_id(show.source, show.source_id)
+        raw_time = clean_text(session.raw_time)
+        if raw_time and not has_explicit_year(raw_time):
+            time_parts = ["raw_time", raw_time, ""]
+        else:
+            time_parts = [
+                "datetime",
+                _canonical_datetime(session.start_time),
+                _canonical_datetime(session.end_time),
+            ]
+        parts = [
+            "session_fields",
+            project_id,
+            *time_parts,
+            clean_text(session.name),
+            clean_text(show.venue.name),
+        ]
+    return _sha256_hex(parts)[:16]
+
+
+def _session_collision_key(session: ShowSession) -> str:
+    return json.dumps(
+        session.model_dump(mode="json"),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
 def normalize_one(raw: RawShowItem) -> Show | None:
     title = clean_text(raw.title)
     source_id = clean_text(raw.source_id)
@@ -144,7 +215,7 @@ def normalize_one(raw: RawShowItem) -> Show | None:
         return None
     if not source_id:
         # 仍然尝试生成，但 pipeline 可选择丢弃
-        source_id = f"unknown-{hash(title) & 0xFFFFFFFF:x}"
+        source_id = _fallback_source_id(raw)
 
     start = parse_chinese_datetime(raw.start_time_raw)
     end = parse_chinese_datetime(raw.end_time_raw)
@@ -184,8 +255,12 @@ def normalize_one(raw: RawShowItem) -> Show | None:
                     sku_id=str(t.get("sku_id") or t.get("skuId") or ""),
                     name=clean_text(str(t.get("name") or t.get("priceName") or "")),
                     price=price_val,
+                    original_price=_opt_float(t.get("original_price")),
                     status=str(t.get("status") or ""),
                     salable=bool(t.get("salable")),
+                    sale_start_time=parse_chinese_datetime(str(t.get("sale_start_time") or "")),
+                    sale_end_time=parse_chinese_datetime(str(t.get("sale_end_time") or "")),
+                    instruction=clean_text(str(t.get("instruction") or "")),
                     raw=clean_text(str(t.get("raw") or t.get("name") or "")),
                 )
             )
@@ -194,6 +269,7 @@ def normalize_one(raw: RawShowItem) -> Show | None:
                 session_id=str(s.get("id") or s.get("session_id") or s.get("sessionId") or ""),
                 name=clean_text(str(s.get("name") or "")),
                 start_time=st,
+                end_time=parse_chinese_datetime(str(s.get("end_time") or "")),
                 status=map_status(str(s.get("status") or "")),
                 raw_time=str(
                     s.get("start_time") or s.get("time") or s.get("name") or s.get("showTime") or ""
@@ -247,6 +323,10 @@ def normalize_one(raw: RawShowItem) -> Show | None:
                 tier_prices.append(float(t.price))
     price = build_price_range(tier_prices=tier_prices, price_raw=raw.price_raw)
 
+    detail_complete = bool(detail_blob.get("detail_complete", bool(raw.sessions_raw)))
+    if raw.source.value == "showstart":
+        detail_complete = bool(detail_blob) and detail_complete
+
     show = Show(
         id=Show.make_id(raw.source, source_id),
         source=raw.source,
@@ -259,6 +339,8 @@ def normalize_one(raw: RawShowItem) -> Show | None:
             name=venue_name,
             city=city,
             address=venue_address,
+            lat=_opt_float(detail_blob.get("lat")),
+            lng=_opt_float(detail_blob.get("lng")),
         ),
         price=price,
         status=map_status(raw.status_raw),
@@ -266,6 +348,7 @@ def normalize_one(raw: RawShowItem) -> Show | None:
         end_time=end,
         sessions=sessions,
         poster_url=clean_poster_url(raw.poster_url),
+        description=str(detail_blob.get("description") or ""),
         crawled_at=raw.crawled_at,
         normalized_at=datetime.utcnow(),
         extras={
@@ -277,10 +360,10 @@ def normalize_one(raw: RawShowItem) -> Show | None:
             "price_unavailable_reason": clean_text(str(detail_blob.get("price_unavailable_reason") or "")),
             "from_api": raw.raw_payload.get("from_api"),
             "detail_enriched": bool(detail_blob),
-            "detail_complete": bool(detail_blob.get("detail_complete", bool(raw.sessions_raw))),
+            "detail_complete": detail_complete,
             "detail_pending": bool(
-                raw.source.value == "damai"
-                and not detail_blob.get("detail_complete", bool(raw.sessions_raw))
+                raw.source.value in {"damai", "showstart"}
+                and not detail_complete
             ),
             "calendar_date_count": int(detail_blob.get("calendar_date_count") or 0),
             "calendar_dates_fetched": int(detail_blob.get("calendar_dates_fetched") or 0),
@@ -314,6 +397,8 @@ def normalize_one(raw: RawShowItem) -> Show | None:
             "hk_mo_tw": clean_text(str(detail_blob.get("hk_mo_tw") or "")),
             "holiday": clean_text(str(detail_blob.get("holiday") or "")),
             "troupe_attr": clean_text(str(detail_blob.get("troupe_attr") or "")),
+            "venue_contact": clean_text(str(detail_blob.get("venue_contact") or "")),
+            "pictures": detail_blob.get("pictures") or [],
         },
     )
     return show
@@ -339,8 +424,8 @@ def split_show_by_sessions(show: Show) -> list[Show]:
     """按场次把一条演出拆成多条：每个有效日期的场次一条独立 Show。
 
     口径（据用户确认）：
-    - 每个能可靠解析日期的场次 → 一条，id=`source:source_id:序号`
-      （序号按场次时间升序，从 1 开始）。同一天多场也各拆一条。
+    - 每个能可靠解析日期的场次 → 一条，ID 来自稳定场次身份。
+      同一天多场也各拆一条。
     - 无法可靠解析日期的场次（含年份越界，如 0520/2820）直接跳过。
     - 若整条演出的所有场次都无有效日期 → 保留 1 条兜底（id 补 `:1`，
       start_time 置 None），避免整条演出被丢弃。
@@ -348,24 +433,49 @@ def split_show_by_sessions(show: Show) -> list[Show]:
       按该场次重算，其余字段沿用父记录。
     """
     valid_sessions = [s for s in show.sessions if has_valid_show_date(s.start_time)]
-    valid_sessions.sort(key=lambda s: s.start_time)  # type: ignore[arg-type,return-value]
+    valid_sessions.sort(
+        key=lambda session: (
+            session.start_time,
+            _session_identity(show, session),
+            _session_collision_key(session),
+        )
+    )
+    project_id = Show.make_id(show.source, show.source_id)
 
     if not valid_sessions:
         # 全部场次都无有效日期：保留一条兜底，并清掉不可靠的主时间
         base = show.model_copy(deep=True)
-        base.id = f"{show.id}:1"
+        base.id = f"{project_id}:1"
         base.start_time = None
         if isinstance(base.extras, dict):
             base.extras = {**base.extras, "session_count": len(base.sessions)}
         return [base]
 
+    identities = [_session_identity(show, session) for session in valid_sessions]
+    identity_counts = Counter(identities)
+    identity_occurrences: defaultdict[str, int] = defaultdict(int)
+
     out: list[Show] = []
-    for idx, sess in enumerate(valid_sessions, start=1):
+    for sess, identity in zip(valid_sessions, identities, strict=True):
         part = show.model_copy(deep=True)
-        part.id = f"{show.id}:{idx}"
+        identity_occurrences[identity] += 1
+        collision_index = identity_occurrences[identity]
+        suffix = (
+            f":{collision_index}"
+            if identity_counts[identity] > 1 and collision_index > 1
+            else ""
+        )
+        part.id = f"{project_id}:s:{identity}{suffix}"
         part.sessions = [sess.model_copy(deep=True)]
         part.start_time = sess.start_time
-        part.end_time = sess.end_time
+        # 单场次详情有时只在演出级提供结束时间；再次拆分已规范化的 Show 时
+        # 不能用场次里的空值把它清掉。多场次则只信各场次自身的结束时间，
+        # 避免把项目级结束时间复制到每一场。
+        part.end_time = (
+            sess.end_time
+            if sess.end_time is not None or len(show.sessions) > 1
+            else show.end_time
+        )
         # 状态：场次状态优先，未知则沿用演出级状态
         if sess.status != ShowStatus.UNKNOWN:
             part.status = sess.status

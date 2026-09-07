@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import inspect
-import logging
 from datetime import datetime
 
 from app.browser.session import BrowserSession, browser_session
@@ -15,9 +14,11 @@ from app.crawlers.registry import get_crawler, get_crawler_class
 from app.models import CrawlJob, CrawlResult, RawShowItem, SourcePlatform
 from app.pipeline.normalize import normalize_items
 from app.repositories.storage.factory import create_storage
+from app.utils.logging import get_logger
 from app.utils.show_visibility import summarize_ledger_visibility
 
-logger = logging.getLogger(__name__)
+# logger 名必须保持 "app." 前缀：_JobLogHandler 按前缀捕获进前端 Console
+logger = get_logger(__name__)
 
 
 async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
@@ -65,8 +66,7 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
                 else:
                     raw_snapshot = items
                     show_snapshot = normalize_items(items, config.pipeline)
-                storage.save_raw(raw_snapshot)
-                storage.save_shows(show_snapshot)
+                storage.save_checkpoint(raw_snapshot, show_snapshot)
                 logger.info(
                     "source %s list checkpoint persisted projects=%s pending_rows=%s",
                     src.value,
@@ -89,7 +89,6 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
                     and raw_checkpoint
                     else [item]
                 )
-                storage.save_raw(raw_snapshot)
                 show_snapshot = (
                     normalize_items(
                         list(raw_checkpoint.values()),
@@ -98,7 +97,7 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
                     if (config.storage.backend or "").lower() == "json"
                     else item_shows
                 )
-                storage.save_shows(show_snapshot)
+                storage.save_checkpoint(raw_snapshot, show_snapshot)
                 logger.info(
                     "source %s item=%s persisted sessions=%s rows=%s",
                     src.value,
@@ -201,8 +200,10 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
     final_raw = dict(raw_checkpoint)
     for item in raw_all:
         final_raw[raw_key(item)] = item
-    storage.save_raw(list(final_raw.values()) if final_raw else raw_all)
-    storage.save_shows(shows)
+    storage.save_checkpoint(
+        list(final_raw.values()) if final_raw else raw_all,
+        shows,
+    )
     storage.save_result(result)
 
     logger.info(

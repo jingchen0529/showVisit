@@ -5,9 +5,9 @@ import { writeFile } from '@tauri-apps/plugin-fs'
 import { api, IN_TAURI } from '../api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
 import { translateLogText } from '@/utils/logTranslator'
+import { buildCrawlPayload, supportedCitiesForPlatform } from '@/utils/crawlCapabilities'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { HOT_CITIES, ALPHABET_CITY_GROUPS } from '@/data/cityData'
 import {
@@ -79,7 +79,7 @@ const showstartCategories = [
 ]
 const selectedShowstartCategory = ref('all')
 // 秀动动态元数据（真实调用后端接口获取，不硬编码）
-const showstartOptions = ref({ cities: [], styles: [] })
+const showstartOptions = ref({ cities: [], styles: [], maoyan_cities: [] })
 const showstartOptionsLoaded = ref(false)
 const showstartDate = ref('') // 演出时间 YYYY-MM-DD，默认今天
 const todayStr = () => {
@@ -96,7 +96,7 @@ async function loadShowstartOptions() {
     showstartOptions.value = await api.getShowstartOptions()
     showstartOptionsLoaded.value = true
   } catch (e) {
-    toast.error('获取秀动分类失败：' + (e.message || e))
+    toast.error('获取平台城市与秀动分类失败：' + (e.message || e))
   }
 }
 
@@ -125,11 +125,11 @@ function setPlatformTab(tab) {
   } else if (tab === 'showstart') {
     selectedPlatformTab.value = tab
     selectedPlatforms.value = ['showstart']
-    loadShowstartOptions() // 切换到秀动时真实调用接口获取分类
   } else {
     selectedPlatformTab.value = tab
     selectedPlatforms.value = ['damai']
   }
+  if (tab !== 'damai') loadShowstartOptions()
 }
 
 let lastNotifiedJobIdState = ''
@@ -157,6 +157,16 @@ const allFlatCities = computed(() => {
   return Array.from(set)
 })
 
+const availableCities = computed(() =>
+  supportedCitiesForPlatform(
+    selectedPlatformTab.value,
+    allFlatCities.value,
+    showstartOptions.value,
+  )
+)
+
+const availableCitySet = computed(() => new Set(availableCities.value))
+
 // 已选城市列表 (默认 ['北京'])
 const selectedCities = ref(['北京'])
 const searchCityQuery = ref('')
@@ -165,27 +175,52 @@ const isAllSelected = computed(() => {
   return selectedCities.value.length === 1 && selectedCities.value[0] === '全部'
 })
 
+watch(availableCities, (cities) => {
+  if (selectedCities.value.includes('全部')) return
+  const allowed = new Set(cities)
+  selectedCities.value = selectedCities.value.filter(city => allowed.has(city))
+}, { flush: 'sync' })
+
 // 热门城市组 (支持搜索过滤)
 const filteredHotCities = computed(() => {
   const query = searchCityQuery.value.trim().toLowerCase()
-  if (!query) return HOT_CITIES
-  return HOT_CITIES.filter(c => c.toLowerCase().includes(query))
+  const dynamicHot = (showstartOptions.value.cities || [])
+    .filter(city => city && typeof city === 'object' && city.hot)
+    .map(city => city.name)
+  const candidates = [...new Set([...HOT_CITIES, ...dynamicHot])]
+    .filter(city => availableCitySet.value.has(city))
+  if (!query) return candidates
+  return candidates.filter(c => c.toLowerCase().includes(query))
 })
 
 // 按字母分组 (保留所有字母组，渲染完整列表，支持定位平滑滚动及上下自由浏览)
 const groupedAlphabetCategories = computed(() => {
   const query = searchCityQuery.value.trim().toLowerCase()
-  return ALPHABET_CITY_GROUPS.map(g => {
-    const matchingCities = query
-      ? g.cities.filter(c => c.toLowerCase().includes(query))
-      : g.cities
-
-    return {
-      letter: g.letter,
-      matchingCities
+  const lettersByCity = new Map()
+  for (const group of ALPHABET_CITY_GROUPS) {
+    for (const city of group.cities) lettersByCity.set(city, group.letter)
+  }
+  for (const city of showstartOptions.value.cities || []) {
+    if (city && typeof city === 'object' && city.name) {
+      lettersByCity.set(city.name, String(city.letter || '#').toUpperCase())
     }
-  }).filter(g => g.matchingCities.length > 0)
+  }
+  const grouped = new Map()
+  for (const city of availableCities.value) {
+    if (query && !city.toLowerCase().includes(query)) continue
+    const letter = lettersByCity.get(city) || '#'
+    if (!grouped.has(letter)) grouped.set(letter, [])
+    grouped.get(letter).push(city)
+  }
+  const order = [...alphabetLetters, '#']
+  return order
+    .filter(letter => grouped.has(letter))
+    .map(letter => ({ letter, matchingCities: grouped.get(letter) }))
 })
+
+const displayedAlphabetLetters = computed(() =>
+  groupedAlphabetCategories.value.map(group => group.letter)
+)
 
 function scrollToLetter(letter) {
   activeLetter.value = letter
@@ -274,7 +309,6 @@ function selectCity(city) {
 
 // 执行参数：采集页数上限 (空字符串 = 全量)
 const maxPagesInput = ref('10')
-const autoRetry = ref(true)
 
 // 冰拓凭据检查状态
 const bingtuoStatus = ref({ hasCredentials: false, username: '' })
@@ -300,7 +334,9 @@ const bingtuoBalanceHint = computed(() => {
 
 // ---- 真实采集任务状态（对接后端 /api/crawl）----
 const activeJob = ref(null)   // 当前/最近一次任务记录
+const liveJob = ref(null)     // 后端当前运行任务；与用户选中的历史详情分离
 const jobs = ref([])          // 历史任务列表
+const selectedJobId = ref('') // 用户正在查看的任务；列表摘要不能覆盖其详细日志
 const totalShows = ref(0)     // 库内已采集演出总数
 const todayShows = ref(0)     // 今日本地新增采集数据数
 const starting = ref(false)
@@ -312,12 +348,12 @@ let pollTimer = null
 // 后端 JobState → 中文
 const STATE_LABELS = {
   pending: '排队中', running: '抓取中',
-  succeeded: '已完成', failed: '异常', cancelled: '已取消'
+  succeeded: '已完成', partial: '部分完成', failed: '异常', cancelled: '已取消'
 }
 
 // 是否有任务在跑
 const isCrawling = computed(() =>
-  !!activeJob.value && ['pending', 'running'].includes(activeJob.value.state)
+  !!liveJob.value && ['pending', 'running'].includes(liveJob.value.state)
 )
 
 function sourcesLabel(sources) {
@@ -381,6 +417,8 @@ const taskRowsFormatted = computed(() => {
       count: resultCounts.imported,
       ledgerVisibleCount: resultCounts.visible,
       ledgerHiddenCount: resultCounts.hidden,
+      errorCount: Array.isArray(j.result?.errors) ? j.result.errors.length : 0,
+      logCount: Number(j.log_count ?? j.logs?.length ?? 0) || 0,
       startTime,
       endTime,
       rawJob: j
@@ -643,7 +681,7 @@ const stat = computed(() => {
 
 // 真实任务成功率（基于历史已结束的任务）
 const computedSuccessRate = computed(() => {
-  const finished = jobs.value.filter(j => ['succeeded', 'failed'].includes(j.state))
+  const finished = jobs.value.filter(j => ['succeeded', 'partial', 'failed'].includes(j.state))
   if (finished.length === 0) return '100.0'
   const succ = finished.filter(j => j.state === 'succeeded').length
   return ((succ / finished.length) * 100).toFixed(1)
@@ -671,14 +709,38 @@ async function refreshJobs() {
   try {
     const [activeResp, listResp] = await Promise.all([api.activeCrawl(), api.listCrawls()])
     jobs.value = listResp.items || []
-    const j = activeResp.active || (jobs.value.length ? jobs.value[0] : null)
     const previousJob = activeJob.value
+    liveJob.value = activeResp.active || null
+    let j = null
+    if (liveJob.value && (!selectedJobId.value || selectedJobId.value === liveJob.value.id)) {
+      j = liveJob.value
+      selectedJobId.value = liveJob.value.id
+    } else {
+      const selectedSummary = jobs.value.find(job => job.id === selectedJobId.value)
+      if (
+        selectedSummary &&
+        previousJob?.id === selectedSummary.id &&
+        Array.isArray(previousJob.logs) &&
+        previousJob.state === selectedSummary.state
+      ) {
+        j = { ...selectedSummary, logs: previousJob.logs }
+      } else if (selectedSummary) {
+        try {
+          j = await api.getCrawl(selectedSummary.id)
+        } catch {
+          j = previousJob?.id === selectedSummary.id ? previousJob : selectedSummary
+        }
+      } else {
+        j = liveJob.value || (jobs.value.length ? jobs.value[0] : null)
+        selectedJobId.value = j?.id || ''
+      }
+    }
     activateJobRecord(j)
     if (
       previousJob?.id &&
       previousJob.id === j?.id &&
       previousJob.state !== j.state &&
-      ['succeeded', 'failed', 'cancelled'].includes(j.state)
+      ['succeeded', 'partial', 'failed', 'cancelled'].includes(j.state)
     ) {
       refreshBingtuoBalance()
     }
@@ -691,14 +753,21 @@ async function refreshJobs() {
   }
 }
 
-function resolveMaxPages() {
-  const raw = String(maxPagesInput.value ?? '').trim()
-  if (!raw) return 0
-  const n = parseInt(raw, 10)
-  if (!Number.isFinite(n) || n < 0) return null
-  if (n === 0) return 0
-  if (n > 9999) return null
-  return n
+async function openTaskDetail(row) {
+  if (!row?.key) return
+  try {
+    const detailed = await api.getCrawl(row.key)
+    jobs.value = jobs.value.map(job => job.id === detailed.id ? detailed : job)
+    selectedJobId.value = detailed.id
+    activateJobRecord(detailed)
+    currentSelectedTaskDetail.value = taskRowsFormatted.value.find(item => item.key === detailed.id) || {
+      ...row,
+      rawJob: detailed,
+    }
+    showTaskDetailModal.value = true
+  } catch (e) {
+    triggerToast(`读取任务详情失败：${e?.message || e}`, 'error')
+  }
 }
 
 async function startCrawl() {
@@ -706,34 +775,20 @@ async function startCrawl() {
     submitError.value = '请至少选择一个城市'
     return
   }
-  const maxPages = resolveMaxPages()
-  if (maxPages === null) {
-    submitError.value = '采集页数请留空（全部）或填写 1–9999 的整数'
-    return
-  }
-
-  const hasBingtuo = await checkBingtuo()
-  if (!hasBingtuo) {
-    submitError.value = '未配置冰拓验证码账号，请前往 [系统设置] 配置验证码服务'
-    toast.error('未配置冰拓账号，请前往 [系统设置] 配置')
-    return
-  }
-
   starting.value = true
   submitError.value = ''
 
   let citiesToSubmit = []
   if (selectedCities.value.includes('全部') || selectedCities.value.length === 0) {
-    citiesToSubmit = allFlatCities.value
+    citiesToSubmit = availableCities.value
   } else {
     citiesToSubmit = selectedCities.value
   }
 
   try {
-    const submittedJob = await api.startCrawl({
-      sources: selectedPlatforms.value,
+    const payload = buildCrawlPayload({
+      platforms: selectedPlatforms.value,
       cities: citiesToSubmit,
-      keywords: [],
       category: selectedPlatformTab.value === 'damai'
         ? damaiCategoryValue.value
         : selectedPlatformTab.value === 'maoyan'
@@ -741,13 +796,16 @@ async function startCrawl() {
           : selectedPlatformTab.value === 'showstart'
             ? showstartCategoryValue.value
             : '',
-      site_id: '',
-      time_range: showstartDate.value,
-      max_pages: maxPages,
+      siteId: '',
+      showstartDate: showstartDate.value,
+      maxPages: maxPagesInput.value,
       headed: true
     })
+    const submittedJob = await api.startCrawl(payload)
     // 提交接口已返回新任务及首批日志，立即切换，不等待下一轮轮询。
     activateJobRecord(submittedJob)
+    liveJob.value = submittedJob
+    selectedJobId.value = submittedJob.id
     jobs.value = [submittedJob, ...jobs.value.filter(job => job.id !== submittedJob.id)]
     const hint = isAllSelected.value ? '全国全量' : `${citiesToSubmit.length} 城`
     const categoryHint = selectedPlatformTab.value === 'damai'
@@ -757,7 +815,7 @@ async function startCrawl() {
         : selectedPlatformTab.value === 'showstart'
           ? ` · 秀动${showstartCategoryValue.value || '全部分类'}`
           : ''
-    toast.success(`已启动采集（${hint}${categoryHint} · 最多 ${maxPages || '全部'} 页/城）`)
+    toast.success(`已启动采集（${hint}${categoryHint} · 最多 ${payload.max_pages || '全部'} 页/城）`)
     await refreshJobs()
   } catch (e) {
     submitError.value = e.message || '启动采集失败'
@@ -767,7 +825,7 @@ async function startCrawl() {
 }
 
 async function stopCrawl() {
-  const j = activeJob.value
+  const j = liveJob.value
   if (!j) return
   try {
     await api.cancelCrawl(j.id)
@@ -841,12 +899,12 @@ const currentSelectedTaskDetail = ref(null)
 const manualCaptchaModalOpen = ref(false)
 const dismissedManualCaptchaKey = ref('')
 const manualCaptchaAlertKey = computed(() => {
-  const alert = activeJob.value?.manual_captcha_required
+  const alert = liveJob.value?.manual_captcha_required
   if (!alert?.required) return ''
-  return alert.updated_at || `${activeJob.value?.id || ''}:${alert.provider || ''}:${alert.reason || ''}`
+  return alert.updated_at || `${liveJob.value?.id || ''}:${alert.provider || ''}:${alert.reason || ''}`
 })
 const manualCaptchaReason = computed(() => {
-  return activeJob.value?.manual_captcha_required?.reason || '冰拓打码连续 3 次未返回有效距离或解析错误，需要人工介入。'
+  return liveJob.value?.manual_captcha_required?.reason || '验证码自动处理未完成，需要人工介入。'
 })
 
 watch(
@@ -868,9 +926,9 @@ function dismissManualCaptchaModal() {
 }
 
 async function cancelCurrentCrawlFromModal() {
-  if (activeJob.value?.id) {
+  if (liveJob.value?.id) {
     try {
-      await api.cancelCrawl(activeJob.value.id)
+      await api.cancelCrawl(liveJob.value.id)
       triggerToast('已成功提交取消操作', 'warn')
     } catch (e) {
       triggerToast(e.message || '取消任务失败', 'error')
@@ -881,6 +939,7 @@ async function cancelCurrentCrawlFromModal() {
 
 onMounted(() => {
   checkBingtuoCredentials()
+  loadShowstartOptions()
   refreshTotal()
   refreshJobs()
   pollTimer = setInterval(() => {
@@ -929,7 +988,7 @@ defineExpose({
             {{ isCrawling ? '演艺数据实时采集任务执行中' : '数据采集系统正处于就绪状态' }}
           </h1>
           <p class="text-xs md:text-sm text-white/85 mt-2 leading-relaxed font-normal">
-            本模块支持实时采集大麦网、猫眼、秀动等平台全国范围的演出、演艺数据，集成智能代理分发、失败自动重试及第三方验证码自主识别策略。
+            本模块支持按平台、城市、分类和页数采集大麦网、猫眼与秀动演出数据，并在运行日志中展示实际进度和错误。
           </p>
         </div>
 
@@ -984,7 +1043,7 @@ defineExpose({
               <span class="text-xs text-white/80 font-medium">%</span>
             </div>
             <div class="text-[11px] text-white/85">
-              基于 {{ jobs.filter(j => ['succeeded', 'failed'].includes(j.state)).length }} 次历史任务
+              基于 {{ jobs.filter(j => ['succeeded', 'partial', 'failed'].includes(j.state)).length }} 次历史任务
             </div>
           </div>
 
@@ -1167,7 +1226,7 @@ defineExpose({
             <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
               <div class="flex items-center gap-2">
                 <span class="text-xs font-bold text-slate-700">2. 选择目标地域城市</span>
-                <span class="text-[11px] text-slate-400 font-normal">共 {{ allFlatCities.length }} 市</span>
+                <span class="text-[11px] text-slate-400 font-normal">当前平台支持 {{ availableCities.length }} 市</span>
               </div>
 
               <div class="flex items-center gap-2.5">
@@ -1195,7 +1254,7 @@ defineExpose({
             <!-- 当前已选概况 -->
             <div class="flex items-center gap-2 mb-3 text-xs">
               <span class="text-slate-400 font-medium shrink-0">当前已选：</span>
-              <span v-if="isAllSelected" class="px-2.5 py-0.5 rounded text-[11px] font-bold" :style="{ backgroundColor: 'var(--primary-light)', color: 'var(--primary)' }">🌐 全国全量 ({{ allFlatCities.length }} 市)</span>
+              <span v-if="isAllSelected" class="px-2.5 py-0.5 rounded text-[11px] font-bold" :style="{ backgroundColor: 'var(--primary-light)', color: 'var(--primary)' }">🌐 当前平台全部城市 ({{ availableCities.length }} 市)</span>
               <span v-else-if="selectedCities.length === 0" class="text-slate-400 italic">未选择</span>
               <div v-else class="flex flex-wrap gap-1.5">
                 <span v-for="c in selectedCities" :key="c" class="px-2.5 py-0.5 rounded text-[11px] font-bold" :style="{ backgroundColor: 'var(--primary-light)', color: 'var(--primary)' }">
@@ -1228,7 +1287,7 @@ defineExpose({
                 热门
               </Button>
               <Button
-                v-for="letter in alphabetLetters"
+                v-for="letter in displayedAlphabetLetters"
                 :key="letter"
                 type="button"
                 variant="ghost"
@@ -1342,11 +1401,11 @@ defineExpose({
                 </div>
                 <span>3. 执行参数与任务控制 (Execution Parameters)</span>
               </div>
-              <span class="text-[11px] text-slate-400 font-normal">限制爬虫页数及自动重试策略</span>
+              <span class="text-[11px] text-slate-400 font-normal">设置单城采集页数上限</span>
             </div>
 
-            <!-- 参数配置区 (双卡片 50-50 平行布局，精致瘦身) -->
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+            <!-- 参数配置区 -->
+            <div class="grid grid-cols-1 gap-3 mb-3">
 
               <!-- 左卡片: 采集页数上限 -->
               <div class="bg-slate-50/80 rounded-xl py-2 px-3.5 border border-slate-200/60 flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
@@ -1414,18 +1473,6 @@ defineExpose({
                 </div>
               </div>
 
-              <!-- 右卡片: 失败任务自动重试 Switch -->
-              <div class="bg-slate-50/80 rounded-xl py-2 px-3.5 border border-slate-200/60 flex items-center justify-between gap-3">
-                <div>
-                  <div class="text-xs font-bold text-slate-700 leading-tight">失败任务自动重试</div>
-                  <div class="text-[10px] text-slate-400 leading-tight mt-0.5">开启后，请求失败将自动重试最多3次</div>
-                </div>
-                <Switch
-                  v-model:checked="autoRetry"
-                  :style="autoRetry ? { backgroundColor: 'var(--primary)', borderColor: 'transparent' } : {}"
-                />
-              </div>
-
             </div>
 
             <!-- 主任务启动按钮 (单独单行) -->
@@ -1461,6 +1508,49 @@ defineExpose({
 
     </div>
 
+    <!-- 历史任务：列表接口只给摘要，点击后再读取带完整日志的单任务。 -->
+    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden shrink-0">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+        <div>
+          <div class="text-sm font-bold text-slate-800">任务历史</div>
+          <div class="text-[11px] text-slate-400 mt-0.5">点击任务查看完整参数与日志</div>
+        </div>
+        <span class="text-xs text-slate-400">{{ taskRowsFormatted.length }} 条</span>
+      </div>
+      <div v-if="taskRowsFormatted.length" class="max-h-64 overflow-y-auto divide-y divide-slate-100">
+        <button
+          v-for="row in taskRowsFormatted"
+          :key="row.key"
+          type="button"
+          class="w-full px-5 py-3 grid grid-cols-2 md:grid-cols-[1.2fr_1fr_1fr_auto] gap-2 items-center text-left hover:bg-slate-50 transition-colors"
+          :class="selectedJobId === row.key ? 'bg-pink-50/50' : ''"
+          @click="openTaskDetail(row)"
+        >
+          <div class="min-w-0">
+            <div class="font-mono text-xs font-bold text-slate-700 truncate">{{ row.taskNo }}</div>
+            <div class="text-[11px] text-slate-400 truncate">{{ row.startTime }}</div>
+          </div>
+          <div class="text-xs text-slate-600 truncate">{{ row.platform }} · {{ row.city }}</div>
+          <div class="text-[11px] text-slate-500">
+            入库 {{ row.count }} · 错误 {{ row.errorCount }} · 日志 {{ row.logCount }}
+          </div>
+          <span
+            class="justify-self-end rounded-full border px-2.5 py-1 text-[11px] font-bold"
+            :class="{
+              'border-emerald-200 bg-emerald-50 text-emerald-700': row.state === 'succeeded',
+              'border-amber-200 bg-amber-50 text-amber-700': row.state === 'partial',
+              'border-rose-200 bg-rose-50 text-rose-700': row.state === 'failed',
+              'border-sky-200 bg-sky-50 text-sky-700': ['pending', 'running'].includes(row.state),
+              'border-slate-200 bg-slate-50 text-slate-600': row.state === 'cancelled',
+            }"
+          >
+            {{ STATE_LABELS[row.state] || row.state }}
+          </span>
+        </button>
+      </div>
+      <div v-else class="px-5 py-8 text-center text-xs text-slate-400">暂无采集任务</div>
+    </div>
+
     <!-- 3. 底部终端运行日志 (Bottom Live Stdout Terminal Window) -->
     <div class="terminal-card bg-[#181825] rounded-2xl border border-slate-800/80 overflow-hidden shadow-xl shrink-0 mb-6">
       <!-- Window Top Header Bar -->
@@ -1477,8 +1567,8 @@ defineExpose({
 
         <div class="flex items-center gap-3">
           <span class="flex items-center gap-1.5 text-[11px] font-bold text-emerald-400 font-mono">
-            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            实时
+            <span class="w-2 h-2 rounded-full bg-emerald-400" :class="{ 'animate-pulse': selectedJobId === liveJob?.id }"></span>
+            {{ selectedJobId === liveJob?.id ? '实时' : '历史' }}
           </span>
           <Button
             variant="ghost"
@@ -1556,7 +1646,7 @@ defineExpose({
             <span class="font-bold text-slate-800 dark:text-slate-200">{{ currentSelectedTaskDetail.platform }}</span>
           </div>
           <div v-if="currentSelectedTaskDetail.rawJob?.job?.sources?.length === 1" class="flex items-center justify-between border-b pb-2">
-            <span class="text-slate-500">{{ currentSelectedTaskDetail.rawJob.job.sources[0] === 'damai' ? '大麦分类：' : '猫眼分类：' }}</span>
+            <span class="text-slate-500">{{ currentSelectedTaskDetail.rawJob.job.sources[0] === 'damai' ? '大麦分类：' : currentSelectedTaskDetail.rawJob.job.sources[0] === 'maoyan' ? '猫眼分类：' : '秀动风格：' }}</span>
             <span class="font-bold text-slate-800 dark:text-slate-200">{{ currentSelectedTaskDetail.category }}</span>
           </div>
           <div class="flex items-center justify-between border-b pb-2">
@@ -1569,7 +1659,16 @@ defineExpose({
           </div>
           <div class="flex items-center justify-between border-b pb-2">
             <span class="text-slate-500">运行状态：</span>
-            <span class="status-pill-badge" :class="currentSelectedTaskDetail.state">
+            <span
+              class="status-pill-badge rounded-full border px-2.5 py-1 text-[11px] font-bold"
+              :class="{
+                'border-emerald-200 bg-emerald-50 text-emerald-700': currentSelectedTaskDetail.state === 'succeeded',
+                'border-amber-200 bg-amber-50 text-amber-700': currentSelectedTaskDetail.state === 'partial',
+                'border-rose-200 bg-rose-50 text-rose-700': currentSelectedTaskDetail.state === 'failed',
+                'border-sky-200 bg-sky-50 text-sky-700': ['pending', 'running'].includes(currentSelectedTaskDetail.state),
+                'border-slate-200 bg-slate-50 text-slate-600': currentSelectedTaskDetail.state === 'cancelled',
+              }"
+            >
               {{ STATE_LABELS[currentSelectedTaskDetail.state] || currentSelectedTaskDetail.state }}
             </span>
           </div>
@@ -1584,6 +1683,10 @@ defineExpose({
           <div class="flex items-center justify-between border-b pb-2">
             <span class="text-slate-500">隐藏展览休闲/体育：</span>
             <span class="font-mono font-bold text-amber-600 text-sm">{{ currentSelectedTaskDetail.ledgerHiddenCount }} 条</span>
+          </div>
+          <div class="flex items-center justify-between border-b pb-2">
+            <span class="text-slate-500">错误 / 日志：</span>
+            <span class="font-mono font-bold text-slate-700 text-sm">{{ currentSelectedTaskDetail.errorCount }} / {{ currentSelectedTaskDetail.logCount }}</span>
           </div>
         </div>
 

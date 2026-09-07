@@ -1932,8 +1932,15 @@ async def attach_payload_listener(
     """
     from app.browser.captcha.providers import is_valid_image_bytes
 
-    async def on_resp(response) -> None:  # type: ignore[no-untyped-def]
+    pending_tasks: set[asyncio.Task[Any]] = set()
+    removed = False
+    closed = False
+
+    async def _handle_response(response) -> None:  # type: ignore[no-untyped-def]
+        nonlocal closed
         try:
+            if closed:
+                return
             url = response.url
             low = url.lower()
             interesting = (
@@ -1972,6 +1979,8 @@ async def attach_payload_listener(
                     len(payload.ques or b""),
                 )
                 # ques 坏了仍记下主图，但双图打码会拒绝
+            if closed:
+                return
             sink.append(payload)
             if ready_event is not None:
                 ready_event.set()
@@ -1985,13 +1994,50 @@ async def attach_payload_listener(
         except Exception:  # noqa: BLE001
             return
 
+    def on_resp(response) -> None:  # type: ignore[no-untyped-def]
+        if removed:
+            return
+        task = asyncio.create_task(_handle_response(response))
+        pending_tasks.add(task)
+        task.add_done_callback(pending_tasks.discard)
+
     page.on("response", on_resp)
 
-    def detach() -> None:
-        try:
-            page.remove_listener("response", on_resp)
-        except Exception:  # noqa: BLE001
-            pass
+    def detach(*, discard_pending: bool = False) -> None:
+        nonlocal removed, closed
+        # Detach means this listener no longer owns any response, including
+        # handlers already waiting on response.text().  close_listener() adds
+        # cancellation/drain for callers that need deterministic cleanup.
+        closed = True
+        if not removed:
+            removed = True
+            try:
+                page.remove_listener("response", on_resp)
+            except Exception:  # noqa: BLE001
+                pass
+        if discard_pending:
+            for task in list(pending_tasks):
+                task.cancel()
+
+    async def wait_detach() -> None:
+        detach(discard_pending=True)
+        if pending_tasks:
+            tasks = list(pending_tasks)
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True),
+                    timeout=9.0,
+                )
+            except asyncio.TimeoutError:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+    # Internal async solvers can await this to ensure delayed response handlers
+    # cannot append a stale payload after the listener has been removed.  Keep
+    # the callable detach API for existing probes and tooling.
+    setattr(detach, "wait", wait_detach)
 
     return detach
 
@@ -2002,8 +2048,14 @@ async def attach_validation_listener(
 ) -> Callable[[], None]:
     """按请求起始顺序记录 validate，仅保留脱敏关联字段。"""
 
+    pending_tasks: set[asyncio.Task[Any]] = set()
+    removed = False
+    closed = False
+
     def on_request(request) -> None:  # type: ignore[no-untyped-def]
         try:
+            if removed or closed:
+                return
             low = (request.url or "").lower()
             if "newslidevalidate" not in low and "slidevalidate" not in low:
                 return
@@ -2048,8 +2100,10 @@ async def attach_validation_listener(
         except Exception:  # noqa: BLE001
             return
 
-    async def on_resp(response) -> None:  # type: ignore[no-untyped-def]
+    async def _handle_response(response) -> None:  # type: ignore[no-untyped-def]
         try:
+            if closed:
+                return
             low = (response.url or "").lower()
             if "newslidevalidate" not in low and "slidevalidate" not in low:
                 return
@@ -2064,6 +2118,8 @@ async def attach_validation_listener(
                     "newslidevalidate response body timed out url=%s",
                     response.url[:160],
                 )
+                return
+            if closed:
                 return
             code = decode_newslidevalidate_code(text)
             tracker.events.append(
@@ -2089,17 +2145,60 @@ async def attach_validation_listener(
         except Exception:  # noqa: BLE001
             return
 
+    def on_resp(response) -> None:  # type: ignore[no-untyped-def]
+        if removed:
+            return
+        task = asyncio.create_task(_handle_response(response))
+        pending_tasks.add(task)
+        task.add_done_callback(pending_tasks.discard)
+
     page.on("request", on_request)
     page.on("response", on_resp)
 
-    def detach() -> None:
-        try:
-            page.remove_listener("request", on_request)
-            page.remove_listener("response", on_resp)
-        except Exception:  # noqa: BLE001
-            pass
+    def detach(*, discard_pending: bool = False) -> None:
+        nonlocal removed, closed
+        closed = True
+        if not removed:
+            removed = True
+            try:
+                page.remove_listener("request", on_request)
+                page.remove_listener("response", on_resp)
+            except Exception:  # noqa: BLE001
+                pass
+        if discard_pending:
+            tracker.pending.clear()
+            for task in list(pending_tasks):
+                task.cancel()
+
+    async def wait_detach() -> None:
+        detach(discard_pending=True)
+        if pending_tasks:
+            tasks = list(pending_tasks)
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True),
+                    timeout=6.0,
+                )
+            except asyncio.TimeoutError:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+    setattr(detach, "wait", wait_detach)
 
     return detach
+
+
+async def close_listener(detach: Callable[[], None] | None) -> None:
+    """Remove a response listener and drain any in-flight body readers."""
+    if detach is None:
+        return
+    waiter = getattr(detach, "wait", None)
+    if callable(waiter):
+        await waiter()
+    else:
+        detach()
 
 
 def enrich_payload(
@@ -2179,6 +2278,7 @@ async def solve_by_provider_offset(
     *,
     success_check: Callable[[], Awaitable[bool]] | None = None,
     payload_hint: CaptchaPayload | None = None,
+    require_action: bool = False,
     image_logic_width: float = 320.0,
     max_rounds: int = 3,
     wait_timeout_s: float = 10.0,
@@ -2214,27 +2314,79 @@ async def solve_by_provider_offset(
     used_hint_key: str | None = None
     if payload_hint is not None:
         used_hint_key = payload_hint.content_key()
-    detach = await attach_payload_listener(page, payloads)
-    detach_validation = await attach_validation_listener(page, validation_tracker)
+    # A captured payload is proof that a challenge was issued, not proof that it
+    # was cleared.  Do not let a transiently missing UI short-circuit the solve.
+    must_submit = require_action or payload_hint is not None
+    submitted = False
+    current_puzzle_id: int | None = None
+    allow_hint = True
+
+    def sync_puzzle_state(candidate: CaptchaPayload | None = None) -> None:
+        """Reset the action gate whenever a new payload object becomes active.
+
+        ``content_key`` intentionally identifies equivalent image content for
+        network correlation.  It is not sufficient for action state: a server can
+        issue the same image/token again, and that still requires a fresh drag.
+        Object identity gives each captured response its own puzzle generation.
+        """
+        nonlocal submitted, current_puzzle_id
+        if candidate is None:
+            if payloads:
+                candidate = payloads[-1]
+            elif allow_hint and payload_hint is not None:
+                candidate = payload_hint
+        # A consumed hint can remain the active puzzle while its one-shot
+        # source is disabled.  Do not infer a new puzzle from the temporary
+        # absence of a sink entry; explicit refresh paths reset the state.
+        if candidate is None:
+            return
+        puzzle_id = id(candidate) if candidate is not None else None
+        if puzzle_id != current_puzzle_id:
+            submitted = False
+            current_puzzle_id = puzzle_id
+
+    def reset_puzzle_state() -> None:
+        nonlocal submitted, current_puzzle_id
+        submitted = False
+        current_puzzle_id = None
+
+    def can_accept_ui_success() -> bool:
+        # Dual-image provider rounds have an authoritative newslidevalidate
+        # response; UI disappearance alone is not enough for those rounds.
+        sync_puzzle_state()
+        return (not must_submit or submitted) and not dual_required
+
+    detach = None
+    detach_validation = None
     try:
+        detach = await attach_payload_listener(page, payloads)
+        try:
+            detach_validation = await attach_validation_listener(page, validation_tracker)
+        except Exception:
+            # Do not leak the payload body readers when the second listener cannot
+            # be installed (closed page/context, test double, etc.).
+            await close_listener(detach)
+            detach = None
+            raise
         if not await wait_fruit_slider(page, timeout_s=wait_timeout_s):
-            if success_check and await success_check():
+            if can_accept_ui_success() and success_check and await success_check():
                 return True
             if not await detect_fruit_slider(page):
                 return False
 
-        allow_hint = True
-        last_used_key = ""
+        last_used_id: int | None = None
         paid_attempts = 0
         preparation_attempts = 0
         max_preparation_attempts = max(3, max_rounds + 2)
         while paid_attempts < max_rounds and preparation_attempts < max_preparation_attempts:
             preparation_attempts += 1
             round_i = paid_attempts + 1
-            if success_check and await success_check():
+            must_submit = must_submit or bool(payloads)
+            sync_puzzle_state()
+            if can_accept_ui_success() and success_check and await success_check():
                 return True
             if not await detect_fruit_slider(page):
-                return True
+                return can_accept_ui_success()
 
             # 等 newslidecaptcha（出题可能比 UI 晚几百 ms～数秒）
             # 刷新后 encryptToken 常不变，用 image 内容指纹识别新题
@@ -2258,11 +2410,11 @@ async def solve_by_provider_offset(
                         )
                     )
                 ):
-                    key = active_try.content_key()
-                    if last_used_key and key == last_used_key:
-                        # 仍是刚答过的题：等 listener 收到新图
+                    if last_used_id is not None and id(active_try) == last_used_id:
+                        # 仍是刚答过的题：等 listener 收到新响应。不能只比较
+                        # 内容哈希，因为服务端可能合法地复用同一组图片。
                         if len(payloads) > n_before_wait:
-                            # 有新包但仍同 key → 异常，继续等
+                            # 有新包但当前引用仍未切换，继续等
                             pass
                         await page.wait_for_timeout(200)
                         continue
@@ -2272,13 +2424,17 @@ async def solve_by_provider_offset(
             active = await _resolve_active_payload(
                 payloads, payload_hint, round_i=round_i, allow_hint=allow_hint
             )
-            if active and last_used_key and active.content_key() == last_used_key:
+            if active is not None:
+                must_submit = True
+            sync_puzzle_state(active)
+            if active and last_used_id is not None and id(active) == last_used_id:
                 logger.warning(
-                    "provider path: stale payload key=%s round=%s, refresh",
-                    last_used_key[:40],
+                    "provider path: stale payload id=%s round=%s, refresh",
+                    last_used_id,
                     round_i,
                 )
                 payloads.clear()
+                reset_puzzle_state()
                 allow_hint = False
                 await _click_refresh(page)
                 await page.wait_for_timeout(1500)
@@ -2359,6 +2515,7 @@ async def solve_by_provider_offset(
                         max_rounds,
                     )
                     payloads.clear()
+                    reset_puzzle_state()
                     allow_hint = False
                     await _click_refresh(page)
                     await page.wait_for_timeout(1500)
@@ -2370,18 +2527,18 @@ async def solve_by_provider_offset(
                 return False
 
             if active is not None and payloads:
-                newest_key = payloads[-1].content_key()
-                if newest_key != active.content_key():
+                newest = payloads[-1]
+                if newest is not active:
                     logger.info(
                         "provider result discarded because puzzle changed old=%s new=%s",
                         active.content_key()[:16],
-                        newest_key[:16],
+                        newest.content_key()[:16],
                     )
                     allow_hint = False
                     continue
 
             if active is not None:
-                last_used_key = active.content_key()
+                last_used_id = id(active)
             # hint 用过一次即失效
             if active and used_hint_key and active.content_key() == used_hint_key:
                 allow_hint = False
@@ -2399,12 +2556,12 @@ async def solve_by_provider_offset(
             # provider 可能等待较久，重新读取响应式布局后再换算坐标。
             geo = await measure_geometry(page) or geo
             if active is not None and payloads:
-                newest_key = payloads[-1].content_key()
-                if newest_key != active.content_key():
+                newest = payloads[-1]
+                if newest is not active:
                     logger.info(
                         "provider result discarded before mapping because puzzle changed old=%s new=%s",
                         active.content_key()[:16],
-                        newest_key[:16],
+                        newest.content_key()[:16],
                     )
                     allow_hint = False
                     continue
@@ -2460,7 +2617,7 @@ async def solve_by_provider_offset(
 
             async def arm_if_current() -> bool:
                 if active is not None and payloads:
-                    if payloads[-1].content_key() != active_key:
+                    if payloads[-1] is not active:
                         return False
                 validation_tracker.arm(
                     active_key,
@@ -2471,7 +2628,7 @@ async def solve_by_provider_offset(
             async def mark_validation_window() -> bool:
                 nonlocal validation_after_seq
                 if active is not None and payloads:
-                    if payloads[-1].content_key() != active_key:
+                    if payloads[-1] is not active:
                         validation_tracker.disarm()
                         return False
                 validation_after_seq = validation_tracker.request_seq
@@ -2500,11 +2657,18 @@ async def solve_by_provider_offset(
                 paid_attempts = max(0, paid_attempts - 1)
                 if payloads and active:
                     payloads[:] = [
-                        p for p in payloads if p.content_key() != active.content_key()
+                        p for p in payloads if p is not active
                     ]
+                    if not payloads:
+                        reset_puzzle_state()
                 await _click_refresh(page)
                 await page.wait_for_timeout(1200)
                 continue
+
+            # Mark only this concrete captured puzzle as submitted.  A later
+            # response with identical bytes is still a new challenge.
+            submitted = True
+            current_puzzle_id = id(active) if active is not None else current_puzzle_id
 
             # `per` is useful evidence but not a safe hard correlation key. The page
             # derives it from its own logical options.width, which can differ from
@@ -2517,14 +2681,14 @@ async def solve_by_provider_offset(
             validate_event = validation_tracker.find_event(
                 after_seq=validation_after_seq,
                 puzzle_key=active_key,
-                require_token=bool(active and active.encrypt_token),
+                require_token=bool(dual_required and must_submit),
             )
             while validate_event is None and time.monotonic() < validate_deadline:
                 await page.wait_for_timeout(50)
                 validate_event = validation_tracker.find_event(
                     after_seq=validation_after_seq,
                     puzzle_key=active_key,
-                    require_token=bool(active and active.encrypt_token),
+                    require_token=bool(dual_required and must_submit),
                 )
             validation_tracker.disarm()
             validate_code = validate_event.code if validate_event is not None else None
@@ -2626,18 +2790,19 @@ async def solve_by_provider_offset(
             # 没拿到明确失败响应时，再用 UI 状态作兜底。
             await page.wait_for_timeout(300)
             if validate_code is None and success_check:
-                if await success_check():
+                if can_accept_ui_success() and await success_check():
                     logger.info("fruit slider cleared via provider at ui_x=%.1f", ui_x)
                     return True
             elif validate_code is None and not await detect_fruit_slider(page):
-                logger.info("fruit slider UI gone via provider at ui_x=%.1f", ui_x)
-                return True
+                if can_accept_ui_success():
+                    logger.info("fruit slider UI gone via provider at ui_x=%.1f", ui_x)
+                    return True
 
             allow_hint = False
             # 失败后阿里常自动发新 newslidecaptcha：保留 sink 里新图，禁止 clear
             if len(payloads) > n_payloads_before_drag and active:
                 newest = payloads[-1]
-                if newest.content_key() != active.content_key():
+                if newest is not active:
                     logger.info(
                         "provider path: auto new puzzle after fail key=%s → next round",
                         newest.content_key()[:40],
@@ -2649,14 +2814,14 @@ async def solve_by_provider_offset(
             got_new = False
             while time.monotonic() < wait_new:
                 if not await detect_fruit_slider(page):
-                    if validate_code is None:
+                    if validate_code is None and can_accept_ui_success():
                         return True
                     await page.wait_for_timeout(100)
                     continue
                 if (
                     payloads
                     and active
-                    and payloads[-1].content_key() != active.content_key()
+                    and payloads[-1] is not active
                 ):
                     got_new = True
                     break
@@ -2676,16 +2841,20 @@ async def solve_by_provider_offset(
             # 只丢弃当前已用题，保留之后到达的；若没有新的再 refresh
             if payloads and active:
                 payloads[:] = [
-                    p for p in payloads if p.content_key() != active.content_key()
+                    p for p in payloads if p is not active
                 ]
+                if not payloads:
+                    reset_puzzle_state()
             if not payloads:
                 await _click_refresh(page)
                 await page.wait_for_timeout(1500)
 
+        if not can_accept_ui_success():
+            return False
         return success_check is not None and await success_check()
     finally:
-        detach_validation()
-        detach()
+        await close_listener(detach_validation)
+        await close_listener(detach)
 
 
 async def solve_fruit_slider(
@@ -2698,6 +2867,7 @@ async def solve_fruit_slider(
     payload_hint: CaptchaPayload | None = None,
     provider: Any = None,
     strategy: str = "provider_first",
+    require_action: bool = False,
 ) -> bool:
     """求解水果滑块。
 
@@ -2722,6 +2892,7 @@ async def solve_fruit_slider(
             max_rounds=max_rounds,
             wait_timeout_s=wait_timeout_s,
             payload_hint=payload_hint,
+            require_action=require_action,
         )
 
     async def _provider() -> bool:
@@ -2730,6 +2901,7 @@ async def solve_fruit_slider(
             provider,
             success_check=success_check,
             payload_hint=payload_hint,
+            require_action=require_action,
             max_rounds=max_rounds,
             wait_timeout_s=wait_timeout_s,
         )
@@ -2751,6 +2923,10 @@ async def solve_fruit_slider(
             max_rounds=max_rounds,
             wait_timeout_s=wait_timeout_s,
             payload_hint=None,
+            # The provider already consumed a challenge payload.  Keep the
+            # action gate even though the stale hint itself is intentionally
+            # not reused by the free fallback.
+            require_action=True,
         )
 
     # local_first
@@ -2765,6 +2941,9 @@ async def solve_fruit_slider(
             provider,
             success_check=success_check,
             payload_hint=payload_hint,
+            # The local attempt may have consumed the one-shot payload before
+            # falling back.  The provider must still prove a fresh drag.
+            require_action=True,
             max_rounds=max_rounds,
             wait_timeout_s=wait_timeout_s,
         )
@@ -2779,6 +2958,7 @@ async def _solve_fruit_slider_local(
     max_rounds: int = 2,
     wait_timeout_s: float = 10.0,
     payload_hint: CaptchaPayload | None = None,
+    require_action: bool = False,
 ) -> bool:
     """本地求解水果滑块。
 
@@ -2791,19 +2971,49 @@ async def _solve_fruit_slider_local(
     payloads: list[CaptchaPayload] = []
     detach = await attach_payload_listener(page, payloads)
     allow_hint = True
+    # An early payload proves a challenge exists.  It must not be converted
+    # into a successful solve merely because the UI is between renders.
+    must_submit = require_action or payload_hint is not None
+    submitted = False
+    current_puzzle_id: int | None = None
+
+    def sync_puzzle_state(candidate: CaptchaPayload | None = None) -> None:
+        nonlocal submitted, current_puzzle_id
+        if candidate is None:
+            if payloads:
+                candidate = payloads[-1]
+            elif allow_hint and payload_hint is not None:
+                candidate = payload_hint
+        if candidate is None:
+            return
+        puzzle_id = id(candidate) if candidate is not None else None
+        if puzzle_id != current_puzzle_id:
+            submitted = False
+            current_puzzle_id = puzzle_id
+
+    def reset_puzzle_state() -> None:
+        nonlocal submitted, current_puzzle_id
+        submitted = False
+        current_puzzle_id = None
+
+    def can_accept_ui_success() -> bool:
+        sync_puzzle_state()
+        return not must_submit or submitted
 
     try:
         if not await wait_fruit_slider(page, timeout_s=wait_timeout_s):
-            if success_check and await success_check():
+            if can_accept_ui_success() and success_check and await success_check():
                 return True
             if not await detect_fruit_slider(page):
                 return False
 
         for round_i in range(1, max_rounds + 1):
-            if success_check and await success_check():
+            must_submit = must_submit or bool(payloads)
+            sync_puzzle_state()
+            if can_accept_ui_success() and success_check and await success_check():
                 return True
             if not await detect_fruit_slider(page):
-                return True
+                return can_accept_ui_success()
 
             # 等出题接口（刷新后会再来）；无图则主动 refresh 一次
             if not payloads and not (allow_hint and payload_hint is not None):
@@ -2821,6 +3031,9 @@ async def _solve_fruit_slider_local(
             active = await _resolve_active_payload(
                 payloads, payload_hint, round_i=round_i, allow_hint=allow_hint
             )
+            if active is not None:
+                must_submit = True
+            sync_puzzle_state(active)
             if active is not None and allow_hint and payload_hint is not None:
                 # hint 只用一轮
                 if not payloads or active is payload_hint:
@@ -2912,6 +3125,7 @@ async def _solve_fruit_slider_local(
                 payload_hint = None
                 allow_hint = False
                 payloads.clear()
+                reset_puzzle_state()
                 continue
 
             best = max(0.0, min(geo.max_slide, float(best)))
@@ -2954,7 +3168,7 @@ async def _solve_fruit_slider_local(
             cleared = False
             for ci, trial in enumerate(candidates):
                 if not await detect_fruit_slider(page):
-                    cleared = True
+                    cleared = can_accept_ui_success()
                     break
                 geo = await measure_geometry(page)
                 if geo is None:
@@ -2966,13 +3180,11 @@ async def _solve_fruit_slider_local(
                     len(candidates),
                     trial,
                 )
-                active_key = active.content_key() if active is not None else ""
-
                 async def puzzle_is_current() -> bool:
                     return not (
                         active is not None
                         and payloads
-                        and payloads[-1].content_key() != active_key
+                        and payloads[-1] is not active
                     )
 
                 drag_meta = await drag_to_offset(
@@ -2985,25 +3197,31 @@ async def _solve_fruit_slider_local(
                 if drag_meta.get("aborted"):
                     logger.info("fruit local result discarded because puzzle changed")
                     break
+                submitted = True
+                current_puzzle_id = id(active) if active is not None else current_puzzle_id
                 await page.wait_for_timeout(1100)
                 if success_check:
-                    if await success_check():
+                    if can_accept_ui_success() and await success_check():
                         logger.info("fruit slider cleared at x=%.1f", trial)
                         return True
-                elif not await detect_fruit_slider(page):
+                elif can_accept_ui_success() and not await detect_fruit_slider(page):
                     logger.info("fruit slider UI gone at x=%.1f", trial)
                     return True
                 # verify 失败会出新题：payload 监听会追加，下一候选前若题已变则跳出重来
                 if payloads and active is not None:
                     latest = payloads[-1]
-                    if latest.content_key() != active.content_key():
+                    if latest is not active:
                         logger.info("captcha puzzle changed after fail")
                         break
 
-            if cleared or (success_check and await success_check()):
+            if cleared or (
+                can_accept_ui_success() and success_check and await success_check()
+            ):
                 return True
             if not await detect_fruit_slider(page):
-                return True
+                if can_accept_ui_success():
+                    return True
+                return False
 
             logger.info("fruit slider round %s not cleared, refresh", round_i)
             await _click_refresh(page)
@@ -3011,7 +3229,10 @@ async def _solve_fruit_slider_local(
             payload_hint = None
             allow_hint = False
             payloads.clear()
+            reset_puzzle_state()
 
+        if not can_accept_ui_success():
+            return False
         return success_check is not None and await success_check()
     finally:
-        detach()
+        await close_listener(detach)

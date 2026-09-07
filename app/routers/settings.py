@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import ssl
 from pathlib import Path
+from typing import Any
 
 import certifi
 import yaml
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Body, HTTPException
+from pydantic import BaseModel, Field, ValidationError
 
 router = APIRouter(prefix="/api/settings")
 
@@ -21,11 +22,75 @@ class BingtuoCredentials(BaseModel):
 
 class SettingsData(BaseModel):
     """前端可配置的系统设置。"""
-    bingtuo: BingtuoCredentials = BingtuoCredentials()
+    bingtuo: BingtuoCredentials = Field(default_factory=BingtuoCredentials)
     theme_color: str = "#eb4f9a"
     fruit_captcha_type: int = 1358
     # 过码模式：auto=自动过码（先本地/打码，失败人工兜底）| manual=手动过码（直接弹窗人工拖滑块）
     captcha_mode: str = "auto"
+
+
+class BingtuoUpdate(BaseModel):
+    """冰拓凭据的局部更新；清空密码必须显式声明。"""
+
+    username: str | None = None
+    password: str | None = None
+    clear_password: bool = False
+
+
+class SettingsUpdate(BaseModel):
+    """系统设置局部更新。省略的字段保留当前值。"""
+
+    bingtuo: BingtuoUpdate | None = None
+    theme_color: str | None = None
+    fruit_captcha_type: int | None = None
+    captcha_mode: str | None = None
+
+
+def _public_settings(settings: SettingsData) -> dict:
+    """返回可安全发送给前端的设置，不构造任何密码字段。"""
+
+    return {
+        "bingtuo": {
+            "username": settings.bingtuo.username,
+            "has_password": bool(settings.bingtuo.password.strip()),
+        },
+        "theme_color": settings.theme_color,
+        "fruit_captcha_type": settings.fruit_captcha_type,
+        "captcha_mode": settings.captcha_mode,
+    }
+
+
+def _password_is_placeholder(password: str | None) -> bool:
+    """空值及约定的前端掩码表示保留原密码。"""
+
+    if password is None or not password.strip():
+        return True
+    value = password.strip()
+    return value in {"••••••••", "********", "******"}
+
+
+def _merge_settings(
+    current: SettingsData,
+    update: SettingsUpdate | SettingsData,
+) -> SettingsData:
+    """把局部更新合并进持久化模型，并安全处理密码占位值。"""
+
+    merged = current.model_copy(deep=True)
+    for field in ("theme_color", "fruit_captcha_type", "captcha_mode"):
+        value = getattr(update, field, None)
+        if value is not None:
+            setattr(merged, field, value)
+
+    bingtuo = getattr(update, "bingtuo", None)
+    if bingtuo is not None:
+        if bingtuo.username is not None:
+            merged.bingtuo.username = bingtuo.username
+        if getattr(bingtuo, "clear_password", False):
+            merged.bingtuo.password = ""
+        elif not _password_is_placeholder(bingtuo.password):
+            merged.bingtuo.password = bingtuo.password or ""
+
+    return merged
 
 
 def _settings_path() -> Path:
@@ -59,14 +124,22 @@ def _save_settings(settings: SettingsData) -> None:
 def get_settings() -> dict:
     """获取当前系统设置。"""
     settings = _load_settings()
-    return settings.model_dump()
+    return _public_settings(settings)
 
 
 @router.post("")
-def update_settings(req: SettingsData) -> dict:
-    """更新系统设置并持久化到磁盘。"""
+def update_settings(payload: Any = Body(...)) -> dict:
+    """局部更新系统设置并持久化到磁盘。"""
     try:
-        _save_settings(req)
+        req = SettingsUpdate.model_validate(payload)
+    except ValidationError:
+        # FastAPI 默认校验响应会附带原始 input；密码字段必须在进入
+        # 框架错误序列化前由本路由截断。
+        raise HTTPException(status_code=422, detail="设置格式无效") from None
+
+    try:
+        settings = _merge_settings(_load_settings(), req)
+        _save_settings(settings)
 
         # 同步更新 config.yaml 中的冰拓配置（供后端采集引擎使用）
         from app.core import paths
@@ -82,41 +155,50 @@ def update_settings(req: SettingsData) -> dict:
         if "captcha" not in cfg_data:
             cfg_data["captcha"] = {}
 
-        cfg_data["captcha"]["username"] = req.bingtuo.username
-        cfg_data["captcha"]["password"] = req.bingtuo.password
+        cfg_data["captcha"]["username"] = settings.bingtuo.username
+        cfg_data["captcha"]["password"] = settings.bingtuo.password
 
         # 如果填了冰拓账号，自动切换 provider 为 bingtop
-        if req.bingtuo.username and req.bingtuo.password:
+        credentials_complete = bool(
+            settings.bingtuo.username.strip() and settings.bingtuo.password.strip()
+        )
+        if credentials_complete:
             cfg_data["captcha"]["provider"] = "bingtop"
             # 自动模式首题直接交给冰拓；冰拓未返回有效距离时再走免费的
             # 本地算法兜底，避免直接中止或再次调用付费接口。
             cfg_data["captcha"]["fruit_strategy"] = "provider_first"
             cfg_data["captcha"]["fruit_max_rounds"] = 3
+        elif str(cfg_data["captcha"].get("provider") or "").lower() in {
+            "bingtop",
+            "冰拓",
+            "bing",
+        }:
+            # 合并后的凭据不完整时停止选择冰拓，避免残缺持久态或局部
+            # 更新留下无效的付费 provider；其他 provider 配置不动。
+            cfg_data["captcha"]["provider"] = "local_slider"
+            cfg_data["captcha"]["fruit_strategy"] = "local_only"
 
         # 同步水果滑块类型
-        cfg_data["captcha"]["fruit_captcha_type"] = req.fruit_captcha_type
+        cfg_data["captcha"]["fruit_captcha_type"] = settings.fruit_captcha_type
 
         # 过码模式：manual=手动过码（关闭自动，直接人工拖滑块）；auto=自动过码
-        cfg_data["captcha"]["auto"] = req.captcha_mode != "manual"
+        cfg_data["captcha"]["auto"] = settings.captcha_mode != "manual"
 
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         with cfg_path.open("w", encoding="utf-8") as f:
             yaml.dump(cfg_data, f, allow_unicode=True, default_flow_style=False)
 
-        return {"success": True, "settings": req.model_dump()}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"保存设置失败: {str(e)}")
+        return {"success": True, "settings": _public_settings(settings)}
+    except Exception:
+        # 不把可能含凭据或配置片段的底层异常复制到 HTTP 响应。
+        raise HTTPException(status_code=500, detail="保存设置失败") from None
 
 
 @router.get("/bingtuo")
 def get_bingtuo_credentials() -> dict:
-    """单独获取冰拓账号配置（敏感信息，密码脱敏）。"""
+    """单独获取冰拓账号配置，不返回密码或密码掩码字段。"""
     settings = _load_settings()
-    return {
-        "username": settings.bingtuo.username,
-        "password": "••••••••" if settings.bingtuo.password else "",
-        "has_password": bool(settings.bingtuo.password)
-    }
+    return _public_settings(settings)["bingtuo"]
 
 
 @router.get("/bingtuo/balance")

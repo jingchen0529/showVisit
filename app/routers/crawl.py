@@ -113,7 +113,7 @@ async def start_crawl(req: CrawlRequest) -> dict:
 @router.get("")
 def list_crawls() -> dict:
     manager = get_job_manager()
-    return {"items": [r.to_dict() for r in manager.list()]}
+    return {"items": [r.to_dict(include_logs=False) for r in manager.list()]}
 
 
 @router.get("/active")

@@ -13,6 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.crawlers.maoyan.crawler import maoyan_supported_cities
 from app.crawlers.showstart.client import ShowstartClient
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,10 @@ def _get_cached() -> dict[str, Any] | None:
     if _cache["data"] is not None and time.time() - _cache["ts"] < _CACHE_TTL_SECONDS:
         return _cache["data"]
     return None
+
+
+def _with_maoyan_cities(data: dict[str, Any]) -> dict[str, Any]:
+    return {**data, "maoyan_cities": maoyan_supported_cities()}
 
 
 async def _fetch_options() -> dict[str, Any]:
@@ -82,7 +87,7 @@ async def showstart_options() -> dict[str, Any]:
     """秀动可选城市与演出风格（真实调用秀动 API，带 10 分钟缓存）。"""
     cached = _get_cached()
     if cached is not None:
-        return cached
+        return _with_maoyan_cities(cached)
     try:
         data = await asyncio.wait_for(_fetch_options(), timeout=20)
     except Exception as exc:  # noqa: BLE001
@@ -90,7 +95,7 @@ async def showstart_options() -> dict[str, Any]:
         raise HTTPException(status_code=502, detail=f"秀动接口获取失败: {exc}") from exc
     _cache["ts"] = time.time()
     _cache["data"] = data
-    return data
+    return _with_maoyan_cities(data)
 
 
 @router.get("/sites")

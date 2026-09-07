@@ -218,6 +218,124 @@ async def test_1358_uses_protocol_edge_and_accepts_correlated_validate(monkeypat
     provider.solve_fruit_offset.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_provider_action_gate_resets_for_reissued_same_content(monkeypatch):
+    """同内容的新响应仍是新题，不能继承上一题的 submitted 状态。"""
+    geo = SimpleNamespace(
+        max_slide=272.0,
+        image_box={"width": 320.0},
+        track_box={"width": 320.0},
+        button_box={"width": 48.0},
+    )
+    page = _patch_provider_loop(monkeypatch, geometry=AsyncMock(return_value=geo))
+    first = _payload(180)
+    replacement = _payload(180)  # equal bytes, but a distinct response object
+    payload_sink = None
+    tracker = None
+
+    async def attach_payload(_page, sink):
+        nonlocal payload_sink
+        payload_sink = sink
+        return lambda: None
+
+    async def attach_validation(_page, active_tracker):
+        nonlocal tracker
+        tracker = active_tracker
+        return lambda: None
+
+    async def drag(_page, _geo, offset, **kwargs):
+        assert payload_sink is not None
+        assert tracker is not None
+        assert await kwargs["before_mouse_down"]()
+        assert await kwargs["before_mouse_up"]()
+        tracker.request_seq += 1
+        tracker.events.append(
+            ValidationEvent(
+                request_seq=tracker.request_seq,
+                puzzle_key=tracker.armed_puzzle_key,
+                code=1,
+                token_matches=True,
+                per=None,
+                width=None,
+                has_token=False,
+            )
+        )
+        # The failed answer causes the site to issue another response before
+        # the next provider round.  It must not inherit submitted=True.
+        payload_sink.append(replacement)
+        return {"mouse_dx": offset, "knob_dx": offset, "track_sum_dx": offset}
+
+    monkeypatch.setattr(fruit_slider, "attach_payload_listener", attach_payload)
+    monkeypatch.setattr(fruit_slider, "attach_validation_listener", attach_validation)
+    monkeypatch.setattr(fruit_slider, "drag_to_offset", drag)
+    async def detect(_page):
+        # Once the replacement response is visible, model the UI transition
+        # between renders as temporarily absent.
+        return not (payload_sink is not None and replacement in payload_sink)
+
+    monkeypatch.setattr(fruit_slider, "detect_fruit_slider", detect)
+    provider = SimpleNamespace(
+        fruit_type=1359,
+        DUAL_IMAGE_TYPES=frozenset({1357, 1358}),
+        solve_fruit_offset=AsyncMock(return_value=120.0),
+    )
+
+    solved = await fruit_slider.solve_by_provider_offset(
+        page,
+        provider,
+        payload_hint=first,
+        max_rounds=2,
+        wait_timeout_s=0,
+    )
+
+    assert solved is False
+    provider.solve_fruit_offset.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_local_action_gate_resets_when_new_payload_arrives(monkeypatch):
+    """本地求解也不能把上一题的拖动证据带到下一题。"""
+    geo = SimpleNamespace(
+        max_slide=272.0,
+        image_box={"width": 320.0},
+        track_box={"width": 320.0},
+        button_box={"width": 48.0},
+    )
+    page = _patch_provider_loop(monkeypatch, geometry=AsyncMock(return_value=geo))
+    first = _payload(200)
+    replacement = _payload(200)
+    payload_sink = None
+
+    async def attach_payload(_page, sink):
+        nonlocal payload_sink
+        payload_sink = sink
+        return lambda: None
+
+    async def drag(_page, _geo, offset, **_kwargs):
+        assert payload_sink is not None
+        payload_sink.append(replacement)
+        return {"mouse_dx": offset, "knob_dx": offset, "track_sum_dx": offset}
+
+    monkeypatch.setattr(fruit_slider, "attach_payload_listener", attach_payload)
+    monkeypatch.setattr(fruit_slider, "drag_to_offset", drag)
+    monkeypatch.setattr(fruit_slider, "_resolve_update_pos", AsyncMock(return_value={"ok": False}))
+    monkeypatch.setattr(fruit_slider, "estimate_offset_from_payload", lambda *_args, **_kwargs: 100.0)
+    monkeypatch.setattr(
+        fruit_slider,
+        "detect_fruit_slider",
+        AsyncMock(side_effect=[True, True, False]),
+    )
+
+    solved = await fruit_slider._solve_fruit_slider_local(
+        page,
+        payload_hint=first,
+        max_rounds=2,
+        wait_timeout_s=0,
+    )
+
+    assert solved is False
+
+
 def test_score_completeness_on_captured_image():
     img = Path("data/captcha_probe/deep2/img_5__data_imageData.jpg")
     if not img.exists():

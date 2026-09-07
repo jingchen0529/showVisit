@@ -12,7 +12,7 @@ Lock 会绑在临时循环上，无法验证并发/后台任务。所以：
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -156,6 +156,20 @@ async def _fake_run_slow(job: CrawlJob, config) -> CrawlResult:
     return CrawlResult(job=job, started_at=datetime.utcnow())
 
 
+def _completed_record(index: int, job: CrawlJob):
+    from app.services.crawl_jobs import JobRecord, JobState
+
+    created_at = datetime(2026, 1, 1) + timedelta(seconds=index)
+    return JobRecord(
+        id=f"completed-{index}",
+        job=job,
+        state=JobState.SUCCEEDED,
+        created_at=created_at,
+        started_at=created_at,
+        finished_at=created_at,
+    )
+
+
 @pytest.mark.asyncio
 async def test_submit_and_succeed(monkeypatch):
     import app.services.crawl_jobs as cj
@@ -186,6 +200,127 @@ async def test_submit_and_succeed(monkeypatch):
         in (row.get("text") or "")
         for row in rec.logs
     )
+
+
+@pytest.mark.asyncio
+async def test_result_with_persisted_rows_and_errors_is_partial(monkeypatch):
+    import app.services.crawl_jobs as cj
+
+    async def _run_partial(job: CrawlJob, config) -> CrawlResult:
+        return CrawlResult(
+            job=job,
+            started_at=datetime.utcnow(),
+            finished_at=datetime.utcnow(),
+            raw_count=4,
+            show_count=3,
+            errors=["maoyan: page 2 failed"],
+        )
+
+    monkeypatch.setattr(cj, "run_crawl", _run_partial)
+    mgr = cj.CrawlJobManager()
+    rec = await mgr.submit(CrawlJob(), config=object())
+
+    await asyncio.wait_for(rec._task, timeout=2)
+
+    assert rec.state is cj.JobState.PARTIAL
+    assert rec.error
+    assert rec.to_dict()["result"]["errors"] == [rec.error]
+
+
+@pytest.mark.asyncio
+async def test_result_with_errors_and_no_persisted_rows_is_failed(monkeypatch):
+    import app.services.crawl_jobs as cj
+
+    async def _run_failed(job: CrawlJob, config) -> CrawlResult:
+        return CrawlResult(
+            job=job,
+            started_at=datetime.utcnow(),
+            finished_at=datetime.utcnow(),
+            raw_count=0,
+            show_count=0,
+            errors=["damai: page 1 failed"],
+        )
+
+    monkeypatch.setattr(cj, "run_crawl", _run_failed)
+    mgr = cj.CrawlJobManager()
+    rec = await mgr.submit(CrawlJob(), config=object())
+
+    await asyncio.wait_for(rec._task, timeout=2)
+
+    assert rec.state is cj.JobState.FAILED
+    assert rec.error
+    assert rec.to_dict()["result"]["errors"] == [rec.error]
+
+
+def test_list_omits_log_bodies_but_single_and_active_keep_them():
+    import app.services.crawl_jobs as cj
+
+    mgr = cj.CrawlJobManager()
+    job = CrawlJob(sources=[SourcePlatform.DAMAI], cities=["北京"])
+    rec = cj.JobRecord(id="logged-job", job=job, state=cj.JobState.RUNNING)
+    rec.append_log("INFO", "第一条日志")
+    rec.append_log("WARN", "第二条日志")
+    mgr._jobs[rec.id] = rec
+    mgr._active_id = rec.id
+    cj._manager = mgr
+
+    with TestClient(app) as client:
+        listed = client.get("/api/crawl").json()["items"][0]
+        single = client.get(f"/api/crawl/{rec.id}").json()
+        active = client.get("/api/crawl/active").json()["active"]
+
+    assert "logs" not in listed
+    assert listed["log_count"] == 2
+    assert single["logs"] == rec.logs
+    assert single["log_count"] == 2
+    assert active["logs"] == rec.logs
+    assert active["log_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_submit_trims_oldest_completed_jobs_without_removing_active(monkeypatch):
+    import app.services.crawl_jobs as cj
+
+    monkeypatch.setattr(cj, "run_crawl", _fake_run_slow)
+    mgr = cj.CrawlJobManager()
+    job = CrawlJob(sources=[SourcePlatform.DAMAI], cities=["北京"])
+    for index in range(101):
+        completed = _completed_record(index, job)
+        mgr._jobs[completed.id] = completed
+
+    active = await mgr.submit(job, config=object())
+    try:
+        completed_jobs = [
+            rec
+            for rec in mgr.list()
+            if rec.state not in (cj.JobState.PENDING, cj.JobState.RUNNING)
+        ]
+        assert len(completed_jobs) == 100
+        assert "completed-0" not in mgr._jobs
+        assert mgr.get(active.id) is active
+    finally:
+        await mgr.cancel(active.id)
+        if active._task is not None:
+            await asyncio.gather(active._task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_completion_trims_history_to_100_records(monkeypatch):
+    import app.services.crawl_jobs as cj
+
+    monkeypatch.setattr(cj, "run_crawl", _fake_run_ok)
+    mgr = cj.CrawlJobManager()
+    job = CrawlJob(sources=[SourcePlatform.DAMAI], cities=["北京"])
+    for index in range(100):
+        completed = _completed_record(index, job)
+        mgr._jobs[completed.id] = completed
+
+    newest = await mgr.submit(job, config=object())
+    await asyncio.wait_for(newest._task, timeout=2)
+
+    assert len(mgr.list()) == 100
+    assert "completed-0" not in mgr._jobs
+    assert mgr.get(newest.id) is newest
 
 
 @pytest.mark.asyncio

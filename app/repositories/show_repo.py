@@ -13,6 +13,7 @@ from typing import Any
 
 import orjson
 
+from app.models import Show
 from app.utils.show_visibility import LEDGER_HIDDEN_CATEGORIES
 
 
@@ -51,6 +52,25 @@ _PERF_STATE_TIME_OP = {"upcoming": ">", "ongoing": "=", "done": "<"}
 # 不对外展示的演出大类：这两类不属于台账口径，查询/导出/筛选项一律排除。
 # 库里仍保留原始记录，只是查询层过滤，改动可逆。
 _EXCLUDED_CATEGORIES = LEDGER_HIDDEN_CATEGORIES
+
+_SQLITE_ID_CHUNK_SIZE = 300
+_SHOW_UPDATE_FIELDS = {
+    "url",
+    "title",
+    "subtitle",
+    "category",
+    "tags",
+    "artists",
+    "venue",
+    "price",
+    "status",
+    "start_time",
+    "end_time",
+    "poster_url",
+    "description",
+    "extras",
+}
+_SHOW_UPDATE_NESTED_FIELDS = {"venue", "price", "extras"}
 
 
 def _local_day_start_utc(day: str) -> str | None:
@@ -258,25 +278,38 @@ class ShowRepository:
         with self._get_db_conn_rw() as conn:
             # 先定位目标演出的 (source, source_id)，用于连带清对应 raw_items
             if ids:
-                placeholders = ",".join("?" for _ in ids)
-                rows = conn.execute(
-                    f"SELECT source, source_id FROM shows WHERE id IN ({placeholders})",
-                    list(ids),
-                ).fetchall()
-                del_sql = f"DELETE FROM shows WHERE id IN ({placeholders})"
-                del_params: list[Any] = list(ids)
+                selected_ids = list(dict.fromkeys(i for i in ids if i))
+                rows = []
+                for start in range(0, len(selected_ids), _SQLITE_ID_CHUNK_SIZE):
+                    chunk = selected_ids[start : start + _SQLITE_ID_CHUNK_SIZE]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows.extend(
+                        conn.execute(
+                            f"SELECT source, source_id FROM shows "
+                            f"WHERE id IN ({placeholders})",
+                            chunk,
+                        ).fetchall()
+                    )
+                    conn.execute(
+                        f"DELETE FROM shows WHERE id IN ({placeholders})",
+                        chunk,
+                    )
             else:
                 where, params = self._build_where(q)
                 rows = conn.execute(
                     f"SELECT source, source_id FROM shows{where}", params
                 ).fetchall()
-                del_sql = f"DELETE FROM shows{where}"
-                del_params = params
-            pairs = [(r["source"], r["source_id"]) for r in rows]
-            counts["shows"] = len(pairs)
-            conn.execute(del_sql, del_params)
-            # 连带删除对应 raw_items（按 source + source_id 匹配）
+                conn.execute(f"DELETE FROM shows{where}", params)
+            pairs = {(r["source"], r["source_id"]) for r in rows}
+            counts["shows"] = len(rows)
+            # 仅当同一项目已无任何场次行时，才连带删除 source + source_id 对应 raw。
             for source, source_id in pairs:
+                sibling = conn.execute(
+                    "SELECT 1 FROM shows WHERE source = ? AND source_id = ? LIMIT 1",
+                    (source, source_id),
+                ).fetchone()
+                if sibling is not None:
+                    continue
                 cur = conn.execute(
                     "DELETE FROM raw_items WHERE source = ? AND source_id = ?",
                     (source, source_id),
@@ -287,6 +320,69 @@ class ShowRepository:
             # 释放已删除数据占用的磁盘空间
             conn.execute("VACUUM")
         return counts
+
+    def update_show(
+        self, show_id: str, patch: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """合并并校验一条演出更新，同时同步 payload 与查询索引列。"""
+        unknown = set(patch) - _SHOW_UPDATE_FIELDS
+        if unknown:
+            raise ValueError(f"不可修改字段: {', '.join(sorted(unknown))}")
+        if not self._db_path.exists():
+            return None
+
+        conn = self._get_db_conn_rw()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT payload FROM shows WHERE id = ?", (show_id,)
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                return None
+
+            merged = orjson.loads(row["payload"])
+            for key, value in patch.items():
+                if key in _SHOW_UPDATE_NESTED_FIELDS and isinstance(value, dict):
+                    current = merged.get(key)
+                    current = current if isinstance(current, dict) else {}
+                    merged[key] = {**current, **value}
+                else:
+                    merged[key] = value
+
+            show = Show.model_validate(merged)
+            payload = show.model_dump(mode="json")
+            conn.execute(
+                """
+                UPDATE shows SET
+                    title = ?, city = ?, venue_name = ?, category = ?, status = ?,
+                    min_price = ?, max_price = ?, start_time = ?, url = ?,
+                    poster_url = ?, payload = ?, normalized_at = ?
+                WHERE id = ?
+                """,
+                (
+                    show.title,
+                    show.venue.city,
+                    show.venue.name,
+                    show.category,
+                    show.status.value,
+                    show.price.min_price,
+                    show.price.max_price,
+                    show.start_time.isoformat() if show.start_time else None,
+                    show.url,
+                    show.poster_url,
+                    orjson.dumps(payload).decode(),
+                    show.normalized_at.isoformat(),
+                    show_id,
+                ),
+            )
+            conn.commit()
+            return payload
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def clear_data(self) -> dict[str, int]:
         """清空采集数据：shows / raw_items / crawl_runs 三张表。

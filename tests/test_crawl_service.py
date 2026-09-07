@@ -288,3 +288,103 @@ async def test_json_snapshots_survive_cancellation_during_detail(monkeypatch, tm
         for show in show_payload
     }
     assert pending_by_id == {"done": False, "pending": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("backend", "detail_raw_ids", "detail_show_ids"),
+    [
+        ("sqlite", ["done"], ["done"]),
+        ("json", ["done", "pending"], ["done", "pending"]),
+    ],
+)
+async def test_run_crawl_uses_checkpoint_for_discovered_detail_and_final_writes(
+    monkeypatch,
+    tmp_path,
+    backend,
+    detail_raw_ids,
+    detail_show_ids,
+):
+    config = AppConfig()
+    config.storage.backend = backend
+    config.storage.output_dir = str(tmp_path)
+    config.storage.run_subdir = False
+    job = CrawlJob(sources=[SourcePlatform.DAMAI], cities=["北京"], max_pages=1)
+    listed = [
+        RawShowItem(
+            source=SourcePlatform.DAMAI,
+            source_id="done",
+            title="待补详情",
+        ),
+        RawShowItem(
+            source=SourcePlatform.DAMAI,
+            source_id="pending",
+            title="后续项目",
+        ),
+    ]
+
+    class RecordingStorage:
+        root = tmp_path
+
+        def __init__(self):
+            self.checkpoints: list[tuple[list[str], list[str]]] = []
+            self.results = 0
+
+        def save_raw(self, _items):
+            raise AssertionError("crawl writes must use save_checkpoint")
+
+        def save_shows(self, _shows):
+            raise AssertionError("crawl writes must use save_checkpoint")
+
+        def save_checkpoint(self, raw_items, shows):
+            self.checkpoints.append(
+                (
+                    [item.source_id for item in raw_items],
+                    [show.source_id for show in shows],
+                )
+            )
+            return tmp_path / "raw_items.json", tmp_path / "shows.json"
+
+        def save_result(self, _result):
+            self.results += 1
+            return tmp_path / "result.json"
+
+    class CheckpointCrawler:
+        requires_browser = False
+
+        async def crawl(self, *, on_items_discovered, on_item, **_kwargs):
+            await on_items_discovered(listed)
+            completed = listed[0].model_copy(deep=True)
+            completed.sessions_raw = [
+                {
+                    "id": "done-session",
+                    "start_time": "2030-01-01 19:30",
+                    "date_key": "20300101",
+                }
+            ]
+            await on_item(completed)
+            return [completed, listed[1]]
+
+    storage = RecordingStorage()
+    monkeypatch.setattr(crawl_service, "create_storage", lambda _config: storage)
+    monkeypatch.setattr(
+        crawl_service,
+        "get_crawler_class",
+        lambda _src: CheckpointCrawler,
+    )
+    monkeypatch.setattr(crawl_service, "get_crawler", lambda *_args: CheckpointCrawler())
+
+    result = await crawl_service.run_crawl(job, config)
+
+    assert result.errors == []
+    assert len(storage.checkpoints) == 3
+    assert storage.checkpoints[0] == (
+        ["done", "pending"],
+        ["done", "pending"],
+    )
+    assert storage.checkpoints[1] == (detail_raw_ids, detail_show_ids)
+    assert storage.checkpoints[2] == (
+        ["done", "pending"],
+        ["done", "pending"],
+    )
+    assert storage.results == 1

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 
 
@@ -12,6 +13,26 @@ def clean_text(value: str | None) -> str:
     if not value:
         return ""
     return _WS_RE.sub(" ", value).strip()
+
+
+def html_to_text(raw: str | None) -> str:
+    """演出介绍 HTML → 纯文本，保留段落换行。
+
+    与 clean_text 的区别：这里必须保留 \\n，介绍正文的分段是有意义的。
+    实体（&nbsp; &middot; &ldquo;）一并还原，否则入库全是转义串。
+    """
+    if not raw:
+        return ""
+    s = re.sub(r"<(?:script|style)[^>]*>.*?</(?:script|style)>", "", str(raw), flags=re.I | re.S)
+    s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
+    s = re.sub(r"</(?:p|div|li|h\d|tr|section)>", "\n", s, flags=re.I)
+    s = re.sub(r"<[^>]+>", "", s)
+    s = html.unescape(s)
+    s = s.replace("\xa0", " ").replace(" ", " ").replace("　", " ")
+    s = re.sub(r"[ \t]+", " ", s)
+    s = re.sub(r" *\n *", "\n", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
 
 
 def split_artists(raw: str | None) -> list[str]:

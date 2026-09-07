@@ -48,6 +48,28 @@ const isOpen = computed({
   set: (val) => emit('update:open', val)
 })
 
+const showstartPictures = computed(() => {
+  const pictures = props.detailRow?.extras?.pictures
+  return Array.isArray(pictures) ? pictures.filter(url => props.cleanPosterUrl(url)) : []
+})
+
+const ticketSessions = computed(() =>
+  (Array.isArray(props.detailRow?.sessions) ? props.detailRow.sessions : [])
+    .filter(session => Array.isArray(session?.ticket_tiers) && session.ticket_tiers.length > 0)
+)
+
+const hasCoordinates = computed(() => {
+  const venue = props.detailRow?.venue
+  return venue?.lat !== null && venue?.lat !== undefined &&
+    venue?.lng !== null && venue?.lng !== undefined
+})
+
+const sourceLabel = computed(() => ({
+  damai: '大麦网',
+  maoyan: '猫眼演出',
+  showstart: '秀动 ShowStart',
+}[props.detailRow?.source] || props.detailRow?.source || '未知来源'))
+
 function handlePreview(url, title) {
   emit('openPreview', url, title)
 }
@@ -140,6 +162,12 @@ function handleExternal(url) {
                   {{ formatShowTime(detailRow.start_time) }}
                 </span>
               </div>
+              <div v-if="detailRow.end_time" class="flex items-center gap-2">
+                <span class="text-slate-500 w-12 shrink-0">结束：</span>
+                <span class="font-semibold text-slate-900 dark:text-slate-100">
+                  {{ formatShowTime(detailRow.end_time) }}
+                </span>
+              </div>
               <div class="flex items-center gap-2">
                 <span class="text-slate-500 w-12 shrink-0">场馆：</span>
                 <span class="font-medium text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
@@ -151,6 +179,18 @@ function handleExternal(url) {
                 <span class="text-slate-500 w-12 shrink-0">地址：</span>
                 <span class="text-slate-600 dark:text-slate-300 text-xs leading-relaxed">
                   {{ detailRow.venue_address }}
+                </span>
+              </div>
+              <div v-if="detailRow.extras?.venue_contact" class="flex items-start gap-2">
+                <span class="text-slate-500 w-12 shrink-0">联系：</span>
+                <span class="text-slate-600 dark:text-slate-300 text-xs leading-relaxed">
+                  {{ detailRow.extras.venue_contact }}
+                </span>
+              </div>
+              <div v-if="hasCoordinates" class="flex items-start gap-2">
+                <span class="text-slate-500 w-12 shrink-0">坐标：</span>
+                <span class="font-mono text-slate-600 dark:text-slate-300 text-xs">
+                  {{ detailRow.venue.lat }}, {{ detailRow.venue.lng }}
                 </span>
               </div>
               <div class="text-[11px] text-slate-400 flex items-center gap-1 pt-0.5">
@@ -208,6 +248,24 @@ function handleExternal(url) {
                 </div>
               </div>
             </div>
+
+            <div v-if="ticketSessions.length" class="space-y-2 pt-2">
+              <div class="text-sm text-slate-500">场次票档详情</div>
+              <div v-for="session in ticketSessions" :key="session.session_id || session.start_time" class="rounded-lg border border-slate-200 dark:border-slate-700 p-3 space-y-2">
+                <div v-if="session.start_time" class="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  {{ formatShowTime(session.start_time) }}
+                </div>
+                <div v-for="(tier, tierIndex) in session.ticket_tiers" :key="tier.id || tier.name || tierIndex" class="rounded-md bg-slate-50 dark:bg-slate-900 p-2 text-xs space-y-1">
+                  <div class="font-medium text-slate-800 dark:text-slate-200">
+                    {{ tier.name || '票档' }}<span v-if="tier.price !== null && tier.price !== undefined"> · {{ tier.price }} 元</span>
+                  </div>
+                  <div v-if="tier.original_price !== null && tier.original_price !== undefined" class="text-slate-500">原价：{{ tier.original_price }} 元</div>
+                  <div v-if="tier.sale_start_time" class="text-slate-500">开售：{{ formatShowTime(tier.sale_start_time) }}</div>
+                  <div v-if="tier.sale_end_time" class="text-slate-500">停售：{{ formatShowTime(tier.sale_end_time) }}</div>
+                  <div v-if="tier.instruction" class="text-slate-500 whitespace-pre-wrap break-words">说明：{{ tier.instruction }}</div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -244,10 +302,30 @@ function handleExternal(url) {
             </div>
           </div>
         </div>
+
+        <div v-if="detailRow.description" class="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-4">
+          <div class="text-xs font-bold text-slate-500 mb-2">项目说明</div>
+          <div class="text-xs leading-relaxed text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words">{{ detailRow.description }}</div>
+        </div>
+
+        <div v-if="showstartPictures.length" class="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-4">
+          <div class="text-xs font-bold text-slate-500 mb-3">现场图片</div>
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <button
+              v-for="(picture, index) in showstartPictures"
+              :key="`${picture}-${index}`"
+              type="button"
+              class="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+              @click="handlePreview(picture, `${detailRow.title} 图片 ${index + 1}`)"
+            >
+              <img :src="cleanPosterUrl(picture)" :alt="`${detailRow.title} 图片 ${index + 1}`" class="h-28 w-full object-cover hover:scale-105 transition-transform" />
+            </button>
+          </div>
+        </div>
       </div>
 
       <DialogFooter class="mt-4 pt-3 border-t flex items-center justify-between">
-        <span class="text-xs text-slate-400">数据源：大麦网 / 猫眼演出数据库</span>
+        <span class="text-xs text-slate-400">数据源：{{ sourceLabel }}</span>
         <DialogClose as-child>
           <Button variant="outline" class="px-6">关闭窗口</Button>
         </DialogClose>

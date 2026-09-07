@@ -23,7 +23,8 @@ class ShowStatus(str, Enum):
     """票务状态（尽量映射到统一枚举，未知则 UNKNOWN）。"""
 
     ONSALE = "onsale"  # 在售
-    PRESALE = "presale"  # 预售
+    PRESALE = "presale"  # 预售（未到开售时间）
+    OFF_SALE = "off_sale"  # 停售（售票窗口已关，但演出未开演；不等于售罄）
     SOLD_OUT = "sold_out"  # 售罄
     DELAYED = "delayed"  # 延期
     CANCELLED = "cancelled"  # 取消
@@ -54,8 +55,14 @@ class TicketTier(BaseModel):
     sku_id: str = ""
     name: str = ""  # 如 N（80元）/ 180.0元
     price: float | None = None
+    # 原价（划线价）；仅秀动详情提供，等于 price 时说明没打折
+    original_price: float | None = None
     status: str = ""  # onsale / sold_out / presale / unknown
     salable: bool = False
+    # 售票窗口（秀动票档独有）
+    sale_start_time: datetime | None = None
+    sale_end_time: datetime | None = None
+    instruction: str = ""  # 购票说明，如「限1人入场使用」
     raw: str = ""
 
 

@@ -1,5 +1,8 @@
 """验证码轨迹与配置合并。"""
 
+import asyncio
+import base64
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,7 +19,13 @@ from app.core.config import (
     SourcesConfig,
 )
 from app.crawlers.damai.captcha import DamaiCaptchaSolver
-from app.crawlers.damai.fruit_slider import solve_fruit_slider
+from app.crawlers.damai.fruit_slider import (
+    CaptchaPayload,
+    attach_payload_listener,
+    close_listener,
+    solve_by_provider_offset,
+    solve_fruit_slider,
+)
 from app.crawlers.maoyan.captcha import MaoyanCaptchaSolver
 
 
@@ -281,8 +290,6 @@ async def test_ensure_cleared_does_not_retry_internal_type_error():
 
 @pytest.mark.asyncio
 async def test_damai_payload_hint_is_challenge_even_before_ui_is_ready():
-    from app.crawlers.damai.fruit_slider import CaptchaPayload
-
     solver = DamaiCaptchaSolver(AppConfig())
     solver.detect = AsyncMock(return_value=None)  # type: ignore[method-assign]
     solver.solve_auto = AsyncMock(  # type: ignore[method-assign]
@@ -309,3 +316,120 @@ async def test_damai_payload_hint_is_challenge_even_before_ui_is_ready():
     assert challenge.reason == "captured_newslidecaptcha"
     assert challenge.meta["fruit"] is True
     assert solver.solve_auto.await_args.kwargs["payload_hint"] is hint
+
+
+@pytest.mark.asyncio
+async def test_dual_provider_payload_never_reports_success_before_submit():
+    """题面已捕获但 UI 短暂消失时，不得零次上传就返回成功。"""
+    import app.crawlers.damai.fruit_slider as fruit
+
+    hint = CaptchaPayload(
+        encrypt_token="tok",
+        image_data=b"\xff\xd8\xff" + b"\x00" * 200,
+        ques=b"\x89PNG\r\n\x1a\n" + b"\x00" * 100,
+    )
+    provider = SimpleNamespace(
+        fruit_type=1358,
+        DUAL_IMAGE_TYPES=frozenset({1357, 1358}),
+        solve_fruit_offset=AsyncMock(return_value=185.0),
+    )
+    page = SimpleNamespace(
+        on=MagicMock(),
+        remove_listener=MagicMock(),
+        wait_for_timeout=AsyncMock(),
+        frames=[],
+    )
+    success_check = AsyncMock(return_value=True)
+    with (
+        patch.object(fruit, "attach_payload_listener", AsyncMock(return_value=lambda: None)),
+        patch.object(fruit, "attach_validation_listener", AsyncMock(return_value=lambda: None)),
+        patch.object(fruit, "wait_fruit_slider", AsyncMock(return_value=False)),
+        patch.object(fruit, "detect_fruit_slider", AsyncMock(return_value=False)),
+    ):
+        result = await solve_by_provider_offset(
+            page,
+            provider,
+            success_check=success_check,
+            payload_hint=hint,
+            max_rounds=1,
+            wait_timeout_s=0,
+        )
+
+    assert result is False
+    provider.solve_fruit_offset.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_provider_first_fallback_keeps_payload_action_gate():
+    import app.crawlers.damai.fruit_slider as fruit
+
+    page = AsyncMock()
+    provider = object()
+    hint = CaptchaPayload(
+        encrypt_token="tok",
+        image_data=b"image",
+        ques=b"ques",
+    )
+    with (
+        patch.object(fruit, "solve_by_provider_offset", AsyncMock(return_value=False)),
+        patch.object(fruit, "_solve_fruit_slider_local", AsyncMock(return_value=True)) as local,
+    ):
+        assert await solve_fruit_slider(
+            page,
+            provider=provider,
+            payload_hint=hint,
+            strategy="provider_first",
+        ) is True
+
+    assert local.await_args.kwargs["payload_hint"] is None
+    assert local.await_args.kwargs["require_action"] is True
+
+
+@pytest.mark.asyncio
+async def test_payload_listener_drain_blocks_late_response_after_detach():
+    class FakePage:
+        def __init__(self):
+            self.listeners = {}
+
+        def on(self, name, callback):
+            self.listeners[name] = callback
+
+        def remove_listener(self, name, callback):
+            if self.listeners.get(name) is callback:
+                self.listeners.pop(name, None)
+
+    page = FakePage()
+    sink = []
+    ready = asyncio.Event()
+    detach = await attach_payload_listener(page, sink, ready_event=ready)
+    release = asyncio.Event()
+    image = base64.b64encode(b"\xff\xd8\xff" + b"\x00" * 200).decode()
+    ques = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 100).decode()
+    response_text = json.dumps(
+        {
+            "data": {
+                "encryptToken": "tok",
+                "imageData": image,
+                "ques": ques,
+            }
+        }
+    )
+
+    async def delayed_text():
+        await release.wait()
+        return response_text
+
+    response = SimpleNamespace(
+        url="https://search.damai.cn/_____tmd_____/newslidecaptcha",
+        status=200,
+        headers={"content-type": "application/json"},
+        text=delayed_text,
+    )
+    page.listeners["response"](response)
+    await asyncio.sleep(0)
+    await close_listener(detach)
+    release.set()
+    await asyncio.sleep(0)
+
+    assert sink == []
+    assert not ready.is_set()

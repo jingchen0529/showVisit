@@ -6,6 +6,7 @@ import { open as shellOpen } from '@tauri-apps/plugin-shell'
 import { parseDate } from '@internationalized/date'
 import { CalendarDays, ChevronDown } from 'lucide-vue-next'
 import { api, IN_TAURI } from '../api'
+import { buildSelectedDeletePayload, buildShowPatch } from '@/utils/showMutations'
 
 // 引入 shadcn-ui 核心组件
 import { Button } from '@/components/ui/button'
@@ -471,6 +472,7 @@ function openDetail(row) {
 }
 
 const showEditModal = ref(false)
+const savingEdit = ref(false)
 const editRowData = reactive({
   id: '',
   seq: '',
@@ -481,6 +483,12 @@ const editRowData = reactive({
   district: '',
   venue_name: '',
   norm_venue: '',
+  venue_address: '',
+  venue_complex: '',
+  venue_seats: '',
+  venue_type: '',
+  area_code: '',
+  yanyi_cluster: '',
   start_time: '',
   year: '',
   month: '',
@@ -495,72 +503,140 @@ const editRowData = reactive({
   organizer_city: '',
   category: '',
   subcategory: '',
+  sub_sub_category: '',
+  yanyi_capital_cat: '',
+  cat_order: '',
   session_count: 1,
   perf_state: '',
   troupe_attr: '',
   performers: '',
   price: '',
+  min_price: '',
+  max_price: '',
   url: ''
 })
 
 function openEdit(row) {
-  editRowData.id = row.id || ''
-  editRowData.seq = row.seq || ''
-  editRowData.poster_url = row.poster_url || ''
-  editRowData.title = row.title || ''
-  editRowData.norm_title = row.norm_title || row.title || ''
-  editRowData.city = row.city || ''
-  editRowData.district = row.district || ''
-  editRowData.venue_name = row.venue_name || ''
-  editRowData.norm_venue = row.norm_venue || row.venue_name || ''
-  editRowData.start_time = row.start_time || ''
-  editRowData.year = row.year || ''
-  editRowData.month = row.month || ''
-  editRowData.quarter = row.quarter || ''
-  editRowData.day = row.day || ''
-  editRowData.weekday = row.weekday || ''
-  editRowData.holiday = row.holiday || ''
-  editRowData.troupe = row.troupe || ''
-  editRowData.group_city = row.group_city || ''
-  editRowData.hk_mo_tw = row.hk_mo_tw || ''
-  editRowData.organizer = row.organizer || ''
-  editRowData.organizer_city = row.organizer_city || ''
-  editRowData.category = row.category || ''
-  editRowData.subcategory = row.subcategory || ''
-  editRowData.session_count = row.session_count || 1
-  editRowData.perf_state = row.perf_state || 'upcoming'
-  editRowData.troupe_attr = row.troupe_attr || ''
-  editRowData.performers = row.performers || ''
-  editRowData.price = row.price || ''
-  editRowData.url = row.url || ''
+  const venue = row.venue || {}
+  const price = row.price || {}
+  const extras = row.extras || {}
+  const dt = parseRowTime(row.start_time)
+  Object.assign(editRowData, {
+    id: row.id || '',
+    seq: row.seq || '',
+    poster_url: row.poster_url || '',
+    title: row.title || '',
+    norm_title: extras.norm_title || normalizeTitle(row.title),
+    city: venue.city || '',
+    district: extras.district || '',
+    venue_name: venue.name || '',
+    norm_venue: extras.norm_venue || venue.name || '',
+    venue_address: venue.address || '',
+    venue_complex: extras.venue_complex || '',
+    venue_seats: extras.venue_seats ?? '',
+    venue_type: extras.venue_type || '',
+    area_code: extras.area_code || '',
+    yanyi_cluster: extras.yanyi_cluster || '',
+    start_time: row.start_time || '',
+    year: dt ? dt.getFullYear() : '',
+    month: dt ? dt.getMonth() + 1 : '',
+    quarter: dt ? `Q${Math.floor(dt.getMonth() / 3) + 1}` : '',
+    day: dt ? dt.getDate() : '',
+    weekday: dt ? WEEKDAYS[(dt.getDay() + 6) % 7] : '',
+    holiday: extras.holiday || row.holiday || '',
+    troupe: extras.troupe || '',
+    group_city: extras.group_city || '',
+    hk_mo_tw: extras.hk_mo_tw || '',
+    organizer: extras.organizer || '',
+    organizer_city: extras.organizer_city || '',
+    category: row.category || '',
+    subcategory: extras.subcategory || '',
+    sub_sub_category: extras.sub_sub_category || '',
+    yanyi_capital_cat: extras.yanyi_capital_cat || '',
+    cat_order: extras.cat_order || '',
+    session_count: Array.isArray(row.sessions) ? row.sessions.length : 0,
+    perf_state: row.perf_state || '',
+    troupe_attr: extras.troupe_attr || '',
+    performers: formatPerformers(row),
+    price: price.raw || '',
+    min_price: price.min_price ?? '',
+    max_price: price.max_price ?? '',
+    url: row.url || '',
+  })
   showEditModal.value = true
 }
 
-function saveEdit() {
-  const target = rows.value.find(r => r.id === editRowData.id)
-  if (target) {
-    Object.assign(target, JSON.parse(JSON.stringify(editRowData)))
+async function saveEdit() {
+  if (savingEdit.value) return
+  const id = String(editRowData.id || '')
+  let patch
+  try {
+    patch = buildShowPatch(editRowData)
+  } catch (e) {
+    triggerToast(e?.message || '编辑内容格式不正确', 'error')
+    return
   }
-  showEditModal.value = false
-  triggerToast('全量演出字段修改保存成功！', 'success')
+
+  savingEdit.value = true
+  try {
+    const updated = await api.updateShow(id, patch)
+    const index = rows.value.findIndex(row => row.id === id)
+    if (index >= 0) rows.value[index] = updated
+    showEditModal.value = false
+    triggerToast('演出字段修改已保存', 'success')
+    try {
+      await fetchShows({ preserveOnError: true, throwOnError: true })
+      await loadFacets()
+    } catch (refreshError) {
+      triggerToast(`修改已保存，但刷新列表失败：${refreshError?.message || refreshError}`, 'warn')
+    }
+  } catch (e) {
+    triggerToast(`保存失败：${e?.message || e}`, 'error')
+  } finally {
+    savingEdit.value = false
+  }
 }
 
 const showSingleDeleteModal = ref(false)
 const deleteTargetRow = ref(null)
+const deletingRow = ref(false)
 
 function openDeleteConfirm(row) {
   deleteTargetRow.value = row
   showSingleDeleteModal.value = true
 }
 
-function confirmSingleDelete() {
-  if (deleteTargetRow.value) {
-    rows.value = rows.value.filter(r => r.id !== deleteTargetRow.value.id)
-    selectedRowIds.value = selectedRowIds.value.filter(id => id !== deleteTargetRow.value.id)
-    total.value = Math.max(0, total.value - 1)
-    triggerToast('已删除该条演出记录', 'success')
+async function confirmSingleDelete() {
+  if (deletingRow.value || !deleteTargetRow.value) return
+  let payload
+  try {
+    payload = buildSelectedDeletePayload(deleteTargetRow.value)
+  } catch (e) {
+    triggerToast(e?.message || '缺少要删除的演出 ID', 'error')
+    return
   }
-  showSingleDeleteModal.value = false
+
+  const id = payload.ids
+  deletingRow.value = true
+  try {
+    await api.clearData(payload)
+    rows.value = rows.value.filter(row => row.id !== id)
+    selectedRowIds.value = selectedRowIds.value.filter(rowId => rowId !== id)
+    total.value = Math.max(0, total.value - 1)
+    showSingleDeleteModal.value = false
+    deleteTargetRow.value = null
+    triggerToast('已删除该条演出记录', 'success')
+    try {
+      await fetchShows({ preserveOnError: true, throwOnError: true })
+      await loadFacets()
+    } catch (refreshError) {
+      triggerToast(`记录已删除，但刷新列表失败：${refreshError?.message || refreshError}`, 'warn')
+    }
+  } catch (e) {
+    triggerToast(`删除失败：${e?.message || e}`, 'error')
+  } finally {
+    deletingRow.value = false
+  }
 }
 
 const visibleColumns = computed(() => columns.value.filter(c => c.visible))
@@ -658,7 +734,7 @@ function buildQueryParams() {
   return p
 }
 
-async function fetchShows() {
+async function fetchShows({ preserveOnError = false, throwOnError = false } = {}) {
   loading.value = true
   errorMsg.value = ''
   try {
@@ -667,8 +743,11 @@ async function fetchShows() {
     total.value = data.total || 0
   } catch (e) {
     errorMsg.value = e.message || '查询失败，请确认后端已启动'
-    rows.value = []
-    total.value = 0
+    if (!preserveOnError) {
+      rows.value = []
+      total.value = 0
+    }
+    if (throwOnError) throw e
   } finally {
     loading.value = false
   }

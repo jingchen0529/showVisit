@@ -62,6 +62,12 @@ export const api = {
   getShow(id) {
     return request(`/shows/${encodeURIComponent(id)}`)
   },
+  updateShow(id, payload) {
+    return request(`/shows/${encodeURIComponent(id)}/update`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
   // 清除采集数据。payload.scope 决定范围（与导出一致）：
   //   all      整库清空（shows / raw_items / crawl_runs），保留城市预设与设置
   //   selected 只删勾选的 ids（payload.ids 逗号分隔）
