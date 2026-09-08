@@ -77,6 +77,12 @@ jobs:
         with:
           workspaces: web/src-tauri
 
+      # tauri 的 build script 会校验 bundle.resources 里声明的路径存在，缺了就直接
+      # 编译失败。这里只跑单元测试、不出包，没必要花几分钟跑一遍 PyInstaller，
+      # 建个空占位目录即可（真实后端由 build job 的 PyInstaller 产出）。
+      - name: Stub backend resource dir for cargo test
+        run: mkdir -p packaging/dist/daxi
+
       - name: Test Rust
         run: cargo test --manifest-path web/src-tauri/Cargo.toml
 
