@@ -62,6 +62,21 @@ def _samples() -> tuple[bytes, bytes]:
     return paths[0].read_bytes(), paths[1].read_bytes()
 
 
+def _sample_pair_b64() -> tuple[str, str]:
+    """真实样张优先，缺样张时退化成能过图片校验的最小 JPEG/PNG。
+
+    样张在 data/ 下、不入库，所以 CI 和干净 checkout 里都没有；
+    只校验上传行为的用例不该因此失败。
+    """
+    paths = _sample_paths()
+    if paths is not None:
+        return to_b64(paths[0].read_bytes()), to_b64(paths[1].read_bytes())
+    return (
+        to_b64(b"\xff\xd8\xff\xe0" + b"\x00" * 400),
+        to_b64(b"\x89PNG\r\n\x1a\n" + b"\x00" * 400),
+    )
+
+
 @pytest.mark.skipif(not _has_samples(), reason="missing dual-image samples")
 def test_samples_are_real_images():
     img, ques = _samples()
@@ -79,18 +94,7 @@ def test_refuse_garbage_as_image():
 
 def test_decode_newslidecaptcha_json_roundtrip():
     # 最小合法 JPEG + PNG 魔数即可通过解码；用真实样张若存在
-    if _has_samples():
-        img, ques = _samples()
-        img_b64 = base64.b64encode(img).decode()
-        ques_b64 = base64.b64encode(ques).decode()
-    else:
-        # 1x1 jpeg / png stubs with magics
-        img_b64 = base64.b64encode(
-            b"\xff\xd8\xff\xe0" + b"\x00" * 300
-        ).decode()
-        ques_b64 = base64.b64encode(
-            b"\x89PNG\r\n\x1a\n" + b"\x00" * 300
-        ).decode()
+    img_b64, ques_b64 = _sample_pair_b64()
 
     body = {
         "code": 0,
@@ -176,13 +180,7 @@ async def test_detect_fruit_slider_does_not_treat_url_as_visible_ui():
 @pytest.mark.asyncio
 async def test_1358_upload_form_fields():
     """确认 1358 会以 captchaType=1358 + captchaData + subCaptchaData 提交。"""
-    if _has_samples():
-        img, ques = _samples()
-        img_b64 = to_b64(img)
-        ques_b64 = to_b64(ques)
-    else:
-        img_b64 = base64.b64encode(b"\xff\xd8\xff" + b"\x00" * 400).decode()
-        ques_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 400).decode()
+    img_b64, ques_b64 = _sample_pair_b64()
 
     provider = BingtopProvider("u", "p", fruit_type=1358)
 
@@ -251,7 +249,7 @@ async def test_1358_refuses_non_image_payload():
 
 @pytest.mark.asyncio
 async def test_1358_semantic_error_does_not_resubmit_over_http():
-    img, ques = _samples()
+    img_b64, ques_b64 = _sample_pair_b64()
     provider = BingtopProvider("u", "p", fruit_type=1358)
     calls: list[str] = []
 
@@ -277,7 +275,7 @@ async def test_1358_semantic_error_does_not_resubmit_over_http():
             return response
 
     with patch("app.browser.captcha.providers.httpx.AsyncClient", FakeClient):
-        off = await provider.solve_fruit_offset(to_b64(img), to_b64(ques))
+        off = await provider.solve_fruit_offset(img_b64, ques_b64)
 
     assert off is None
     assert calls == [provider.upload_url]
