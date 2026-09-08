@@ -46,6 +46,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from app.browser.session import BrowserSession  # noqa: E402
+from app.core.clock import utc_now  # noqa: E402
 from app.core.config import load_config  # noqa: E402
 from app.crawlers.damai.crawler import DamaiCrawler  # noqa: E402
 from app.crawlers.damai.fruit_slider import (  # noqa: E402
@@ -152,7 +153,7 @@ async def run_e2e(args: argparse.Namespace) -> dict:
 
     before = _db_counts(db_path) if not args.no_db else {}
     meta: dict = {
-        "started_at": datetime.utcnow().isoformat() + "Z",
+        "started_at": utc_now().isoformat() + "Z",
         "pages_ok": [],
         "pages_empty": [],
         "blocked": [],
@@ -278,7 +279,7 @@ async def run_e2e(args: argparse.Namespace) -> dict:
                         (page.url or "")[:80],
                     )
                     meta["blocked"].append(
-                        {"page": page_no, "punish": punish, "at": datetime.utcnow().isoformat()}
+                        {"page": page_no, "punish": punish, "at": utc_now().isoformat()}
                     )
                     if captcha_retries >= max_captcha_retries:
                         meta["errors"].append(
@@ -426,7 +427,7 @@ async def run_e2e(args: argparse.Namespace) -> dict:
     meta["raw_count"] = len(collected)
     shows = normalize_items(collected, cfg.pipeline)
     meta["show_count"] = len(shows)
-    meta["finished_at"] = datetime.utcnow().isoformat() + "Z"
+    meta["finished_at"] = utc_now().isoformat() + "Z"
 
     if args.no_db:
         log.info("skip db write (--no-db); raw=%s shows=%s", len(collected), len(shows))
@@ -443,7 +444,7 @@ async def run_e2e(args: argparse.Namespace) -> dict:
         result = CrawlResult(
             job=job,
             started_at=datetime.fromisoformat(meta["started_at"].replace("Z", "")),
-            finished_at=datetime.utcnow(),
+            finished_at=utc_now(),
             raw_count=len(collected),
             show_count=len(shows),
             by_source={"damai": len(collected)},

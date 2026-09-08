@@ -1,0 +1,80 @@
+"""平台主数据 API：GET /api/meta 读取，POST /api/meta/sync/{platform} 同步。
+
+同步把 data/city_meta 那份打包时固化的快照变成客户可自助刷新的功能：
+三个平台都走纯 HTTP（见 app/services/meta_sync），同步过的行会带上 synced_at，
+之后每次启动的 seed 不再覆盖它们，否则客户刚同步到的城市会被旧快照打回去。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException, Query
+
+from app.core.config import load_config
+from app.repositories.meta_repo import MetaRepository
+from app.services.meta_sync import SUPPORTED_PLATFORMS, sync_platform
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api")
+
+# 同步串行化：三个平台同时点会并发写同一个库，也便于前端用统一 loading 状态
+_sync_lock = asyncio.Lock()
+
+
+def _repo() -> MetaRepository:
+    cfg = load_config()
+    return MetaRepository(Path(cfg.storage.db_path))
+
+
+@router.get("/meta")
+def get_meta(platform: str | None = Query(None)) -> dict:
+    """平台主数据。
+
+    不传 platform 时返回全部平台；传单个如 ?platform=damai 时返回对应
+    城市（含 hot / letter，供热门与 A-Z 索引）与分类（含 external_id / param）。
+    """
+    repo = _repo()
+    known = {p["code"] for p in repo.platforms()}
+    platforms = [platform] if platform else sorted(known)
+    platforms = [p for p in platforms if p in known]
+    return {
+        code: {"cities": repo.cities(code), "categories": repo.categories(code)}
+        for code in platforms
+    }
+
+
+@router.post("/meta/sync/{platform}")
+async def sync_meta(platform: str) -> dict:
+    """从平台线上接口同步城市 / 分类到本地库。
+
+    只增补和更新，从不删除——平台下架的城市保留在库里，避免某次接口限流或
+    解析异常把客户已有的城市列表清空。客户手动设置的 enabled 也不受影响。
+    """
+    if platform not in SUPPORTED_PLATFORMS:
+        raise HTTPException(
+            status_code=404,
+            detail=f"不支持同步的平台: {platform}"
+            f"（可选 {', '.join(SUPPORTED_PLATFORMS)}）",
+        )
+    if _sync_lock.locked():
+        raise HTTPException(status_code=409, detail="已有同步任务在进行，请稍候再试")
+
+    cfg = load_config()
+    async with _sync_lock:
+        try:
+            outcome = await sync_platform(platform, Path(cfg.storage.db_path))
+        except (TimeoutError, asyncio.TimeoutError) as exc:
+            logger.warning("meta sync timeout platform=%s", platform)
+            raise HTTPException(
+                status_code=504, detail=f"{platform} 同步超时，请稍后重试"
+            ) from exc
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("meta sync failed platform=%s", platform)
+            raise HTTPException(
+                status_code=502, detail=f"{platform} 同步失败: {exc}"
+            ) from exc
+    return outcome.as_dict()

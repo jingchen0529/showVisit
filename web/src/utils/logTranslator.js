@@ -153,6 +153,23 @@ export function translateLogText(rawText) {
   )
 
   // 9. crawl job done id=xxxx shows=300 ledger_visible=280 ledger_hidden=20 errors=0
+  //    duplicates=120 new=180 db_before=1000 db_after=1180
+  //    db_visible_before=980 db_visible_after=1160
+  // 带库存对照的新格式必须排在旧格式之前：replace 是子串匹配，短正则会先吃掉前半段
+  text = text.replace(
+    /crawl job done id=(\w+) shows=(\d+) ledger_visible=(\d+) ledger_hidden=(\d+) errors=(\d+) duplicates=(\d+) new=(\d+) db_before=(\d+) db_after=(\d+) db_visible_before=(\d+) db_visible_after=(\d+)/gi,
+    (_match, id, shows, visible, hidden, errors, dup, added, before, after, visibleBefore, visibleAfter) => {
+      let stock = `其中与库内数据重复 ${dup} 条、新增 ${added} 条；库内数据采集前 ${before} 条、现在 ${after} 条`
+      if (visibleBefore !== before || visibleAfter !== after) {
+        stock += `（台账可见 ${visibleBefore} → ${visibleAfter} 条）`
+      }
+      const head = Number(errors) > 0
+        ? `采集任务失败（任务编号：${id}），入库 ${shows} 条、台账可见 ${visible} 条、隐藏展览休闲/体育 ${hidden} 条，异常 ${errors} 条`
+        : `采集任务执行完毕（任务编号：${id}），入库 ${shows} 条、台账可见 ${visible} 条、隐藏展览休闲/体育 ${hidden} 条`
+      return `${head}；${stock}`
+    }
+  )
+
   text = text.replace(
     /crawl job done id=(\w+) shows=(\d+) ledger_visible=(\d+) ledger_hidden=(\d+) errors=(\d+)/gi,
     (_match, id, shows, visible, hidden, errors) => Number(errors) > 0
@@ -193,6 +210,24 @@ export function translateLogText(rawText) {
   text = text.replace(
     /bingtop needs username \+ password/gi,
     '冰拓验证码服务配置不完整：请填写用户名和密码'
+  )
+
+  // 11. 猫眼详情频控与限流提示
+  text = text.replace(
+    /maoyan detail (?:congested|blocked) id=(\S+).*/gi,
+    '猫眼方提示前方拥堵 请稍后重试'
+  )
+  text = text.replace(
+    /maoyan detail failed id=(\S+) error=.*?(?:500|前方拥堵).*/gi,
+    '猫眼方提示前方拥堵 请稍后重试'
+  )
+  text = text.replace(
+    /.*猫眼.*?（状态码：500）.*/g,
+    '猫眼方提示前方拥堵 请稍后重试'
+  )
+  text = text.replace(
+    /.*猫眼.*?（网络状态码：500）.*/g,
+    '猫眼方提示前方拥堵 请稍后重试'
   )
 
   return text

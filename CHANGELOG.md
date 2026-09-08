@@ -2,6 +2,71 @@
 
 本文档记录项目的所有重要变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [1.0.28] - 2026-09-08
+
+### 新增
+- 设置页新增「城市分类同步」：城市与分类不再写死在客户端，改为后端主表存储，可一键从大麦 / 猫眼 / 秀动的线上接口拉取最新城市。同步只增补和更新、从不删除，某次接口限流或解析异常不会清空客户已有的城市；平台不提供的字段（大麦不给拼音、猫眼不给热门标记）保留原值，城市 A-Z 索引不会退化成「#」。分类的 `categoryId` 与大麦 `ctl/tn` 分流映射线上取不到，仍随版本下发，同步时明确报告「已跳过」而不是假装成功
+- 采集结束日志给出库存对照：除「入库 / 台账可见 / 隐藏 / 异常」外，补充「与库内数据重复 N 条、新增 M 条」与「库内数据采集前 X 条、现在 Y 条」，一眼看出本次采集带来了多少新数据；库内存着展览休闲 / 体育时额外标出台账可见口径的变化。任务日志导出同步包含这几行
+- 台账新增「最近确认时间」口径：重采到同一场演出即使内容没变也计入当天采集数据，今日采集数与按采集日期筛选 / 导出都改用该口径，同时保留首次采集时间不被重采覆盖，历史数据不会被整体归到今天
+- 发布说明自动生成：GitHub Release 正文改为按本次实际变更渲染，CHANGELOG 里有对应版本段落就用人工撰写的描述，缺失时按提交前缀归类兜底，不再是每版一样的固定文案
+- 设置页冰拓密码支持回显（新增 `GET /api/settings/bingtuo/password`）
+
+### 修复
+- 猫眼详情频繁触发「前方拥堵」：单条详情抓取间隔拉长至 5~10 秒（新增配置 `maoyan_detail_delay_min` / `maoyan_detail_delay_max`），并把 HTTP 500 与响应里的「前方拥堵」统一识别为拥堵提示透传给客户，不再报成含糊的接口错误；列表日志补上城市、分类与是否还有下一页
+
+### 变更
+- 平台主数据落库：新增 `platforms` / `cities` / `categories` 三张主表与升级路径（`cities` 缺 `platform_id` 直接重建、`categories` 补 `parent_name` 后重建），种子数据固化在 `app/core/platform_meta.py`，仅作首次安装兜底；前端删除 `web/src/data/cityData.js`，城市与分类统一由 `GET /api/meta` 提供
+- `shows` 表幂等补 `last_confirmed_at` 列并回填（优先取 `raw_items` 里该项目最近一次被抓到的时间，否则退回首采 `crawled_at`），迁移在服务启动前用可写连接执行——查询侧是只读连接，改不了表结构
+- 全库时间戳统一走新增的 `app/core/clock.py`（落库固定 naive UTC ISO 串），替换散落各处的 `datetime.utcnow()`
+- `app/models` 按数据库表拆成子模块（`enums` / `venue` / `price` / `session` / `show` / `raw_item` / `crawl` / `city`），`__init__` 只做 re-export，调用方仍是 `from app.models import X`
+- 大麦可选分类移除「旅游展览」：该分类走首页频道，搜索页筛选行里取不到
+- `.gitignore` 按用途重组
+
+---
+
+## [1.0.27] - 2026-09-07
+
+### 修复
+- 大麦采集在风控重定向后整体卡死：风控会让 Playwright 的导航/请求 promise 长期挂起，而此时验证码题面响应其实已经到达。现在导航改为先 `commit` 再等目标 load state，两段都包在抢占逻辑里——题面先到就立刻取消挂起的操作，超时则抛出带耗时的明确错误；`page.evaluate` 与 `context.request.get` 走同一套抢占，命中即交给过码流程。`search.htm` 导航 promise 失败但页面上下文仍可用时不再盲目二次导航，直接进入带硬超时的 `searchajax`。
+- 验证码题面已截获但 UI 未渲染完时无法进入过码：`CaptchaSolver` 新增 `_challenge_from_payload_hint` 钩子，大麦把已截获的双图直接视为水果滑块证据。同时 `attach_payload_listener` 支持 `ready_event` 通知，`response.text()` 加超时避免读 body 自身挂死；求解一次后统一丢弃早到的过期 payload，避免下一请求复用失效 token。
+- CLI 与前端端口口径不一致：`--config` 默认值由 `configs/default.yaml` 改为 `None`（走用户数据目录配置），`serve` 默认端口 8000 → 8756 与前端固定端口对齐；vite dev server 固定 `127.0.0.1:5173` + `strictPort`，Tauri `devUrl` 同步。
+
+### 新增
+- 新增 `tests/test_cli.py`，以及导航/请求抢占、Python 侧硬超时、题面即证据共 6 项回归测试
+
+---
+
+## [1.0.26] - 2026-08-25
+
+### 变更
+- 默认采集页数上限 `max_pages` 由 3 改为 0，即跟随列表接口报告的 `totalPage` 采完全部页；填正整数仍作为硬上限
+- 列表项目一经发现就写入 `raw_items` 与 `shows`，详情成功后再按同键覆盖。此前要等详情阶段结束才落库，中途熔断会丢掉已发现的项目；未完成详情的行保留 `detail_pending` 标记
+- 采集配置新增 `search_captcha_retries`（默认 3，范围 1~8）：`searchajax` 某页再次命中验证时，最多重新验证并重放该页的次数
+
+---
+
+## [1.0.25] - 2026-08-24
+
+### 修复
+- 大麦无价演出整条丢失：列表有价但详情 subpage 与移动端均取不到票档价格时，此前直接跳过，导致剧目、场馆、URL 一并丢掉。现改为打 `PRICE_UNAVAILABLE_TEXT` 哨兵并保留富化字段正常落库，移动端兜底失败时回退到 PC 详情保存；pipeline 与前端对该哨兵直通展示为「该渠道不支持购买」
+
+---
+
+## [1.0.24] - 2026-08-23
+
+### 新增
+- 秀动采集支持场地与日期筛选：`CrawlJob` 新增 `site_id` / `time_range` 字段，仅在单源秀动任务时随 job 透传至 `client.activity_list`，多平台任务保持忽略，不影响大麦/猫眼
+- 新增秀动元数据接口 `/api/sources/showstart/options` 与 `/sites`：前端切换秀动 tab 时实时调用秀动 API 获取可选城市与分类，不再硬编码，options 结果 10 分钟短缓存
+- 秀动采集请求日志推送至前端：`ShowstartClient._send` 输出完整 URL、payload 与 `state`/`msg`/结果数，日志翻译增加「秀动请求 / 秀动响应」前缀透传规则，避免被统一翻译成「正在处理任务」盖掉
+
+### 变更
+- 采集页秀动配置改用动态元数据：分类改由后端接口实时获取（演出风格卡片），城市选择器三平台统一复用全国字母索引版；移除「音乐现场」与「演出时间」输入框，演出时间默认今天并随 `time_range` 提交
+
+### 修复
+- `test_recrawl_keeps_first_crawled_at` 跨时区/跨日运行误判：原断言最近规范化时间以固定日期字符串开头，改为只校验晚于首次采集时间，语义等价且更稳健
+
+---
+
 ## [1.0.23] - 2026-08-21
 
 ### 修复
@@ -80,6 +145,100 @@
 
 ---
 
+## [1.0.18] - 2026-08-14
+
+### 修复
+- 大麦采集中断恢复与详情兜底加固：详情解析（`detail.py`）大幅重写，subpage 取不到票档时走移动端接口兜底；验证码 cookie 复用与 `base.py` 求解流程同步调整，采集中断后可从原始数据继续补跑
+- 验证码 cookie 在多次采集间失效：`captcha/cookies.py` 改为按域名分组持久化与校验，避免过期 cookie 被继续复用
+
+### 新增
+- 数据查询页支持按采集日期筛选，日历组件补齐边界处理
+- 设置页新增更新检测入口，启动时静默检查新版本并在 header 提示
+- 新增 `scripts/verify_damai_detail_live.py`：对线上真实详情页做逐字段核对，用于回归大麦解析改动
+- 新增 `tests/test_backfill_detail.py`、`tests/test_captcha_cookies.py`
+
+---
+
+## [1.0.17] - 2026-08-13
+
+### 新增
+- 数据查询支持按天筛选：`ShowRepository` 新增日期过滤，`/api/shows` 接入 `date` 参数，前端引入 Calendar 组件
+- 新增 `tests/test_show_repo_date_filter.py`
+
+### 变更
+- 导出精简：移除 `export.py` 中冗余列拼装逻辑，导出列与查询页展示对齐
+
+---
+
+## [1.0.16] - 2026-08-12
+
+### 修复
+- OSS 自动更新发布链路修复：`release.yml` 重写产物收集与 `latest.json` 组装（扩展名不能用 `${art#*.}` 截取——版本号里的点会被误切，改为按已知后缀 case 匹配），`updater.js` 同步调整检查与安装流程
+- 新增发布后校验：从客户端实际访问的公网 URL 回读清单并逐个 HEAD 检查更新包，避免 endpoint/bucket 配错后仍发布成功
+
+---
+
+## [1.0.15] - 2026-08-12
+
+### 修复
+- OSS endpoint 改为北京节点 `oss-cn-beijing`（此前地域配置错误导致客户端拉不到更新清单）
+
+> 本版本与 v1.0.14 内置了错误的 OSS 更新地址，需手动安装一次后续版本才能恢复自动更新。
+
+---
+
+## [1.0.14] - 2026-08-12
+
+### 变更
+- 自动更新改走阿里云 OSS，客户无需访问 GitHub：`tauri.conf.json` 的 updater endpoint 换为 OSS 地址，`latest.json` 内下载 URL 同步指向 OSS，发版后自动同步产物到 OSS
+
+---
+
+## [1.0.13] - 2026-08-12
+
+### 修复
+- 发布包缺少前端城市数据：`web/src/data/cityData.js` 之前被忽略规则误排除，导致打包后城市选择器为空
+
+---
+
+## [1.0.12] - 2026-08-12
+
+### 新增
+- 大麦详情新增移动端接口兜底（`app/crawlers/damai/mobile_detail.py`）：PC subpage 拿不到场次/票档时改走移动端详情，显著降低详情缺失率
+- 任务日志全面中文化（`app/utils/task_log_translation.py`）：采集过程日志按规则翻译成客户可读的中文描述，前端运行日志不再是英文技术串
+- 台账可见性口径（`app/utils/show_visibility.py`）：查询固定隐藏展览休闲与体育大类，采集结果同时保留可见与隐藏计数，避免任务结果与数据查看页看起来不一致
+
+### 修复
+- 采集任务生命周期与详情富化流程调整（`crawl.py` / `crawl_jobs.py` / `sqlite_store.py`），中断后原始数据可继续补跑
+
+---
+
+## [1.0.11] - 2026-08-03
+
+### 变更
+- 仓库卫生清理：`.gitignore` 补齐 `*.sqlite3` 及 wal/shm/journal，失效的 `web/frontend` 条目改为 `web`，新增 `.workbuddy/`
+- 删除 `app/export.py`（旧版 37 列导出，全仓库无引用；生效实现是 `app/services/export.py`）
+- README / BUILD / 系统架构文档中 `web/frontend` 路径漂移全部修正为 `web`；验证码脚本路径更正为 `tools/dev/`
+- README 新增命名说明章节，固定 ticket-lens / daxi / daxicrawler / damai 的语义
+
+---
+
+## [1.0.10] - 2026-08-02
+
+### 变更
+- 猫眼采集改用移动端 API（`m.dianping.com`）：重构 `MaoyanCrawler` 核心逻辑，新增城市 ID 映射支持 40+ 城市，修复猫眼返回空数据的问题
+- 清理仓库结构：删除冗余的后端与 frontend 目录及重复文件
+- 城市筛选改为可搜索下拉（ShowsView / CrawlView）
+- `.gitignore` 移除对构建产物的追踪
+
+### 修复
+- CI 发布路径断裂：`release.yml` 中 7 处 `web/frontend` → `web`，匹配重构后的目录结构
+- `show_repo.stats()` 时区错误：`crawled_at` 存的是 UTC，改用本地日的 UTC 区间比较，此前在 CST 的 00:00-08:00 会漏计当天数据
+- 采集页移除假数据（142509 / 99.82% / 伪造日志），接真实 `/api/stats`
+- 新增 `tests/test_show_repo_stats.py` 回归测试
+
+---
+
 ## [1.0.9] - 2026-07-29
 
 ### 新增
@@ -109,7 +268,80 @@
 
 ---
 
-## [0.1.0] - 2024-07-26
+## [1.0.7] - 2026-07-27
+
+### 修复
+- Mac 客户端「检查更新失败」：`createUpdaterArtifacts` 只在 bundle 目标包含 `app` 时才产出 macOS 的 `*.app.tar.gz` 与 `.sig`，而此前 macos-aarch64 只打 `dmg`，于是 `latest.json` 缺少 `darwin-aarch64` 条目，Mac 客户端 `check()` 找不到本平台直接抛错。现改为 `bundles: app,dmg`（dmg 仍保留供首次手动安装）。Windows 未受影响——nsis 的 `-setup.exe` 本身即 updater 产物
+
+---
+
+## [1.0.6] - 2026-07-27
+
+### 修复
+- 演出详情弹窗场馆、团体、主办等信息显示为空：弹窗直接读行数据顶层的 `city` / `venue_name`，但列表 payload 把这些字段埋在 `venue.*` 与 `extras.*` 下。现在 `openDetail` 先把行数据拍平为规范对象再传入，同时新增 `cleanText` 去除富化字段里的残留 HTML 标签、解码实体、收敛空白
+- 历史数据票档缺失：`raw_items` 表改为 upsert 避免重复堆积；`shows` 表先删旧拆分行再插入，避免场次变少时残留孤儿行；`delete_shows` 连带删除对应 `raw_items` 保持一致性
+- 票档改用 `formatPriceLadder` 聚合结果与列表页保持一致；补充场馆地址展示，场馆行过滤空值后拼接避免孤立分隔符
+
+### 新增
+- 新增 `scripts/backfill_detail.py`：为已入库但未富化的演出补全场次/票档/地址（首次补跑处理 1000 条原始数据 → 3985 条规范化记录）
+
+### 变更
+- 前端引入 shadcn-vue 组件库重构全部视图，新增数据清除、列配置、导出、图片预览、详情查看等模态框
+- 开发调试脚本从 `scripts/` 迁至 `tools/dev/`，`scripts/` 仅保留生产运维脚本
+
+---
+
+## [1.0.5] - 2026-07-26
+
+### 新增
+- 数据清除支持按范围：清除勾选的 N 条 / 清除筛选的 N 条 / 清除全部。`/api/data/clear` 接受可选 `ClearRequest`（scope + ids/筛选），不传 body 时默认整库清空以兼容旧调用；新增 `ShowRepository.delete_shows`，按 ids 或筛选删除并连带清理对应 `raw_items`
+
+### 修复
+- 勾选 N 条却导出全部：`/api/export` 支持按 ids 精确导出
+- `raw_items` 改为先删同键旧行再插入，消除重复堆积导致的库无限膨胀
+- 水果验证码调试落盘加 `DAXI_CAPTCHA_PROBE` 门控，避免交付版泄漏调试图片
+- 清理误入库的运行产物（含个人数据的 `frontend_settings` / `raw_items` 等 4 个文件）
+
+---
+
+## [1.0.4] - 2026-07-26
+
+### 新增
+- 接入 Tauri 自动更新（updater 四件套 + CI 签名链路）：Cargo 与 main.rs 注册 `tauri-plugin-updater` 及 `tauri-plugin-process`，capabilities 加 `updater:default` / `process:allow-restart`，`tauri.conf.json` 开启 `createUpdaterArtifacts` 并配置 pubkey 与 endpoint；前端新增 `updater.js`、设置页「检查更新」按钮，启动静默检查并在 header 提示新版本
+
+### 变更
+- 应用改名为 **Daolue**：`productName` 与 CI 产物名 `daxi-*` → `Daolue-*`，Release 标题与说明同步。后端 exe 内部名保持 `daxi`，identifier 保持 `com.daxi.desktop` 以覆盖安装旧包
+- 更换应用图标为道略文旅 logo，用 `tauri icon` 重新生成全平台图标（源图规范化为 1024×1024 RGBA、圆角外抠透明）；移除顶栏重复的 logo
+
+---
+
+## [1.0.3] - 2026-07-26
+
+### 变更
+- 仅版本号递进，无代码变更（该 tag 与 v1.0.2 指向同一提交）
+
+---
+
+## [1.0.2] - 2026-07-26
+
+### 修复
+- Release 被 Intel Mac 构建阻塞：v1.0.1 实测 `macos-13` runner 排队 2.5 小时仍未分配到机器，而 publish 的 `needs` 会等全部 matrix job，导致已成功的 Windows / macOS ARM / Linux 三个包也发不出去。matrix 去掉 `macos-x86_64`（保留注释，需要时可加回），Release 说明同步删掉 Intel Mac 下载项
+
+---
+
+## [1.0.1] - 2026-07-26
+
+### 修复
+- CI 打不出 mac/windows 包且不创建 Release：`bundle.targets` 写死成 `["nsis"]`（Windows 专用安装器），macOS/Linux 上 `tauri build` 跑完不产出任何包，`upload-artifact` 因 `if-no-files-found: error` 失败，而 release job `needs` 全部三个平台，mac 一挂 Release 就永远不会创建。`targets` 改为 `all`，CI 按平台用 `--bundles` 显式指定（Windows nsis / macOS dmg / Linux deb,appimage）——不在 conf 里直接走 `all` 是因为 Linux 会尝试打 rpm 而 ubuntu runner 没有 `rpmbuild`
+- 包即使打出来也起不了后端：`main.rs` 找 `resource_dir/daxi/`，但 conf 把后端映射到 `backend/`，两侧路径不一致
+- 同一个 tag 触发 4 条流水线、mac 包重复构建两遍：四个 workflow 合并成单一 matrix，删除 `build-{windows,macos,linux}.yml`
+- macOS 不再打 universal 包，拆成 `macos-14`(arm64) + `macos-13`(x86_64) 各自原生构建
+
+---
+
+## [1.0.0] - 2026-07-26
+
+首个发布版本（仓库首个提交，`feat: 大麦/猫眼演出数据采集平台 (Tauri + FastAPI)`）。
 
 ### 新增
 - **桌面应用形态**：Tauri 跨平台打包,支持 Windows / macOS（Intel + Apple Silicon）
@@ -130,17 +362,10 @@
   - 采集页:城市选择器 + 页数控制 + 实时日志
   - 查询页:多条件筛选 + 分页表格 + 排序
   - 设置页:验证码模式切换 + 冰拓账号配置 + 主题色调整
-- **自动更新**：集成 Tauri updater,支持应用内检查和安装更新
 - **跨平台路径管理**：智能处理打包后的资源路径、数据目录、浏览器位置
 
 ### 修复
 - 采集页数布局优化:左右区域 50/50 平分,输入框加宽完整显示 placeholder
-- CI 流水线修复:移除 Intel Mac 构建以解除 Release 阻塞
-- 跨平台打包问题修复:Windows 和 macOS 产物正确生成
-
-### 变更
-- 应用改名为 **Daolue（道略）**
-- 更换应用图标为道略文旅 logo
 
 ### 技术栈
 - **前端**: Vue 3.5 + Element Plus 2.14 + Tailwind CSS 3.4 + Vite 6
@@ -151,7 +376,7 @@
 
 ---
 
-## [0.0.1] - 2024-07-初
+## [0.0.1] - 2026-07-初
 
 ### 初始版本
 - 项目初始化
@@ -160,7 +385,32 @@
 
 ---
 
-[Unreleased]: https://github.com/jingchen0529/ticket-lens/compare/v1.0.9...HEAD
-[1.0.9]: https://github.com/jingchen0529/ticket-lens/compare/v1.0.8...v1.0.9
-[1.0.8]: https://github.com/jingchen0529/ticket-lens/compare/v1.0.7...v1.0.8
-[0.1.0]: https://github.com/jingchen0529/ticket-lens/releases/tag/v0.1.0
+[Unreleased]: https://github.com/jingchen0529/showVisit/compare/v1.0.27...HEAD
+[1.0.27]: https://github.com/jingchen0529/showVisit/compare/v1.0.26...v1.0.27
+[1.0.26]: https://github.com/jingchen0529/showVisit/compare/v1.0.25...v1.0.26
+[1.0.25]: https://github.com/jingchen0529/showVisit/compare/v1.0.24...v1.0.25
+[1.0.24]: https://github.com/jingchen0529/showVisit/compare/v1.0.23...v1.0.24
+[1.0.23]: https://github.com/jingchen0529/showVisit/compare/v1.0.22...v1.0.23
+[1.0.22]: https://github.com/jingchen0529/showVisit/compare/v1.0.21...v1.0.22
+[1.0.21]: https://github.com/jingchen0529/showVisit/compare/v1.0.20...v1.0.21
+[1.0.20]: https://github.com/jingchen0529/showVisit/compare/v1.0.19...v1.0.20
+[1.0.19]: https://github.com/jingchen0529/showVisit/compare/v1.0.18...v1.0.19
+[1.0.18]: https://github.com/jingchen0529/showVisit/compare/v1.0.17...v1.0.18
+[1.0.17]: https://github.com/jingchen0529/showVisit/compare/v1.0.16...v1.0.17
+[1.0.16]: https://github.com/jingchen0529/showVisit/compare/v1.0.15...v1.0.16
+[1.0.15]: https://github.com/jingchen0529/showVisit/compare/v1.0.14...v1.0.15
+[1.0.14]: https://github.com/jingchen0529/showVisit/compare/v1.0.13...v1.0.14
+[1.0.13]: https://github.com/jingchen0529/showVisit/compare/v1.0.12...v1.0.13
+[1.0.12]: https://github.com/jingchen0529/showVisit/compare/v1.0.11...v1.0.12
+[1.0.11]: https://github.com/jingchen0529/showVisit/compare/v1.0.10...v1.0.11
+[1.0.10]: https://github.com/jingchen0529/showVisit/compare/v1.0.9...v1.0.10
+[1.0.9]: https://github.com/jingchen0529/showVisit/compare/v1.0.8...v1.0.9
+[1.0.8]: https://github.com/jingchen0529/showVisit/compare/v1.0.7...v1.0.8
+[1.0.7]: https://github.com/jingchen0529/showVisit/compare/v1.0.6...v1.0.7
+[1.0.6]: https://github.com/jingchen0529/showVisit/compare/v1.0.5...v1.0.6
+[1.0.5]: https://github.com/jingchen0529/showVisit/compare/v1.0.4...v1.0.5
+[1.0.4]: https://github.com/jingchen0529/showVisit/compare/v1.0.3...v1.0.4
+[1.0.3]: https://github.com/jingchen0529/showVisit/compare/v1.0.2...v1.0.3
+[1.0.2]: https://github.com/jingchen0529/showVisit/compare/v1.0.1...v1.0.2
+[1.0.1]: https://github.com/jingchen0529/showVisit/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/jingchen0529/showVisit/releases/tag/v1.0.0

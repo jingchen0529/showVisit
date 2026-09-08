@@ -201,6 +201,14 @@ def get_bingtuo_credentials() -> dict:
     return _public_settings(settings)["bingtuo"]
 
 
+@router.get("/bingtuo/password")
+def get_bingtuo_password() -> dict:
+    """获取当前已保存的冰拓密码（供桌面客户端回显及密码显隐）。"""
+    settings = _load_settings()
+    return {"password": settings.bingtuo.password}
+
+
+
 @router.get("/bingtuo/balance")
 async def get_bingtuo_balance() -> dict:
     """查询冰拓剩余打码点数。

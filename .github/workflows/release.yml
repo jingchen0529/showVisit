@@ -329,6 +329,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      # 需要仓库内容来读 CHANGELOG 与 commit 历史；fetch-depth: 0 才能取到
+      # 上一个 tag，否则 commit 区间算不出来（浅克隆只有当前 tag 一个提交）。
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
@@ -339,6 +345,18 @@ jobs:
       - name: List assets
         run: ls -la release-assets
 
+      # 说明正文按本次实际变更生成：CHANGELOG 里有该版本段落就用人工撰写的描述，
+      # 缺失时降级为按 commit 前缀归类，保证 Release 页面不会只剩下载链接。
+      - name: Render release notes
+        run: |
+          set -euo pipefail
+          python3 scripts/render_release_notes.py \
+            --tag "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --output release-notes.md
+          echo "--- rendered release notes ---"
+          cat release-notes.md
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
@@ -347,22 +365,7 @@ jobs:
           draft: false
           prerelease: false
           fail_on_unmatched_files: true
-          body: |
-            ## Daolue ${{ github.ref_name }}
-
-            大麦/猫眼演出数据采集桌面客户端。
-
-            ### 下载
-
-            - **Windows (x86_64)**: `Daolue-${{ github.ref_name }}-windows-x86_64.exe`（安装版）
-            - **macOS (Apple Silicon)**: `Daolue-${{ github.ref_name }}-macos-aarch64.dmg`
-            - **Linux (x86_64)**: `Daolue-${{ github.ref_name }}-linux-x86_64.deb` / `.AppImage`
-
-            > v1.0.14 / v1.0.15 内置了错误的 OSS 更新地址，这两个版本需手动安装
-            > 当前版本一次；安装后，后续版本即可在应用内自动更新。
-            >
-            > macOS 包未做 Apple 签名和公证，首次打开需右键 → 打开，或在
-            > 「系统设置 → 隐私与安全性」中允许运行。
+          body_path: release-notes.md
           files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

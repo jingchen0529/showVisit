@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import sys
+from pathlib import Path
 from typing import Optional
 
 import typer
@@ -14,6 +16,7 @@ from rich.table import Table
 from app import __version__
 from app.core.config import load_config
 from app.models import CrawlJob, SourcePlatform
+from app.repositories.storage.sqlite_store import migrate_shows_schema
 from app.services.crawl import run_crawl
 from app.utils.logging import setup_logging
 
@@ -237,6 +240,16 @@ def serve(
             f"[yellow]注意：host={host} 会对外暴露服务，本地应用建议保持 127.0.0.1[/yellow]"
         )
     console.print(f"[bold]daxi serve[/bold] http://{host}:{port}  (docs: /docs)")
+
+    # ShowRepository 只读连接改不了表：主库迁移必须在起服务前用可写连接做（幂等）。
+    cfg = load_config()
+    db_path = Path(cfg.storage.db_path)
+    if db_path.exists():
+        conn = sqlite3.connect(db_path)
+        try:
+            migrate_shows_schema(conn)
+        finally:
+            conn.close()
 
     if supervised and reload:
         raise typer.BadParameter("--supervised 不能与 --reload 同时使用")

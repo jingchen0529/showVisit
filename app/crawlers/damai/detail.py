@@ -35,6 +35,7 @@ from urllib.parse import unquote, urlencode, urljoin, urlparse
 
 from playwright.async_api import Page
 
+from app.core.clock import utc_now
 from app.crawlers.damai.mobile_detail import (
     fetch_mobile_item_detail,
     mobile_detail_url,
@@ -1428,7 +1429,7 @@ def apply_detail_to_raw(item: RawShowItem, detail: dict[str, Any]) -> RawShowIte
         "group_city": city,
         "organizer_city": city,
         "hk_mo_tw": _is_hk_mo_tw(city, item.title, item.venue_name),
-        "enriched_at": datetime.utcnow().isoformat() + "Z",
+        "enriched_at": utc_now().isoformat() + "Z",
     }
     item.raw_payload = payload
     return item

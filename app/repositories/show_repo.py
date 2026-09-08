@@ -127,11 +127,13 @@ class ShowRepository:
         return self._db_path.exists()
 
     def stats(self) -> dict[str, int]:
-        """统计数据：库内演出总数、今日新增采集数。
+        """统计数据：库内演出总数、今日已采集数（含重采确认）。
 
-        crawled_at 落库用的是 UTC（models 里 default_factory=utcnow），而「今日」
-        对客户来说是本地日历日，所以把本地当天的起止换算成 UTC 再按区间比较。
-        直接拿本地日期串去比 UTC 日期串会在 CST 的 00:00-08:00 漏计当天数据。
+        时间列在 SQLite 里是 naive UTC 的 ISO 串，而「今日」对客户来说是本地
+        日历日，所以把本地当天的起止换算成 UTC 再按区间比较；直接拿本地日期
+        串去比 UTC 日期串会在 CST 的 00:00-08:00 漏计当天数据。
+        今日口径用 last_confirmed_at（最近确认时间）：重采到同一演出即使内容
+        没变也算今天的采集数据；NULL 时退回首采 crawled_at。
         """
         if not self._db_path.exists():
             return {"total_shows": 0, "today_shows": 0}
@@ -150,7 +152,9 @@ class ShowRepository:
             total_shows = int(row_total["n"]) if row_total else 0
 
             row_today = conn.execute(
-                "SELECT COUNT(*) AS n FROM shows WHERE crawled_at >= ? AND crawled_at < ?",
+                "SELECT COUNT(*) AS n FROM shows "
+                "WHERE COALESCE(last_confirmed_at, crawled_at) >= ? "
+                "AND COALESCE(last_confirmed_at, crawled_at) < ?",
                 (start_utc, end_utc),
             ).fetchone()
             today_shows = int(row_today["n"]) if row_today else 0
@@ -196,14 +200,15 @@ class ShowRepository:
             params.append(f"%{q.keyword}%")
         # 采集日期过滤：支持单日（date）与区间（date_from / date_to，含端点）。
         # date 等价于 date_from == date_to == date；区间参数在同传时优先。
+        # 口径为 last_confirmed_at：重采确认也算当天采集；NULL 退回 crawled_at。
         start_utc, end_utc = _crawled_at_range(
             q.date_from or q.date, q.date_to or q.date
         )
         if start_utc:
-            clauses.append("crawled_at >= ?")
+            clauses.append("COALESCE(last_confirmed_at, crawled_at) >= ?")
             params.append(start_utc)
         if end_utc:
-            clauses.append("crawled_at < ?")
+            clauses.append("COALESCE(last_confirmed_at, crawled_at) < ?")
             params.append(end_utc)
         # 排除不对外展示的大类（展览休闲 / 体育）；NULL 分类保留
         if _EXCLUDED_CATEGORIES:
@@ -436,8 +441,8 @@ class ShowRepository:
         # 确保数据库文件与 cities 主表建表与数据 seed 成功
         try:
             with self._get_db_conn_rw() as rw_conn:
-                from app.core.cities import seed_cities_table
-                seed_cities_table(rw_conn)
+                from app.core.cities import seed_platform_metadata
+                seed_platform_metadata(rw_conn)
         except Exception:
             pass
 
@@ -469,7 +474,7 @@ class ShowRepository:
             cities_list: list[str] = []
             try:
                 c_rows = conn.execute(
-                    "SELECT name FROM cities ORDER BY sort_order ASC, id ASC"
+                    "SELECT MIN(sort_order) AS so, name FROM cities GROUP BY name ORDER BY so, name"
                 ).fetchall()
                 cities_list = [r["name"] for r in c_rows]
             except Exception:

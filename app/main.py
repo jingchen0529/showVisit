@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
-from app.routers import crawl, settings, shows, sources
+from app.routers import crawl, meta, settings, shows, sources
 from app.services.crawl_jobs import shutdown_job_manager
 
 
@@ -51,3 +51,4 @@ app.include_router(shows.router)
 app.include_router(crawl.router)
 app.include_router(settings.router)
 app.include_router(sources.router)
+app.include_router(meta.router)

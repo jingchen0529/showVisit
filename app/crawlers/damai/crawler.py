@@ -16,7 +16,6 @@ import json
 import logging
 import re
 import time
-from datetime import datetime
 from typing import Any, Awaitable, Callable, Sequence
 from urllib.parse import parse_qs, quote, urlencode, urljoin, urlparse
 
@@ -25,6 +24,7 @@ from playwright.async_api import Page
 
 from app.browser.captcha.base import CaptchaSolver
 from app.core import paths
+from app.core.clock import utc_now
 from app.crawlers.base import BaseCrawler, ItemCallback, ItemsCallback
 from app.crawlers.damai.captcha import DamaiCaptchaSolver
 from app.crawlers.damai.detail import DAMAI_DESKTOP_UA, enrich_items_detail
@@ -71,7 +71,8 @@ _DAMAI_MERCHANDISE_TITLE_MARKERS = (
 )
 
 # 大麦主题频道分类（官网首页导航实测）：必须走 tn 参数，放 ctl 无效返回空。
-_DAMAI_THEME_CATEGORIES = frozenset(("儿童亲子", "二次元", "旅游展览"))
+# 「旅游展览」也属于这一类，但已从可选分类中移除，故不在此列出。
+_DAMAI_THEME_CATEGORIES = frozenset(("儿童亲子", "二次元"))
 
 
 class _SearchAjaxError(RuntimeError):
@@ -1543,7 +1544,7 @@ class DamaiCrawler(BaseCrawler):
             status_raw=status_raw,
             start_time_raw=start_raw,
             raw_payload={"from_api": from_api, "record": rec},
-            crawled_at=datetime.utcnow(),
+            crawled_at=utc_now(),
         )
 
     async def _parse_dom(self, page: Page, *, city: str) -> list[RawShowItem]:
@@ -1628,7 +1629,7 @@ class DamaiCrawler(BaseCrawler):
                         price_raw=price_raw,
                         start_time_raw=start_raw,
                         raw_payload={"from_api": False},
-                        crawled_at=datetime.utcnow(),
+                        crawled_at=utc_now(),
                     )
                 )
             except Exception as exc:  # noqa: BLE001

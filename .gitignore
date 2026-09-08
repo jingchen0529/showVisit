@@ -1,48 +1,41 @@
-# --- deps ---
+# ============================================================
+# 依赖与虚拟环境
+# ============================================================
 node_modules/
-
-# --- python ---
+web/node_modules/
 .venv/
-.omo/
-.playwright-mcp/
-packaging/*
 venv/
+*.egg-info/
+
+# ============================================================
+# Python 缓存与构建
+# ============================================================
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-*.egg-info/
 dist/
 build/
-.DS_Store
-.env
 
-# --- local data (SQLite 固定库 + 运行产物) ---
-/data/
-*.sqlite3
-*.sqlite3-journal
-*.sqlite3-wal
-*.sqlite3-shm
-# 保留示例数据文件供测试
-!data/damai_search_items_merged.json
-!data/damai_search_items_p1-5.json
-
-# --- 内部文档（仅排除客户敏感信息，架构文档保留）---
-docs/客户使用手册.md
-docs/交付清单.md
-
-# --- playwright ---
+# ============================================================
+# 前端与 Tauri 产物
+# ============================================================
+web/dist/
+# Rust target 目录（编译产物与打包文件，体积极大）
+web/src-tauri/target/
 playwright-report/
 test-results/
+# Playwright 浏览器（构建时 `playwright install` 生成，勿入库）
+pw-browsers/
 
-# --- frontend (web) ---
-web/node_modules/
-web/dist/
-
-# --- Tauri 打包产物 ---
-# Rust target 目录（包含所有编译产物和打包文件）
-web/src-tauri/target/
+# ============================================================
+# 后端打包产物
+# ============================================================
+# packaging 下默认全部忽略，只放行需要入库的两个配置文件
+packaging/*
+!packaging/daxi.spec
+!packaging/entry.py
 
 # 各平台安装包（额外保险，防止意外放到其他位置）
 *.dmg
@@ -54,27 +47,47 @@ web/src-tauri/target/
 *.AppImage
 *.pkg
 
-# --- backend 打包产物 ---
-packaging/dist/
-packaging/build/
+# ============================================================
+# 本地数据（SQLite 固定库 / cookies / 日志 / 采集产物）
+# ============================================================
+/data/
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
 
-# --- Playwright 浏览器（构建时 `playwright install` 生成，勿入库）---
-pw-browsers/
+# ============================================================
+# 调研与验收产物
+# ============================================================
+/artifacts/
+/js_reverse_cache/
+/reports/
+# 移动端接口抓包笔记（含大段 API dump，仅本地参考）
+移动端.md
 
-# --- editor backups ---
+# ============================================================
+# 内部文档（仅排除客户敏感信息，架构文档保留）
+# ============================================================
+docs/客户使用手册.md
+docs/交付清单.md
+
+# ============================================================
+# AI 助手与开发工具的本地状态
+# 各工具硬编码了自己的目录名，不要移动或收拢到子目录
+# ============================================================
+.omo/
+.codegraph
+.superpowers/
+.workbuddy/
+.playwright-mcp/
+.runlogs/
+
+# ============================================================
+# 编辑器与系统
+# ============================================================
+.DS_Store
+.env
 *.bak
 *.swp
 *.swo
 *~
-
-# --- WorkBuddy 助手工作目录（本地记忆/技能，不入库）---
-.workbuddy/
-
-/artifacts/
-/js_reverse_cache/
-
-/reports/
-
-移动端.md
-BUILD.md
-CHANGELOG.md

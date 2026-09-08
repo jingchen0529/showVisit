@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.clock import utc_now
 from app.main import app
 from app.models import CrawlJob, CrawlResult, SourcePlatform
 
@@ -85,8 +86,8 @@ def test_max_pages_zero_and_null_mean_all(monkeypatch):
         await asyncio.sleep(0.01)
         return CrawlResult(
             job=job,
-            started_at=datetime.utcnow(),
-            finished_at=datetime.utcnow(),
+            started_at=utc_now(),
+            finished_at=utc_now(),
             raw_count=0,
             show_count=0,
         )
@@ -143,8 +144,8 @@ async def _fake_run_ok(job: CrawlJob, config) -> CrawlResult:
     await asyncio.sleep(0.05)
     return CrawlResult(
         job=job,
-        started_at=datetime.utcnow(),
-        finished_at=datetime.utcnow(),
+        started_at=utc_now(),
+        finished_at=utc_now(),
         raw_count=4,
         show_count=4,
         by_source={"damai": 4},
@@ -153,7 +154,7 @@ async def _fake_run_ok(job: CrawlJob, config) -> CrawlResult:
 
 async def _fake_run_slow(job: CrawlJob, config) -> CrawlResult:
     await asyncio.sleep(10)  # 永远等，供取消/并发测试
-    return CrawlResult(job=job, started_at=datetime.utcnow())
+    return CrawlResult(job=job, started_at=utc_now())
 
 
 def _completed_record(index: int, job: CrawlJob):
@@ -203,14 +204,70 @@ async def test_submit_and_succeed(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_finish_log_reports_duplicates_and_database_stock(monkeypatch):
+    import app.services.crawl_jobs as cj
+
+    async def _run_with_stock(job: CrawlJob, config) -> CrawlResult:
+        return CrawlResult(
+            job=job,
+            started_at=utc_now(),
+            finished_at=utc_now(),
+            raw_count=60,
+            show_count=60,
+            ledger_visible_count=60,
+            ledger_hidden_count=0,
+            duplicate_count=12,
+            db_rows_before=1200,
+            db_rows_after=1248,
+            db_visible_before=1200,
+            db_visible_after=1248,
+            by_source={"damai": 60},
+        )
+
+    monkeypatch.setattr(cj, "run_crawl", _run_with_stock)
+    mgr = cj.CrawlJobManager()
+    job = CrawlJob(sources=[SourcePlatform.DAMAI], cities=["北京"], max_pages=1)
+
+    rec = await mgr.submit(job, config=object())
+    await asyncio.wait_for(rec._task, timeout=2)
+
+    assert rec.state.value == "succeeded"
+    assert any(
+        "其中与库内数据重复 12 条、新增 48 条；"
+        "库内数据采集前 1200 条、现在 1248 条" in (row.get("text") or "")
+        for row in rec.logs
+    )
+    result_payload = rec.to_dict()["result"]
+    assert result_payload["duplicate_count"] == 12
+    assert result_payload["new_count"] == 48
+    assert result_payload["db_rows_before"] == 1200
+    assert result_payload["db_rows_after"] == 1248
+
+
+@pytest.mark.asyncio
+async def test_finish_log_omits_stock_when_backend_cannot_count(monkeypatch):
+    import app.services.crawl_jobs as cj
+
+    monkeypatch.setattr(cj, "run_crawl", _fake_run_ok)
+    mgr = cj.CrawlJobManager()
+    job = CrawlJob(sources=[SourcePlatform.DAMAI], cities=["北京"], max_pages=1)
+
+    rec = await mgr.submit(job, config=object())
+    await asyncio.wait_for(rec._task, timeout=2)
+
+    assert not any("库内数据采集前" in (row.get("text") or "") for row in rec.logs)
+    assert rec.to_dict()["result"]["duplicate_count"] is None
+
+
+@pytest.mark.asyncio
 async def test_result_with_persisted_rows_and_errors_is_partial(monkeypatch):
     import app.services.crawl_jobs as cj
 
     async def _run_partial(job: CrawlJob, config) -> CrawlResult:
         return CrawlResult(
             job=job,
-            started_at=datetime.utcnow(),
-            finished_at=datetime.utcnow(),
+            started_at=utc_now(),
+            finished_at=utc_now(),
             raw_count=4,
             show_count=3,
             errors=["maoyan: page 2 failed"],
@@ -234,8 +291,8 @@ async def test_result_with_errors_and_no_persisted_rows_is_failed(monkeypatch):
     async def _run_failed(job: CrawlJob, config) -> CrawlResult:
         return CrawlResult(
             job=job,
-            started_at=datetime.utcnow(),
-            finished_at=datetime.utcnow(),
+            started_at=utc_now(),
+            finished_at=utc_now(),
             raw_count=0,
             show_count=0,
             errors=["damai: page 1 failed"],
@@ -357,8 +414,8 @@ async def test_job_logs_capture_captcha_logger(monkeypatch):
         await asyncio.sleep(0.02)
         return CrawlResult(
             job=job,
-            started_at=datetime.utcnow(),
-            finished_at=datetime.utcnow(),
+            started_at=utc_now(),
+            finished_at=utc_now(),
             raw_count=0,
             show_count=0,
             errors=[error],

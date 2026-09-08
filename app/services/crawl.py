@@ -6,9 +6,9 @@
 from __future__ import annotations
 
 import inspect
-from datetime import datetime
 
 from app.browser.session import BrowserSession, browser_session
+from app.core.clock import utc_now
 from app.core.config import AppConfig
 from app.crawlers.registry import get_crawler, get_crawler_class
 from app.models import CrawlJob, CrawlResult, RawShowItem, SourcePlatform
@@ -22,7 +22,7 @@ logger = get_logger(__name__)
 
 
 async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
-    started = datetime.utcnow()
+    started = utc_now()
     result = CrawlResult(job=job, started_at=started)
     raw_all: list[RawShowItem] = []
     # 详情开始前保存的列表快照。最终 raw 快照也保留这些项目；已经完成的
@@ -36,6 +36,11 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
 
     storage = create_storage(config.storage)
     result.output_path = str(storage.root)
+    # 采集前的库存量快照：必须在任何 checkpoint 写入之前取，否则会把本次
+    # 增量写进去的行算成"采集前就有"。后端不支持统计时为 None。
+    rows_before = storage.count_shows()
+    if rows_before is not None:
+        result.db_rows_before, result.db_visible_before = rows_before
 
     enabled_sources: list[SourcePlatform] = []
     for src in job.sources:
@@ -195,7 +200,7 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
         result.ledger_hidden_count,
         result.ledger_hidden_by_category,
     ) = summarize_ledger_visibility(show.category for show in shows)
-    result.finished_at = datetime.utcnow()
+    result.finished_at = utc_now()
 
     final_raw = dict(raw_checkpoint)
     for item in raw_all:
@@ -204,6 +209,11 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
         list(final_raw.values()) if final_raw else raw_all,
         shows,
     )
+    # 写库之后再统计：库内此刻既有本次新增行，也有被重采确认的老行。
+    result.duplicate_count = storage.count_preexisting_rows(shows)
+    rows_after = storage.count_shows()
+    if rows_after is not None:
+        result.db_rows_after, result.db_visible_after = rows_after
     storage.save_result(result)
 
     logger.info(

@@ -34,6 +34,9 @@ crawl:
   enrich_detail: true
   # subpage 全局最小间隔（秒），实际会再加 0～25% 随机抖动。
   detail_delay_seconds: 1.5
+  # 猫眼详情接口频控严格（易触发 500 前方拥堵），单条详情抓取间隔拉长至 5~10 秒
+  maoyan_detail_delay_min: 5.0
+  maoyan_detail_delay_max: 10.0
   # 0 = 不截断日期；如果限制导致不完整，任务会失败且拒绝降级入库。
   detail_date_limit: 0
   # 单个详情子请求最多 3 次，每次失败后固定等待 2 秒。

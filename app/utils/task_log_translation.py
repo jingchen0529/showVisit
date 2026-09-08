@@ -184,6 +184,10 @@ def translate_task_error(text: str, *, logger_name: str = "") -> str:
             ),
         ),
         (
+            r"maoyan.*(?:congested|blocked|500|前方拥堵).*",
+            lambda m: "猫眼方提示前方拥堵 请稍后重试",
+        ),
+        (
             r"(?:target page, context or browser has been closed|browser closed "
             r"unexpectedly|process exited with code \S+|renderer process crashed"
             r"|connection refused).*",
@@ -281,6 +285,26 @@ def translate_task_log(
         return (
             f"采集统计：原始 {match[1]} 条，入库 {match[2]} 条，"
             f"异常 {match[3]} 条"
+        )
+    match = re.fullmatch(
+        r"crawl job done id=(\w+) shows=(\d+) ledger_visible=(\d+) "
+        r"ledger_hidden=(\d+) errors=(\d+) duplicates=(\d+) new=(\d+) "
+        r"db_before=(\d+) db_after=(\d+) "
+        r"db_visible_before=(\d+) db_visible_after=(\d+)",
+        raw,
+        re.I,
+    )
+    if match:
+        stock = (
+            f"其中与库内数据重复 {match[6]} 条、新增 {match[7]} 条；"
+            f"库内数据采集前 {match[8]} 条、现在 {match[9]} 条"
+        )
+        if (match[10], match[11]) != (match[8], match[9]):
+            stock += f"（台账可见 {match[10]} → {match[11]} 条）"
+        return (
+            f"采集任务已结束：任务编号 {match[1]}，入库 {match[2]} 条，"
+            f"台账可见 {match[3]} 条，隐藏 {match[4]} 条，"
+            f"异常 {match[5]} 条；{stock}"
         )
     match = re.fullmatch(
         r"crawl job done id=(\w+) shows=(\d+) ledger_visible=(\d+) "
@@ -754,6 +778,23 @@ def translate_task_log(
             f"猫眼第 {match[1]} 页采集完成："
             f"返回 {match[2]} 条，新增 {match[3]} 条"
         )
+    match = re.fullmatch(
+        r"maoyan page=(\d+) city=(.*?) category=(.*?) "
+        r"records=(\d+) new_items=(\d+) has_more=(true|false|\?)",
+        raw,
+        re.I,
+    )
+    if match:
+        has_more = (
+            "还有下一页"
+            if match[6].lower() == "true"
+            else "已是最后一页" if match[6].lower() == "false" else "分页状态未知"
+        )
+        return (
+            f"猫眼第 {match[1]} 页采集完成："
+            f"城市 {_value(match[2])}，分类 {_value(match[3], '全部')}，"
+            f"返回 {match[4]} 条，新增 {match[5]} 条，{has_more}"
+        )
     match = re.fullmatch(r"maoyan API status=(\d+) page=(\d+)", raw, re.I)
     if match:
         return f"猫眼第 {match[2]} 页请求收到网络状态码 {match[1]}"
@@ -774,6 +815,35 @@ def translate_task_log(
     match = re.fullmatch(r"maoyan done raw=(\d+)", raw, re.I)
     if match:
         return f"猫眼列表采集完成：原始项目 {match[1]} 个"
+
+    match = re.fullmatch(
+        r"maoyan detail (?:congested|blocked) id=(\S+).*",
+        raw,
+        re.I | re.S,
+    )
+    if match:
+        return "猫眼方提示前方拥堵 请稍后重试"
+    match = re.fullmatch(
+        r"maoyan detail failed id=(\S+) error=.*?(?:500|前方拥堵).*",
+        raw,
+        re.I | re.S,
+    )
+    if match:
+        return "猫眼方提示前方拥堵 请稍后重试"
+    match = re.fullmatch(
+        r"maoyan detail failed id=(\S+) error=(.*)",
+        raw,
+        re.I | re.S,
+    )
+    if match:
+        return f"猫眼详情获取失败，跳过该项目（项目编号：{match[1]}）"
+    match = re.fullmatch(
+        r"maoyan detail id=(\S+) empty payload",
+        raw,
+        re.I,
+    )
+    if match:
+        return f"猫眼详情未返回有效数据，跳过补全（项目编号：{match[1]}）"
 
     match = re.fullmatch(
         r"\[(damai|maoyan|showstart)\] captcha detected kind=(\S+) reason=(\S+).*",
@@ -1055,6 +1125,9 @@ def translate_task_log(
         translated = _translate_mixed_chinese(raw)
         if not _ENGLISH_WORD_RE.search(translated):
             return translated
+
+    if ("500" in raw or "前方拥堵" in raw) and ("maoyan" in raw.lower() or "猫眼" in raw):
+        return "猫眼方提示前方拥堵 请稍后重试"
 
     module = _module_name(logger_name, raw)
     context = _technical_context(raw)

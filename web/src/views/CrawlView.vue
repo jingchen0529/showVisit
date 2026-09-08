@@ -9,7 +9,6 @@ import { toast } from '@/components/ui/toast'
 import { translateLogText } from '@/utils/logTranslator'
 import { buildCrawlPayload, supportedCitiesForPlatform } from '@/utils/crawlCapabilities'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { HOT_CITIES, ALPHABET_CITY_GROUPS } from '@/data/cityData'
 import {
   Dialog,
   DialogContent,
@@ -21,62 +20,46 @@ import {
 // 1. 目标平台
 const selectedPlatforms = ref(['damai', 'maoyan', 'showstart'])
 const selectedPlatformTab = ref('all')
-const damaiCategories = [
+
+// 平台主数据：城市（hot/letter）与分类，来自后端 /api/meta（SQLite 主表）
+const platformMeta = ref(null)
+
+async function loadPlatformMeta() {
+  try {
+    platformMeta.value = await api.getMeta()
+  } catch (e) {
+    toast.error('获取平台城市与分类失败：' + (e.message || e))
+  }
+}
+
+onMounted(() => {
+  loadPlatformMeta()
+})
+
+const DAMAI_PRIMARY_CATEGORIES = [
   '曲苑杂坛',
   '话剧歌剧',
-  '演唱会',
   '音乐会',
+  '演唱会',
   '展览休闲',
   '体育',
   '舞蹈芭蕾',
   '其他',
-  '儿童亲子'
+  '儿童亲子',
 ]
+
+const damaiCategories = computed(() => {
+  const metaCats = (platformMeta.value?.damai?.categories || [])
+    .filter(c => !c.parent && c.name !== '二次元')
+    .map(c => c.name)
+  const list = metaCats.length > 0 ? metaCats : DAMAI_PRIMARY_CATEGORIES
+  return [...new Set(list.filter(Boolean))]
+})
 const selectedDamaiCategory = ref('all')
-const maoyanCategories = [
-  '演唱会',
-  '话剧音乐剧',
-  '音乐节',
-  '脱口秀',
-  '音乐会',
-  '戏曲艺术',
-  '沉浸剧场',
-  '相声',
-  '休闲展览',
-  '亲子演出',
-  '舞蹈芭蕾',
-  'Livehouse',
-  '电竞赛事',
-  '体育赛事',
-  '剧本杀',
-  '其他'
-]
+const maoyanCategories = computed(() =>
+  (platformMeta.value?.maoyan?.categories || []).map(c => c.name)
+)
 const selectedMaoyanCategory = ref('all')
-const showstartCategories = [
-  '民谣',
-  '摇滚',
-  '流行',
-  '电子',
-  '轻音乐',
-  'HipHop',
-  '古典',
-  '世界音乐',
-  '节奏布鲁斯',
-  '爵士',
-  '动漫',
-  '金属',
-  '布鲁斯',
-  '灵魂乐',
-  '乡村乐',
-  '雷鬼',
-  '实验',
-  '话剧歌剧',
-  '朋克',
-  '极端金属',
-  '核',
-  '独立',
-  '放克'
-]
 const selectedShowstartCategory = ref('all')
 // 秀动动态元数据（真实调用后端接口获取，不硬编码）
 const showstartOptions = ref({ cities: [], styles: [], maoyan_cities: [] })
@@ -88,7 +71,11 @@ const todayStr = () => {
 }
 showstartDate.value = todayStr()
 
-const showstartStyleList = computed(() => showstartOptions.value.styles || [])
+const showstartCategories = computed(() => {
+  const metaCats = (platformMeta.value?.showstart?.categories || []).map(c => c.name)
+  const list = metaCats.length > 0 ? metaCats : (showstartOptions.value?.styles || []).map(s => s.name)
+  return [...new Set(list.filter(Boolean))]
+})
 
 async function loadShowstartOptions() {
   if (showstartOptionsLoaded.value) return
@@ -148,21 +135,13 @@ const cityScrollAreaRef = ref(null)
 let isProgrammaticScroll = false
 let programmaticScrollTimer = null
 
-// 摊平全国完整城市列表 (650+ 市)
-const allFlatCities = computed(() => {
-  const set = new Set(HOT_CITIES)
-  ALPHABET_CITY_GROUPS.forEach(g => {
-    g.cities.forEach(c => set.add(c))
-  })
-  return Array.from(set)
-})
+// 摊平全平台完整城市列表（数据来自 /api/meta）
+const allFlatCities = computed(() =>
+  supportedCitiesForPlatform('all', platformMeta.value || {})
+)
 
 const availableCities = computed(() =>
-  supportedCitiesForPlatform(
-    selectedPlatformTab.value,
-    allFlatCities.value,
-    showstartOptions.value,
-  )
+  supportedCitiesForPlatform(selectedPlatformTab.value, platformMeta.value || {})
 )
 
 const availableCitySet = computed(() => new Set(availableCities.value))
@@ -181,14 +160,28 @@ watch(availableCities, (cities) => {
   selectedCities.value = selectedCities.value.filter(city => allowed.has(city))
 }, { flush: 'sync' })
 
+// 当前平台对应的主数据城市数组（'all' 为三平台合并）
+const activeMetaCities = computed(() => {
+  const meta = platformMeta.value || {}
+  const platforms =
+    selectedPlatformTab.value === 'all'
+      ? ['damai', 'maoyan', 'showstart']
+      : [selectedPlatformTab.value]
+  const out = []
+  for (const p of platforms) for (const c of meta[p]?.cities || []) out.push(c)
+  return out
+})
+
 // 热门城市组 (支持搜索过滤)
 const filteredHotCities = computed(() => {
   const query = searchCityQuery.value.trim().toLowerCase()
-  const dynamicHot = (showstartOptions.value.cities || [])
-    .filter(city => city && typeof city === 'object' && city.hot)
-    .map(city => city.name)
-  const candidates = [...new Set([...HOT_CITIES, ...dynamicHot])]
-    .filter(city => availableCitySet.value.has(city))
+  const candidates = []
+  const seen = new Set()
+  for (const city of activeMetaCities.value) {
+    if (!city?.hot || seen.has(city.name) || !availableCitySet.value.has(city.name)) continue
+    seen.add(city.name)
+    candidates.push(city.name)
+  }
   if (!query) return candidates
   return candidates.filter(c => c.toLowerCase().includes(query))
 })
@@ -197,13 +190,9 @@ const filteredHotCities = computed(() => {
 const groupedAlphabetCategories = computed(() => {
   const query = searchCityQuery.value.trim().toLowerCase()
   const lettersByCity = new Map()
-  for (const group of ALPHABET_CITY_GROUPS) {
-    for (const city of group.cities) lettersByCity.set(city, group.letter)
-  }
-  for (const city of showstartOptions.value.cities || []) {
-    if (city && typeof city === 'object' && city.name) {
-      lettersByCity.set(city.name, String(city.letter || '#').toUpperCase())
-    }
+  for (const city of activeMetaCities.value) {
+    if (!city?.name || lettersByCity.has(city.name)) continue
+    lettersByCity.set(city.name, String(city.letter || '#').toUpperCase())
   }
   const grouped = new Map()
   for (const city of availableCities.value) {
@@ -369,13 +358,29 @@ function taskResultCounts(result = {}) {
     .reduce((sum, value) => sum + (Number(value) || 0), 0)
   const hidden = Number(result.ledger_hidden_count ?? breakdownHidden) || 0
   const visible = Number(result.ledger_visible_count ?? Math.max(0, imported - hidden)) || 0
-  return { imported, visible, hidden }
+  // 库存对照：后端不支持统计（JSON 后端）或旧任务结果时为 null，展示层跳过
+  const hasStock = result.duplicate_count != null && result.db_rows_after != null
+  const duplicate = hasStock ? Number(result.duplicate_count) || 0 : null
+  const added = hasStock
+    ? (Number(result.new_count ?? Math.max(0, imported - duplicate)) || 0)
+    : null
+  const dbBefore = hasStock ? Number(result.db_rows_before) || 0 : null
+  const dbAfter = hasStock ? Number(result.db_rows_after) || 0 : null
+  const dbVisibleBefore = hasStock ? Number(result.db_visible_before ?? dbBefore) || 0 : null
+  const dbVisibleAfter = hasStock ? Number(result.db_visible_after ?? dbAfter) || 0 : null
+  return {
+    imported,
+    visible,
+    hidden,
+    hasStock,
+    duplicate,
+    added,
+    dbBefore,
+    dbAfter,
+    dbVisibleBefore,
+    dbVisibleAfter,
+  }
 }
-
-// ---- 任务格式化与分页 ----
-const taskPage = ref(1)
-const taskPageSize = ref(10)
-const jumpPageInput = ref(1)
 
 function formatDateTime(ts) {
   if (!ts) return '-'
@@ -393,39 +398,6 @@ function formatDateTime(ts) {
     return String(ts)
   }
 }
-
-const taskRowsFormatted = computed(() => {
-  const out = []
-  if (jobs.value.length === 0) return out
-  for (let index = 0; index < jobs.value.length; index++) {
-    const j = jobs.value[index]
-    const taskNo = `TASK-${j.id ? j.id.slice(0, 8).toUpperCase() : String(index + 1).padStart(3, '0')}`
-    const city = (j.job?.cities && j.job.cities.length) ? (j.job.cities.length > 2 ? `${j.job.cities[0]}等${j.job.cities.length}市` : j.job.cities.join('、')) : '全国'
-    const pages = j.job?.max_pages === 0 ? '全部' : (j.job?.max_pages || 10)
-    const startTime = j.started_at ? formatDateTime(j.started_at) : (j.created_at ? formatDateTime(j.created_at) : '-')
-    const endTime = j.finished_at ? formatDateTime(j.finished_at) : '-'
-    const resultCounts = taskResultCounts(j.result)
-
-    out.push({
-      key: j.id || index,
-      taskNo,
-      city,
-      platform: sourcesLabel(j.job?.sources),
-      category: j.job?.category || '全部分类',
-      pages,
-      state: j.state || 'succeeded',
-      count: resultCounts.imported,
-      ledgerVisibleCount: resultCounts.visible,
-      ledgerHiddenCount: resultCounts.hidden,
-      errorCount: Array.isArray(j.result?.errors) ? j.result.errors.length : 0,
-      logCount: Number(j.log_count ?? j.logs?.length ?? 0) || 0,
-      startTime,
-      endTime,
-      rawJob: j
-    })
-  }
-  return out
-})
 
 // ---- 日志清空与复制 ----
 const isLogCleared = ref(false)
@@ -516,6 +488,17 @@ function buildTaskLogExport(job) {
     `结束时间：${formatDateTime(job?.finished_at)}`,
     `原始数据：${result.raw_count ?? 0} 条`,
     `入库：${resultCounts.imported} 条`,
+    ...(resultCounts.hasStock
+      ? [
+        `与库内数据重复：${resultCounts.duplicate} 条`,
+        `新增：${resultCounts.added} 条`,
+        `库内数据（采集前 → 采集后）：${resultCounts.dbBefore} → ${resultCounts.dbAfter} 条`,
+        ...(resultCounts.dbVisibleBefore !== resultCounts.dbBefore
+          || resultCounts.dbVisibleAfter !== resultCounts.dbAfter
+          ? [`库内台账可见（采集前 → 采集后）：${resultCounts.dbVisibleBefore} → ${resultCounts.dbVisibleAfter} 条`]
+          : []),
+      ]
+      : []),
     `台账可见：${resultCounts.visible} 条`,
     `隐藏展览休闲/体育：${resultCounts.hidden} 条`,
     `错误摘要：${job?.error ? translateLogText(job.error) : '无'}`,
@@ -753,23 +736,6 @@ async function refreshJobs() {
   }
 }
 
-async function openTaskDetail(row) {
-  if (!row?.key) return
-  try {
-    const detailed = await api.getCrawl(row.key)
-    jobs.value = jobs.value.map(job => job.id === detailed.id ? detailed : job)
-    selectedJobId.value = detailed.id
-    activateJobRecord(detailed)
-    currentSelectedTaskDetail.value = taskRowsFormatted.value.find(item => item.key === detailed.id) || {
-      ...row,
-      rawJob: detailed,
-    }
-    showTaskDetailModal.value = true
-  } catch (e) {
-    triggerToast(`读取任务详情失败：${e?.message || e}`, 'error')
-  }
-}
-
 async function startCrawl() {
   if (selectedCities.value.length === 0) {
     submitError.value = '请至少选择一个城市'
@@ -892,9 +858,6 @@ async function checkBingtuoCredentials() {
   ])
   return hasCredentials
 }
-
-const showTaskDetailModal = ref(false)
-const currentSelectedTaskDetail = ref(null)
 
 const manualCaptchaModalOpen = ref(false)
 const dismissedManualCaptchaKey = ref('')
@@ -1133,37 +1096,6 @@ defineExpose({
               </Button>
             </div>
 
-            <div v-if="selectedPlatformTab === 'showstart'" class="mt-4 grid grid-cols-1 gap-3">
-              <!-- 演出风格 -->
-              <div class="rounded-2xl border border-slate-200/70 bg-white p-4 shadow-sm">
-                <div class="flex items-center gap-2 mb-3">
-                  <div class="w-1.5 h-4 rounded-full" :style="{ backgroundColor: 'var(--primary)' }"></div>
-                  <span class="text-xs font-bold text-slate-700">演出风格</span>
-                  <span class="text-[11px] text-slate-400">（秀动实时获取）</span>
-                </div>
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    class="h-7 px-3 text-[11px] font-semibold rounded-lg transition-all duration-150 cursor-pointer"
-                    :class="selectedShowstartCategory === 'all' ? 'text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'"
-                    :style="selectedShowstartCategory === 'all' ? { backgroundColor: 'var(--primary)' } : {}"
-                    @click="selectedShowstartCategory = 'all'"
-                  >全部风格</Button>
-                  <Button
-                    v-for="style in showstartStyleList"
-                    :key="style.key"
-                    type="button"
-                    variant="ghost"
-                    class="h-7 px-3 text-[11px] font-semibold rounded-lg transition-all duration-150 cursor-pointer"
-                    :class="selectedShowstartCategory === style.name ? 'text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'"
-                    :style="selectedShowstartCategory === style.name ? { backgroundColor: 'var(--primary)' } : {}"
-                    @click="selectedShowstartCategory = style.name"
-                  >{{ style.name }}</Button>
-                </div>
-              </div>
-            </div>
-
             <div v-if="selectedPlatformTab === 'damai'" class="mt-4 flex items-start gap-3">
               <span class="text-xs font-bold text-slate-500 shrink-0 leading-8">分类：</span>
               <div class="flex flex-wrap items-center gap-x-1.5 gap-y-2">
@@ -1214,6 +1146,34 @@ defineExpose({
                   :class="selectedMaoyanCategory === category ? 'text-white' : 'text-slate-700 hover:bg-slate-100'"
                   :style="selectedMaoyanCategory === category ? { backgroundColor: 'var(--primary)' } : {}"
                   @click="selectedMaoyanCategory = category"
+                >
+                  {{ category }}
+                </Button>
+              </div>
+            </div>
+
+            <div v-if="selectedPlatformTab === 'showstart'" class="mt-4 flex items-start gap-3">
+              <span class="text-xs font-bold text-slate-500 shrink-0 leading-8">分类：</span>
+              <div class="flex flex-wrap items-center gap-x-1.5 gap-y-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  class="h-8 px-3 text-xs font-semibold transition-colors cursor-pointer"
+                  :class="selectedShowstartCategory === 'all' ? 'text-white' : 'text-slate-700 hover:bg-slate-100'"
+                  :style="selectedShowstartCategory === 'all' ? { backgroundColor: 'var(--primary)' } : {}"
+                  @click="selectedShowstartCategory = 'all'"
+                >
+                  全部
+                </Button>
+                <Button
+                  v-for="category in showstartCategories"
+                  :key="category"
+                  type="button"
+                  variant="ghost"
+                  class="h-8 px-3 text-xs font-semibold transition-colors cursor-pointer"
+                  :class="selectedShowstartCategory === category ? 'text-white' : 'text-slate-700 hover:bg-slate-100'"
+                  :style="selectedShowstartCategory === category ? { backgroundColor: 'var(--primary)' } : {}"
+                  @click="selectedShowstartCategory = category"
                 >
                   {{ category }}
                 </Button>
@@ -1508,50 +1468,7 @@ defineExpose({
 
     </div>
 
-    <!-- 历史任务：列表接口只给摘要，点击后再读取带完整日志的单任务。 -->
-    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden shrink-0">
-      <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-        <div>
-          <div class="text-sm font-bold text-slate-800">任务历史</div>
-          <div class="text-[11px] text-slate-400 mt-0.5">点击任务查看完整参数与日志</div>
-        </div>
-        <span class="text-xs text-slate-400">{{ taskRowsFormatted.length }} 条</span>
-      </div>
-      <div v-if="taskRowsFormatted.length" class="max-h-64 overflow-y-auto divide-y divide-slate-100">
-        <button
-          v-for="row in taskRowsFormatted"
-          :key="row.key"
-          type="button"
-          class="w-full px-5 py-3 grid grid-cols-2 md:grid-cols-[1.2fr_1fr_1fr_auto] gap-2 items-center text-left hover:bg-slate-50 transition-colors"
-          :class="selectedJobId === row.key ? 'bg-pink-50/50' : ''"
-          @click="openTaskDetail(row)"
-        >
-          <div class="min-w-0">
-            <div class="font-mono text-xs font-bold text-slate-700 truncate">{{ row.taskNo }}</div>
-            <div class="text-[11px] text-slate-400 truncate">{{ row.startTime }}</div>
-          </div>
-          <div class="text-xs text-slate-600 truncate">{{ row.platform }} · {{ row.city }}</div>
-          <div class="text-[11px] text-slate-500">
-            入库 {{ row.count }} · 错误 {{ row.errorCount }} · 日志 {{ row.logCount }}
-          </div>
-          <span
-            class="justify-self-end rounded-full border px-2.5 py-1 text-[11px] font-bold"
-            :class="{
-              'border-emerald-200 bg-emerald-50 text-emerald-700': row.state === 'succeeded',
-              'border-amber-200 bg-amber-50 text-amber-700': row.state === 'partial',
-              'border-rose-200 bg-rose-50 text-rose-700': row.state === 'failed',
-              'border-sky-200 bg-sky-50 text-sky-700': ['pending', 'running'].includes(row.state),
-              'border-slate-200 bg-slate-50 text-slate-600': row.state === 'cancelled',
-            }"
-          >
-            {{ STATE_LABELS[row.state] || row.state }}
-          </span>
-        </button>
-      </div>
-      <div v-else class="px-5 py-8 text-center text-xs text-slate-400">暂无采集任务</div>
-    </div>
-
-    <!-- 3. 底部终端运行日志 (Bottom Live Stdout Terminal Window) -->
+    <!-- 底部终端运行日志 (Bottom Live Stdout Terminal Window) -->
     <div class="terminal-card bg-[#181825] rounded-2xl border border-slate-800/80 overflow-hidden shadow-xl shrink-0 mb-6">
       <!-- Window Top Header Bar -->
       <div class="terminal-header px-4 py-3 bg-[#1e1e2e] border-b border-slate-800/60 flex items-center justify-between">
@@ -1629,72 +1546,6 @@ defineExpose({
         </button>
       </div>
     </div>
-
-    <!-- 任务详情 Modal -->
-    <Dialog v-model:open="showTaskDetailModal">
-      <DialogContent class="max-w-md p-6 rounded-2xl bg-white dark:bg-slate-950">
-        <DialogHeader class="border-b pb-3">
-          <DialogTitle class="text-base font-bold flex items-center justify-between">
-            <span>任务详细参数 (Task Details)</span>
-            <span class="font-mono text-xs text-slate-500">{{ currentSelectedTaskDetail?.taskNo }}</span>
-          </DialogTitle>
-        </DialogHeader>
-
-        <div v-if="currentSelectedTaskDetail" class="py-4 space-y-3 text-xs">
-          <div class="flex items-center justify-between border-b pb-2">
-            <span class="text-slate-500">目标平台：</span>
-            <span class="font-bold text-slate-800 dark:text-slate-200">{{ currentSelectedTaskDetail.platform }}</span>
-          </div>
-          <div v-if="currentSelectedTaskDetail.rawJob?.job?.sources?.length === 1" class="flex items-center justify-between border-b pb-2">
-            <span class="text-slate-500">{{ currentSelectedTaskDetail.rawJob.job.sources[0] === 'damai' ? '大麦分类：' : currentSelectedTaskDetail.rawJob.job.sources[0] === 'maoyan' ? '猫眼分类：' : '秀动风格：' }}</span>
-            <span class="font-bold text-slate-800 dark:text-slate-200">{{ currentSelectedTaskDetail.category }}</span>
-          </div>
-          <div class="flex items-center justify-between border-b pb-2">
-            <span class="text-slate-500">目标城市：</span>
-            <span class="font-bold text-slate-800 dark:text-slate-200">{{ currentSelectedTaskDetail.city }}</span>
-          </div>
-          <div class="flex items-center justify-between border-b pb-2">
-            <span class="text-slate-500">采集页数：</span>
-            <span class="font-bold font-mono text-slate-800 dark:text-slate-200">{{ currentSelectedTaskDetail.pages }} 页/城</span>
-          </div>
-          <div class="flex items-center justify-between border-b pb-2">
-            <span class="text-slate-500">运行状态：</span>
-            <span
-              class="status-pill-badge rounded-full border px-2.5 py-1 text-[11px] font-bold"
-              :class="{
-                'border-emerald-200 bg-emerald-50 text-emerald-700': currentSelectedTaskDetail.state === 'succeeded',
-                'border-amber-200 bg-amber-50 text-amber-700': currentSelectedTaskDetail.state === 'partial',
-                'border-rose-200 bg-rose-50 text-rose-700': currentSelectedTaskDetail.state === 'failed',
-                'border-sky-200 bg-sky-50 text-sky-700': ['pending', 'running'].includes(currentSelectedTaskDetail.state),
-                'border-slate-200 bg-slate-50 text-slate-600': currentSelectedTaskDetail.state === 'cancelled',
-              }"
-            >
-              {{ STATE_LABELS[currentSelectedTaskDetail.state] || currentSelectedTaskDetail.state }}
-            </span>
-          </div>
-          <div class="flex items-center justify-between border-b pb-2">
-            <span class="text-slate-500">入库：</span>
-            <span class="font-mono font-bold text-pink-600 text-sm">{{ currentSelectedTaskDetail.count }} 条</span>
-          </div>
-          <div class="flex items-center justify-between border-b pb-2">
-            <span class="text-slate-500">台账可见：</span>
-            <span class="font-mono font-bold text-emerald-600 text-sm">{{ currentSelectedTaskDetail.ledgerVisibleCount }} 条</span>
-          </div>
-          <div class="flex items-center justify-between border-b pb-2">
-            <span class="text-slate-500">隐藏展览休闲/体育：</span>
-            <span class="font-mono font-bold text-amber-600 text-sm">{{ currentSelectedTaskDetail.ledgerHiddenCount }} 条</span>
-          </div>
-          <div class="flex items-center justify-between border-b pb-2">
-            <span class="text-slate-500">错误 / 日志：</span>
-            <span class="font-mono font-bold text-slate-700 text-sm">{{ currentSelectedTaskDetail.errorCount }} / {{ currentSelectedTaskDetail.logCount }}</span>
-          </div>
-        </div>
-
-        <DialogFooter class="pt-2 border-t">
-          <Button variant="outline" class="w-full text-xs" @click="showTaskDetailModal = false">关闭窗口</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
 
     <!-- 人工介入过验证码提示 Modal -->
     <Dialog v-model:open="manualCaptchaModalOpen">

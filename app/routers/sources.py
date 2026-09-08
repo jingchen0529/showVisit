@@ -2,6 +2,8 @@
 
 前端切换到秀动平台时真实调用秀动 API 获取可选城市与分类（不硬编码），
 并与大麦/猫眼共用一套采集参数入口（site_id / time_range 走 crawl 提交）。
+
+城市 / 分类的落库式同步在 app/routers/meta.py（POST /api/meta/sync/{platform}）。
 """
 
 from __future__ import annotations

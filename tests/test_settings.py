@@ -85,6 +85,14 @@ def test_get_bingtuo_omits_password_and_reports_has_password(settings_files):
     assert "stored-secret" not in response.text
 
 
+def test_get_bingtuo_password_returns_configured_secret(settings_files):
+    with TestClient(app) as client:
+        response = client.get("/api/settings/bingtuo/password")
+
+    assert response.status_code == 200
+    assert response.json() == {"password": "stored-secret"}
+
+
 def test_whitespace_only_stored_password_is_reported_as_unconfigured(settings_files):
     frontend_path, _ = settings_files
     frontend = _read_yaml(frontend_path)

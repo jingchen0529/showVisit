@@ -56,6 +56,16 @@ export const api = {
   facets() {
     return request('/facets')
   },
+  // 平台主数据：城市（含 hot/letter）与分类（含 external_id/param），
+  // 来源为后端 SQLite 的 platforms / cities / categories 主表。
+  getMeta(platform) {
+    return request(platform ? '/meta' + qs({ platform }) : '/meta')
+  },
+  // 从平台线上接口同步城市/分类到本地库。只增补和更新，不删除；
+  // 客户手动启用/禁用的城市不受影响。返回 {cities, categories, synced_at, warnings}。
+  syncMeta(platform) {
+    return request(`/meta/sync/${encodeURIComponent(platform)}`, { method: 'POST' })
+  },
   listShows(params = {}) {
     return request('/shows' + qs(params))
   },
@@ -116,6 +126,9 @@ export const api = {
   },
   getBingtuoCredentials() {
     return request('/settings/bingtuo')
+  },
+  getBingtuoPassword() {
+    return request('/settings/bingtuo/password')
   },
   getBingtuoBalance() {
     return request('/settings/bingtuo/balance')

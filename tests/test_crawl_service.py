@@ -9,6 +9,7 @@ import pytest
 
 from app.core.config import AppConfig
 from app.models import CrawlJob, RawShowItem, SourcePlatform
+from app.repositories.storage.base import Storage
 from app.services import crawl as crawl_service
 
 
@@ -323,7 +324,7 @@ async def test_run_crawl_uses_checkpoint_for_discovered_detail_and_final_writes(
         ),
     ]
 
-    class RecordingStorage:
+    class RecordingStorage(Storage):
         root = tmp_path
 
         def __init__(self):
@@ -388,3 +389,90 @@ async def test_run_crawl_uses_checkpoint_for_discovered_detail_and_final_writes(
         ["done", "pending"],
     )
     assert storage.results == 1
+
+
+@pytest.mark.asyncio
+async def test_run_crawl_reports_duplicates_and_database_stock(monkeypatch, tmp_path):
+    """连采两次同一批数据：第二次全部算与库内重复，库存量不再增长。"""
+    config = AppConfig()
+    config.storage.backend = "sqlite"
+    config.storage.db_path = str(tmp_path / "stock.sqlite3")
+    config.storage.output_dir = str(tmp_path)
+    config.storage.run_subdir = False
+    job = CrawlJob(sources=[SourcePlatform.DAMAI], cities=["北京"], max_pages=1)
+    session = SimpleNamespace(save_platform_cookies=AsyncMock())
+
+    @asynccontextmanager
+    async def fake_browser_session(*args, **kwargs):
+        yield session
+
+    def _listed() -> list[RawShowItem]:
+        return [
+            RawShowItem(
+                source=SourcePlatform.DAMAI,
+                source_id="stock-1",
+                title="库存对照 A",
+                sessions_raw=[
+                    {"id": "s1", "start_time": "2030-01-01 19:30", "date_key": "20300101"},
+                    {"id": "s2", "start_time": "2030-01-02 19:30", "date_key": "20300102"},
+                ],
+            ),
+            RawShowItem(
+                source=SourcePlatform.DAMAI,
+                source_id="stock-2",
+                title="库存对照 B",
+            ),
+        ]
+
+    class StreamingCrawler:
+        async def crawl(self, *, on_items_discovered, on_item, **_kwargs):
+            items = _listed()
+            await on_items_discovered(items)
+            for item in items:
+                await on_item(item)
+            return items
+
+    monkeypatch.setattr(crawl_service, "browser_session", fake_browser_session)
+    monkeypatch.setattr(
+        crawl_service, "get_crawler", lambda *args, **kwargs: StreamingCrawler()
+    )
+
+    first = await crawl_service.run_crawl(job, config)
+
+    assert first.show_count == 3
+    # 空库起步：本次全是新增，采集前 0 条
+    assert first.duplicate_count == 0
+    assert first.db_rows_before == 0
+    assert first.db_rows_after == 3
+    assert first.db_visible_after == 3
+
+    second = await crawl_service.run_crawl(job, config)
+
+    assert second.show_count == 3
+    assert second.duplicate_count == 3
+    assert second.db_rows_before == 3
+    assert second.db_rows_after == 3
+
+
+@pytest.mark.asyncio
+async def test_run_crawl_leaves_stock_unset_for_json_backend(monkeypatch, tmp_path):
+    config = AppConfig()
+    config.storage.backend = "json"
+    config.storage.output_dir = str(tmp_path)
+    config.storage.run_subdir = False
+    job = CrawlJob(sources=[SourcePlatform.DAMAI], cities=["北京"], max_pages=1)
+    session = SimpleNamespace(save_platform_cookies=AsyncMock())
+
+    @asynccontextmanager
+    async def fake_browser_session(*args, **kwargs):
+        yield session
+
+    crawler = SimpleNamespace(crawl=AsyncMock(return_value=[]))
+    monkeypatch.setattr(crawl_service, "browser_session", fake_browser_session)
+    monkeypatch.setattr(crawl_service, "get_crawler", lambda *args, **kwargs: crawler)
+
+    result = await crawl_service.run_crawl(job, config)
+
+    assert result.duplicate_count is None
+    assert result.db_rows_before is None
+    assert result.db_rows_after is None

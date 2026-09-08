@@ -106,3 +106,23 @@ def test_no_date_filter_returns_all(tmp_path):
     repo = _range_repo(tmp_path)
 
     assert repo.count(ShowQuery()) == 5
+
+
+def test_date_filter_prefers_last_confirmed_at(tmp_path):
+    """last_confirmed_at 存在时优先于 crawled_at：重采确认也算当天采集。"""
+    local_midnight = _local_midnight()
+    yesterday_utc = _utc_stamp(local_midnight - timedelta(days=1) + timedelta(hours=1))
+    today_utc = _utc_stamp(local_midnight + timedelta(hours=1))
+    db = tmp_path / "daxi.sqlite3"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(_SCHEMA)
+        conn.execute(
+            "INSERT INTO shows "
+            "(id, source, source_id, title, payload, crawled_at, last_confirmed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("damai:0", "damai", "0", "老演出今天重采确认", "{}", yesterday_utc, today_utc),
+        )
+    repo = ShowRepository(db)
+
+    assert repo.count(ShowQuery(date=_day(-1))) == 0
+    assert repo.count(ShowQuery(date=_day(0))) == 1

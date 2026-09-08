@@ -10,14 +10,13 @@ function uniqueStrings(values) {
   return result
 }
 
-function showstartCities(sourceOptions) {
-  return uniqueStrings(
-    (Array.isArray(sourceOptions?.cities) ? sourceOptions.cities : [])
-      .map(city => (typeof city === 'string' ? city : city?.name)),
-  )
+function metaCityNames(metaMap, source) {
+  const cities = metaMap?.[source]?.cities
+  if (!Array.isArray(cities)) return []
+  return uniqueStrings(cities.map(city => (typeof city === 'string' ? city : city?.name)))
 }
 
-export function supportedCitiesForPlatform(platform, staticCities = [], sourceOptions = {}) {
+export function supportedCitiesForPlatform(platform, metaMap = {}) {
   const requested = Array.isArray(platform)
     ? platform
     : platform === 'all'
@@ -28,13 +27,8 @@ export function supportedCitiesForPlatform(platform, staticCities = [], sourceOp
   const seen = new Set()
 
   for (const source of sources) {
-    let cities = []
-    if (source === 'damai') cities = uniqueStrings(staticCities)
-    else if (source === 'maoyan') cities = uniqueStrings(sourceOptions?.maoyan_cities)
-    else if (source === 'showstart') cities = showstartCities(sourceOptions)
-    else continue
-
-    for (const city of cities) {
+    if (!['damai', 'maoyan', 'showstart'].includes(source)) continue
+    for (const city of metaCityNames(metaMap, source)) {
       if (seen.has(city)) continue
       seen.add(city)
       result.push(city)

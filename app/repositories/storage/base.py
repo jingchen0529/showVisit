@@ -45,6 +45,20 @@ class Storage(abc.ABC):
     def save_result(self, result: CrawlResult) -> Path:
         ...
 
+    def count_shows(self) -> tuple[int, int] | None:
+        """（库内演出行总数，其中台账可见行数）。后端不支持统计时返回 None。"""
+        return None
+
+    def count_preexisting_rows(self, shows: list[Show]) -> int | None:
+        """这批行里有多少在本实例首次写到它们之前就已经在库中。
+
+        契约：一个 Storage 实例只服务一次采集任务（create_storage 每次新建），
+        判定按"本实例第一次写这一行时库里有没有"累积，所以中途的增量
+        checkpoint 不会把自己刚写进去的行算成库内老数据。
+        后端不支持统计时返回 None。
+        """
+        return None
+
     @property
     @abc.abstractmethod
     def root(self) -> Path:

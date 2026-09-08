@@ -9,10 +9,11 @@ from typing import Any
 
 import orjson
 
-from app.core.cities import seed_cities_table
+from app.core.cities import seed_platform_metadata
 from app.models import CrawlResult, RawShowItem, Show
 from app.pipeline.normalize import split_show_by_sessions
 from app.repositories.storage.base import Storage, cleanup_staged, stage_bytes
+from app.utils.show_visibility import LEDGER_HIDDEN_CATEGORIES
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,8 @@ CREATE TABLE IF NOT EXISTS shows (
     poster_url TEXT,
     payload TEXT NOT NULL,
     crawled_at TEXT,
-    normalized_at TEXT
+    normalized_at TEXT,
+    last_confirmed_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS raw_items (
@@ -51,11 +53,6 @@ CREATE TABLE IF NOT EXISTS crawl_runs (
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS cities (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT UNIQUE NOT NULL,
-    sort_order INTEGER DEFAULT 0
-);
 """
 
 _PROJECT_KEY_CHUNK_SIZE = 300
@@ -70,6 +67,35 @@ def _project_key_chunks(
     ]
 
 
+def migrate_shows_schema(conn: sqlite3.Connection) -> None:
+    """shows 表存量迁移：补 last_confirmed_at 列并回填。
+
+    回填口径：优先取 raw_items 里该项目最近一次被抓到的时间（最近确认）；
+    raw_items 未覆盖的行退回首采 crawled_at。幂等：无表或列已存在直接跳过。
+    """
+    tables = {
+        row[0]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if "shows" not in tables:
+        return
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(shows)")}
+    if "last_confirmed_at" in columns:
+        return
+    conn.execute("ALTER TABLE shows ADD COLUMN last_confirmed_at TEXT")
+    conn.execute(
+        """
+        UPDATE shows SET last_confirmed_at = COALESCE(
+            (SELECT MAX(r.crawled_at) FROM raw_items r
+              WHERE r.source = shows.source AND r.source_id = shows.source_id),
+            crawled_at
+        )
+        """
+    )
+    conn.commit()
+    logger.info("sqlite schema migrated: shows.last_confirmed_at added and backfilled")
+
+
 class SqliteStorage(Storage):
     def __init__(self, root: Path, db_path: Path | None = None) -> None:
         self._root = root
@@ -80,7 +106,14 @@ class SqliteStorage(Storage):
         self._conn = sqlite3.connect(self._db_path)
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
-        seed_cities_table(self._conn)
+        migrate_shows_schema(self._conn)
+        seed_platform_metadata(self._conn)
+        # 本实例（= 一次采集任务）写过的演出行，以及其中写入前库里就已有的那些。
+        # 供 count_preexisting_rows 区分"重采到的老数据"与"本次新增"。
+        self._written_show_ids: set[str] = set()
+        self._preexisting_show_ids: set[str] = set()
+        self._pending_written: set[str] = set()
+        self._pending_preexisting: set[str] = set()
 
     @property
     def db_path(self) -> Path:
@@ -334,6 +367,26 @@ class SqliteStorage(Storage):
         data.pop("normalized_at", None)
         return data
 
+    def _track_preexisting(self, show_id: str, *, existed: bool) -> None:
+        """只在本实例第一次写这一行时判定它是库内老数据还是本次新增。
+
+        判定先暂存，等事务 commit 成功再并入；写库失败回滚时一起丢弃，
+        免得没落库的行占掉"已写过"名额、让后续重试的判定失真。
+        """
+        if not show_id:
+            return
+        if show_id in self._written_show_ids or show_id in self._pending_written:
+            return
+        self._pending_written.add(show_id)
+        if existed:
+            self._pending_preexisting.add(show_id)
+
+    def _commit_preexisting(self) -> None:
+        self._written_show_ids |= self._pending_written
+        self._preexisting_show_ids |= self._pending_preexisting
+        self._pending_written.clear()
+        self._pending_preexisting.clear()
+
     def _apply_shows_db(
         self,
         conn: sqlite3.Connection,
@@ -347,24 +400,40 @@ class SqliteStorage(Storage):
         emitted_blocked: set[tuple[str, str]] = set()
         rows = []
         skipped_unchanged = 0
+        confirm_touches: list[tuple[str | None, str]] = []
         for s in shows:
             key = (s.source.value, s.source_id)
             if key in blocked_keys:
+                # 库内已有更完整的数据、本批被防劣化拦下 → 这一行算重采到的老数据
+                self._track_preexisting(s.id, existed=True)
                 if key not in emitted_blocked:
-                    actual_shows.extend(
+                    existing_shows = [
                         Show.model_validate(orjson.loads(payload))
                         for payload in existing_by_key.get(key, [])
+                    ]
+                    actual_shows.extend(existing_shows)
+                    blocked_ids = [
+                        show.id for show in existing_shows if show.id
+                    ]
+                    confirm_touches.extend(
+                        (s.crawled_at.isoformat() if s.crawled_at else None, show_id)
+                        for show_id in blocked_ids
                     )
                     emitted_blocked.add(key)
                 continue
             accepted_shows.append(s)
             payload = orjson.dumps(s.model_dump(mode="json")).decode()
             old = existing_by_id.get(s.id)
+            self._track_preexisting(s.id, existed=old is not None)
             if old is not None and self._show_content_key(old) == self._show_content_key(
                 payload
             ):
-                # 与库中内容完全一致（仅时间戳不同）→ 不入库，保持原行原样。
+                # 与库中内容完全一致（仅时间戳不同）→ 不重写行，保持原行原样；
+                # 但「最近确认时间」要刷新为本次抓取时间。
                 skipped_unchanged += 1
+                confirm_touches.append(
+                    (s.crawled_at.isoformat() if s.crawled_at else None, s.id)
+                )
                 actual_shows.append(Show.model_validate(orjson.loads(old)))
                 continue
             actual_shows.append(s)
@@ -386,6 +455,7 @@ class SqliteStorage(Storage):
                     payload,
                     s.crawled_at.isoformat() if s.crawled_at else None,
                     s.normalized_at.isoformat() if s.normalized_at else None,
+                    s.crawled_at.isoformat() if s.crawled_at else None,
                 )
             )
         if skipped_unchanged:
@@ -412,8 +482,8 @@ class SqliteStorage(Storage):
             INSERT INTO shows (
                 id, source, source_id, title, city, venue_name, category, status,
                 min_price, max_price, start_time, url, poster_url, payload,
-                crawled_at, normalized_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                crawled_at, normalized_at, last_confirmed_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title,
                 city=excluded.city,
@@ -426,10 +496,16 @@ class SqliteStorage(Storage):
                 url=excluded.url,
                 poster_url=excluded.poster_url,
                 payload=excluded.payload,
-                normalized_at=excluded.normalized_at
+                normalized_at=excluded.normalized_at,
+                last_confirmed_at=excluded.last_confirmed_at
             """,
             rows,
         )
+        if confirm_touches:
+            conn.executemany(
+                "UPDATE shows SET last_confirmed_at = ? WHERE id = ?",
+                confirm_touches,
+            )
         return actual_shows
 
     @staticmethod
@@ -447,6 +523,9 @@ class SqliteStorage(Storage):
         )
 
     def _rollback_after_failure(self) -> None:
+        # 未落库的行不能占掉"已写过"名额，否则重试时的老数据/新增判定会失真
+        self._pending_written.clear()
+        self._pending_preexisting.clear()
         if not self._conn.in_transaction:
             return
         try:
@@ -493,6 +572,7 @@ class SqliteStorage(Storage):
             )
             temp_path = stage_bytes(json_path, self._shows_json(actual))
             self._conn.commit()
+            self._commit_preexisting()
             temp_path.replace(json_path)
             return json_path
         except Exception:
@@ -541,6 +621,7 @@ class SqliteStorage(Storage):
             raw_temp = stage_bytes(raw_path, raw_payload)
             show_temp = stage_bytes(show_path, show_payload)
             self._conn.commit()
+            self._commit_preexisting()
             raw_temp.replace(raw_path)
             show_temp.replace(show_path)
             return raw_path, show_path
@@ -549,6 +630,33 @@ class SqliteStorage(Storage):
             raise
         finally:
             cleanup_staged(raw_temp, show_temp)
+
+    def count_shows(self) -> tuple[int, int]:
+        """（库内演出行总数，其中台账可见行数）。可见口径与 show_repo 查询一致。"""
+        total_row = self._conn.execute("SELECT COUNT(*) FROM shows").fetchone()
+        total = int(total_row[0]) if total_row else 0
+        if not LEDGER_HIDDEN_CATEGORIES:
+            return total, total
+        placeholders = ",".join("?" for _ in LEDGER_HIDDEN_CATEGORIES)
+        hidden_row = self._conn.execute(
+            f"SELECT COUNT(*) FROM shows WHERE category IN ({placeholders})",
+            LEDGER_HIDDEN_CATEGORIES,
+        ).fetchone()
+        hidden = int(hidden_row[0]) if hidden_row else 0
+        return total, max(0, total - hidden)
+
+    def count_preexisting_rows(self, shows: list[Show]) -> int:
+        """这批行里有多少是本次采集之前库里就已有的（重采确认到的老数据）。
+
+        判定在 `_apply_shows_db` 写入时逐行累积（见 `_track_preexisting`），
+        所以任务中途的增量 checkpoint 不会把自己刚写进去的行算成老数据。
+        """
+        ids: set[str] = set()
+        for show in shows:
+            for row in (split_show_by_sessions(show) if show.sessions else [show]):
+                if row.id:
+                    ids.add(row.id)
+        return len(ids & self._preexisting_show_ids)
 
     def save_result(self, result: CrawlResult) -> Path:
         payload = orjson.dumps(result.model_dump(mode="json")).decode()

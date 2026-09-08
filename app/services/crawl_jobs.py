@@ -22,6 +22,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Optional
 
+from app.core.clock import utc_now
 from app.core.config import AppConfig, load_config
 from app.models import CrawlJob, CrawlResult
 from app.services.crawl import run_crawl
@@ -54,6 +55,48 @@ def _result_ledger_counts(result: CrawlResult) -> tuple[int, int]:
     if visible is None:
         visible = max(0, result.show_count - hidden)
     return int(visible), int(hidden)
+
+
+def _result_stock_counts(
+    result: CrawlResult,
+) -> tuple[int, int, int, int, int, int] | None:
+    """（重复、新增、采集前总行、采集后总行、采集前可见、采集后可见）。
+
+    JSON 后端与旧结果不带库存统计，此时返回 None，展示层跳过这一段。
+    """
+    if (
+        result.duplicate_count is None
+        or result.db_rows_before is None
+        or result.db_rows_after is None
+    ):
+        return None
+    duplicate = max(0, min(int(result.duplicate_count), int(result.show_count)))
+    added = max(0, int(result.show_count) - duplicate)
+    before = int(result.db_rows_before)
+    after = int(result.db_rows_after)
+    visible_before = int(
+        result.db_visible_before if result.db_visible_before is not None else before
+    )
+    visible_after = int(
+        result.db_visible_after if result.db_visible_after is not None else after
+    )
+    return duplicate, added, before, after, visible_before, visible_after
+
+
+def _stock_summary(result: CrawlResult) -> str:
+    """库存对照短语：重复/新增 + 采集前后库内数量。统计缺失时返回空串。"""
+    counts = _result_stock_counts(result)
+    if counts is None:
+        return ""
+    duplicate, added, before, after, visible_before, visible_after = counts
+    text = (
+        f"其中与库内数据重复 {duplicate} 条、新增 {added} 条；"
+        f"库内数据采集前 {before} 条、现在 {after} 条"
+    )
+    # 库里存着隐藏大类时两个口径不一致，补一段台账口径，避免与数据查看页对不上
+    if (visible_before, visible_after) != (before, after):
+        text += f"（台账可见 {visible_before} → {visible_after} 条）"
+    return text
 
 
 class JobState(str, Enum):
@@ -116,7 +159,7 @@ class JobRecord:
     id: str
     job: CrawlJob
     state: JobState = JobState.PENDING
-    created_at: datetime = field(default_factory=datetime.utcnow)
+    created_at: datetime = field(default_factory=utc_now)
     started_at: Optional[datetime] = None
     finished_at: Optional[datetime] = None
     result: Optional[CrawlResult] = None
@@ -134,7 +177,7 @@ class JobRecord:
             "required": True,
             "reason": reason or "验证码自动破解失败，请在浏览器中手动拖动滑块",
             "provider": provider,
-            "updated_at": datetime.utcnow().isoformat() + "Z",
+            "updated_at": utc_now().isoformat() + "Z",
         }
 
     def clear_manual_captcha(self) -> None:
@@ -144,7 +187,7 @@ class JobRecord:
     def append_log(self, level: str, text: str) -> None:
         """追加一条可展示日志；超出上限丢弃最旧条目。"""
         entry = {
-            "ts": datetime.utcnow().isoformat() + "Z",
+            "ts": utc_now().isoformat() + "Z",
             "level": (level or "INFO").upper(),
             "text": text,
         }
@@ -181,12 +224,19 @@ class JobRecord:
         if r is None:
             return None
         visible, hidden = _result_ledger_counts(r)
+        stock = _result_stock_counts(r)
         return {
             "raw_count": r.raw_count,
             "show_count": r.show_count,
             "ledger_visible_count": visible,
             "ledger_hidden_count": hidden,
             "ledger_hidden_by_category": dict(r.ledger_hidden_by_category),
+            "duplicate_count": stock[0] if stock else None,
+            "new_count": stock[1] if stock else None,
+            "db_rows_before": stock[2] if stock else None,
+            "db_rows_after": stock[3] if stock else None,
+            "db_visible_before": stock[4] if stock else None,
+            "db_visible_after": stock[5] if stock else None,
             "by_source": r.by_source,
             "errors": [translate_task_error(err) for err in r.errors],
             "output_path": r.output_path,
@@ -288,14 +338,14 @@ class CrawlJobManager:
         if record.state in (JobState.PENDING, JobState.RUNNING):
             record.state = JobState.CANCELLED
             record.error = "任务已取消"
-            record.finished_at = datetime.utcnow()
+            record.finished_at = utc_now()
         if self._active_id == record.id:
             self._active_id = None
         self._trim_completed_history()
 
     async def _run(self, record: JobRecord, config: AppConfig) -> None:
         record.state = JobState.RUNNING
-        record.started_at = datetime.utcnow()
+        record.started_at = utc_now()
         record.append_log("INFO", "开始采集：正在启动采集环境…")
 
         handler = _JobLogHandler(record)
@@ -319,6 +369,9 @@ class CrawlJobManager:
             result = await run_crawl(record.job, config)
             record.result = result
             visible_count, hidden_count = _result_ledger_counts(result)
+            stock_counts = _result_stock_counts(result)
+            stock_text = _stock_summary(result)
+            stock_suffix = f"；{stock_text}" if stock_text else ""
             result_summary = (
                 f"入库 {result.show_count} 条、台账可见 {visible_count} 条、"
                 f"隐藏{_LEDGER_HIDDEN_LABEL} {hidden_count} 条"
@@ -342,27 +395,45 @@ class CrawlJobManager:
                 if record.state is JobState.PARTIAL:
                     record.append_log(
                         "WARN",
-                        f"采集部分完成：{result_summary} / 原始 {result.raw_count} 条",
+                        f"采集部分完成：{result_summary} / 原始 {result.raw_count} 条"
+                        f"{stock_suffix}",
                     )
                 else:
                     record.append_log(
                         "ERROR",
-                        f"采集失败：{result_summary} / 原始 {result.raw_count} 条",
+                        f"采集失败：{result_summary} / 原始 {result.raw_count} 条"
+                        f"{stock_suffix}",
                     )
             else:
                 record.state = JobState.SUCCEEDED
                 record.append_log(
                     "INFO",
-                    f"采集完成：{result_summary} / 原始 {result.raw_count} 条",
+                    f"采集完成：{result_summary} / 原始 {result.raw_count} 条"
+                    f"{stock_suffix}",
                 )
-            logger.info(
-                "crawl job done id=%s shows=%s ledger_visible=%s ledger_hidden=%s errors=%s",
-                record.id,
-                result.show_count,
-                visible_count,
-                hidden_count,
-                len(result.errors),
-            )
+            if stock_counts is None:
+                logger.info(
+                    "crawl job done id=%s shows=%s ledger_visible=%s "
+                    "ledger_hidden=%s errors=%s",
+                    record.id,
+                    result.show_count,
+                    visible_count,
+                    hidden_count,
+                    len(result.errors),
+                )
+            else:
+                logger.info(
+                    "crawl job done id=%s shows=%s ledger_visible=%s "
+                    "ledger_hidden=%s errors=%s duplicates=%s new=%s "
+                    "db_before=%s db_after=%s "
+                    "db_visible_before=%s db_visible_after=%s",
+                    record.id,
+                    result.show_count,
+                    visible_count,
+                    hidden_count,
+                    len(result.errors),
+                    *stock_counts,
+                )
         except asyncio.CancelledError:
             record.state = JobState.CANCELLED
             record.error = "任务已取消"
@@ -378,7 +449,7 @@ class CrawlJobManager:
             root.removeHandler(handler)
             for lg, prev in touched:
                 lg.setLevel(prev)
-            record.finished_at = datetime.utcnow()
+            record.finished_at = utc_now()
             if self._active_id == record.id:
                 self._active_id = None
             self._trim_completed_history()

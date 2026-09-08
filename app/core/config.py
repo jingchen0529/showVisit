@@ -81,6 +81,9 @@ class CrawlConfig(BaseModel):
     enrich_detail: bool = True
     # subpage 全局最小请求间隔；带 0～25% 抖动，避免长档期形成突发流量。
     detail_delay_seconds: float = Field(default=1.5, ge=0.0, le=30.0)
+    # 猫眼详情接口频控严格（易触发 500 前方拥堵），单条详情抓取间隔拉长至 5~10 秒
+    maoyan_detail_delay_min: float = Field(default=5.0, ge=0.0, le=60.0)
+    maoyan_detail_delay_max: float = Field(default=10.0, ge=0.0, le=60.0)
     # 每个项目最多按日历拉多少个日期；0 = 不截断，保证详情完整。
     detail_date_limit: int = Field(default=0, ge=0, le=366)
     # 单个详情子请求最多 3 次，失败间隔固定 2 秒。

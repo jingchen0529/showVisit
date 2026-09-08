@@ -6,65 +6,59 @@ import {
   supportedCitiesForPlatform,
 } from '../src/utils/crawlCapabilities.js'
 
-test('damai cities come from the ordered static list without blanks or duplicates', () => {
-  const staticCities = [' 北京 ', '上海', '', '北京', '广州']
+test('cities come from the platform meta map, trimmed and deduplicated', () => {
+  const meta = {
+    damai: { cities: [{ name: ' 北京 ' }, { name: '上海' }, { name: '' }, { name: '北京' }, '广州'] },
+  }
 
   assert.deepEqual(
-    supportedCitiesForPlatform('damai', staticCities, {}),
+    supportedCitiesForPlatform('damai', meta),
     ['北京', '上海', '广州'],
   )
 })
 
-test('maoyan exposes only the explicit backend city contract', () => {
-  const sourceOptions = {
-    maoyan_cities: [' 成都 ', '上海', '成都', ''],
-    cities: [{ name: '秀动城市' }],
+test('maoyan exposes only the meta-provided city contract', () => {
+  const meta = {
+    maoyan: { cities: [{ name: ' 成都 ' }, { name: '上海' }, { name: '成都' }, { name: '' }] },
+    showstart: { cities: [{ name: '秀动城市' }] },
   }
 
-  assert.deepEqual(
-    supportedCitiesForPlatform('maoyan', ['北京', '广州'], sourceOptions),
-    ['成都', '上海'],
-  )
-  assert.deepEqual(
-    supportedCitiesForPlatform('maoyan', ['北京'], {}),
-    [],
-  )
+  assert.deepEqual(supportedCitiesForPlatform('maoyan', meta), ['成都', '上海'])
+  assert.deepEqual(supportedCitiesForPlatform('maoyan', {}), [])
 })
 
-test('showstart cities come from dynamic option names', () => {
-  assert.deepEqual(
-    supportedCitiesForPlatform('showstart', ['北京'], {
+test('showstart cities come from meta city names', () => {
+  const meta = {
+    showstart: {
       cities: [
-        { code: '10', name: ' 杭州 ' },
-        '上海',
-        { code: '11', name: '杭州' },
-        { code: '12', name: '' },
+        { name: ' 杭州 ' },
+        { name: '上海' },
+        { name: '杭州' },
+        { name: '' },
       ],
-    }),
-    ['杭州', '上海'],
-  )
+    },
+  }
+  assert.deepEqual(supportedCitiesForPlatform('showstart', meta), ['杭州', '上海'])
 })
 
 test('all platforms form a stable union and never mutate producer inputs', () => {
-  const staticCities = ['北京', '上海']
-  const sourceOptions = {
-    maoyan_cities: ['上海', '成都'],
-    cities: [{ name: '成都' }, { name: '武汉' }],
+  const meta = {
+    damai: { cities: [{ name: '北京' }, { name: '上海' }] },
+    maoyan: { cities: [{ name: '上海' }, { name: '成都' }] },
+    showstart: { cities: [{ name: '成都' }, { name: '武汉' }] },
   }
-  const originalStatic = structuredClone(staticCities)
-  const originalOptions = structuredClone(sourceOptions)
+  const originalMeta = structuredClone(meta)
 
   assert.deepEqual(
-    supportedCitiesForPlatform('all', staticCities, sourceOptions),
+    supportedCitiesForPlatform('all', meta),
     ['北京', '上海', '成都', '武汉'],
   )
   assert.deepEqual(
-    supportedCitiesForPlatform(['showstart', 'maoyan'], staticCities, sourceOptions),
+    supportedCitiesForPlatform(['showstart', 'maoyan'], meta),
     ['成都', '武汉', '上海'],
   )
-  assert.deepEqual(staticCities, originalStatic)
-  assert.deepEqual(sourceOptions, originalOptions)
-  assert.deepEqual(supportedCitiesForPlatform('unknown', staticCities, sourceOptions), [])
+  assert.deepEqual(meta, originalMeta)
+  assert.deepEqual(supportedCitiesForPlatform('unknown', meta), [])
 })
 
 test('showstart submission can be built without Bingtuo credentials', () => {

@@ -17,6 +17,7 @@ from app.crawlers.damai import DamaiCrawler
 from app.crawlers.damai.crawler import _SearchAjaxError
 from app.crawlers.maoyan import MaoyanCrawler
 import app.crawlers.maoyan.crawler as maoyan_crawler_module
+from app.models import RawShowItem, SourcePlatform
 from app.pipeline.normalize import _fallback_source_id
 import app.utils.identity as identity_utils
 
@@ -1584,3 +1585,76 @@ def test_damai_theme_category_goes_to_tn_not_ctl():
     )
     assert ajax_cat["ctl"] == ["演唱会"]
     assert ajax_cat["tn"] == [""]
+
+
+@pytest.mark.asyncio
+async def test_maoyan_enrich_details_rate_limited_logs_congestion_and_preserves_item(monkeypatch):
+    config = AppConfig()
+    config.crawl.detail_delay_seconds = 0
+    crawler = MaoyanCrawler(_MaoyanSession(), config)  # type: ignore[arg-type]
+
+    async def mock_fetch_detail(page, url):
+        return {
+            "status": 200,
+            "text": '{"code": 500, "message": "前方拥堵 请稍后重试"}',
+        }
+
+    monkeypatch.setattr(crawler, "_fetch_detail", mock_fetch_detail)
+
+    item = RawShowItem(
+        source=SourcePlatform.MAOYAN,
+        source_id="12345",
+        title="测试演出",
+        city="北京",
+        venue_name="国家大剧院",
+    )
+
+    logged_warnings = []
+    monkeypatch.setattr(
+        crawler.log,
+        "warning",
+        lambda msg, *args: logged_warnings.append(msg % args if args else msg),
+    )
+
+    await crawler._enrich_details(object(), 1, [item])
+
+    assert len(logged_warnings) == 1
+    assert "猫眼方提示前方拥堵 请稍后重试" in logged_warnings[0]
+    assert "500" not in logged_warnings[0]
+    assert item.title == "测试演出"
+    assert item.venue_name == "国家大剧院"
+
+
+@pytest.mark.asyncio
+async def test_maoyan_enrich_details_sleeps_between_min_and_max_delay(monkeypatch):
+    config = AppConfig()
+    config.crawl.detail_delay_seconds = 1.5
+    config.crawl.maoyan_detail_delay_min = 5.0
+    config.crawl.maoyan_detail_delay_max = 10.0
+    crawler = MaoyanCrawler(_MaoyanSession(), config)  # type: ignore[arg-type]
+
+    async def mock_fetch_detail(page, url):
+        return {"status": 500, "text": "error"}
+
+    monkeypatch.setattr(crawler, "_fetch_detail", mock_fetch_detail)
+
+    sleep_calls = []
+
+    async def mock_sleep(seconds):
+        sleep_calls.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", mock_sleep)
+
+    item = RawShowItem(
+        source=SourcePlatform.MAOYAN,
+        source_id="12345",
+        title="测试演出",
+        city="北京",
+    )
+
+    await crawler._enrich_details(object(), 1, [item])
+
+    assert len(sleep_calls) == 1
+    assert 5.0 <= sleep_calls[0] <= 10.0
+
+

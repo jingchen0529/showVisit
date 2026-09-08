@@ -1,70 +1,185 @@
-"""全量预设城市数据清单（图1 + 图2 全量城市，对齐大麦网官方城市顺序）。"""
+"""平台 / 城市 / 分类主表的建表与种子数据写入。
+
+数据源来自 app.core.platform_meta（由 data/city_meta/*.json 固化生成）。
+旧版单表 cities(name, sort_order) 已废弃，检测到旧结构时自动 DROP 重建。
+
+两类主数据的权威来源不同，seed 的行为也不一样：
+
+**城市 —— 只在空库时填充一次，之后由设置页的同步按钮维护。**
+城市是会变的线上数据，打包时的快照没有权威性；每次启动都回写只会把客户刚
+同步到的结果按旧快照打回去。所以 seed 只负责「首次安装能立刻用」这一件事，
+某平台一旦有了城市行，seed 就再也不碰它。
+
+**分类 —— 以种子为权威，每次启动回写并清理。**
+猫眼的 categoryId 与大麦的 ctl/tn 分流是仓库内的映射知识，线上接口不提供，
+所以必须靠发版更新，也因此要清理种子里已经删掉的分类（如大麦下掉的
+「旅游展览」），否则老库会一直留着它。唯一例外是秀动——它的演出风格能真
+同步，同步过的行带 synced_at，seed 不覆盖也不删除。
+"""
 
 from __future__ import annotations
 
 import sqlite3
 
-PRESET_CITIES: list[str] = [
-    # --- 图 1 全量城市 ---
-    "全部", "成都", "上海", "北京", "苏州", "杭州", "广州", "西安", "重庆", "南京", "张家界",
-    "太原", "洛阳", "武汉", "厦门", "深圳", "长沙", "德阳", "三亚", "阿坝", "天津",
-    "郑州", "泉州", "宁波", "沈阳", "青岛", "金华", "南昌", "清远", "湖州", "福州",
-    "西双版纳", "珠海", "桂林", "台州", "绍兴", "大同", "扬州", "温州", "佛山", "无锡",
-    "济南", "常州", "哈尔滨", "烟台", "丽江", "合肥", "徐州", "大连", "大理", "咸阳",
-    "嘉兴", "九江", "济宁", "乐山", "黄山", "威海", "上饶", "海口", "银川", "昆明",
-    "漳州", "安顺", "酒泉", "乌鲁木齐", "临沂", "宜昌", "石家庄", "南宁", "潍坊", "开封",
-    "赣州", "舟山", "恩施", "岳阳", "衢州", "丽水", "贵阳", "安阳", "景德镇", "黔东南",
-    "北海", "南通", "长春", "拉萨", "兰州", "晋中", "镇江", "万宁", "秦皇岛", "遵义",
-    "延边", "柳州", "盐城", "陵水", "东莞", "泰州", "黔南", "南平", "江门", "宝鸡",
-    "惠州", "淮安", "绵阳", "呼和浩特", "中国香港", "临汾", "汉中", "宜春", "延安",
-    "安庆", "芜湖", "荆州", "泰安", "韶关", "连云港", "雅安", "吉安", "张掖", "襄阳",
-    "河池", "衡阳", "保定", "六安", "南阳", "承德", "云浮", "郴州", "株洲", "黔西南",
-    "三明", "天水", "萍乡", "龙岩", "西宁", "黄冈", "广元", "吐鲁番", "宿迁", "廊坊",
-    "黄石", "日照", "张家口", "渭南", "苗栗", "阜阳", "池州", "邯郸", "中国澳门", "汕头",
-    "丹东", "十堰", "宜宾", "崇左", "枣庄", "自贡", "宣城", "白山", "凉山", "唐山",
-    "德州", "忻州", "梅州", "潮州", "迪庆", "昌吉", "淄博", "常德", "鹰潭", "咸宁",
-    "宁德", "平顶山", "河源", "鄂尔多斯", "儋州", "运城", "中山", "湘西", "伊犁", "玉林",
-    "鞍山", "保山", "南充", "眉山", "茂名", "陇南", "焦作", "聊城", "营口", "资阳",
-    "长治", "包头", "晋城", "本溪", "阿克苏", "临沧", "呼伦贝尔", "喀什", "玉溪", "甘孜",
-    "朔州", "锦州", "中卫", "六盘水", "孝感", "琼海", "红河", "贺州", "周口", "新乡",
-    "毕节", "荆门", "菏泽", "赤峰", "阿勒泰", "榆林", "百色", "保亭", "肇庆", "贵港",
-    "商洛", "定西", "湘潭", "滨州", "邢台", "信阳", "普洱", "泸州", "许昌", "驻马店",
-    "马鞍山", "巴中", "抚州", "永州", "海北", "吉林", "滁州", "辽阳", "阳江", "娄底",
-    "巴音郭楞", "平凉", "随州", "东营", "定安", "抚顺", "湛江", "莆田", "常熟", "揭阳",
-    "嘉峪关", "昆山", "鹤壁", "乌兰察布", "亳州", "哈密", "巴黎", "林芝", "琼中",
-    "阿拉善", "齐齐哈尔", "三门峡", "宿州", "盘锦", "衡水", "博尔塔拉", "曲靖", "海西",
-    "克拉玛依", "大庆", "广安", "文昌", "邵阳", "铜仁", "新余", "濮阳", "牡丹江", "益阳",
+from app.core.platform_meta import CATEGORIES, CITIES, PLATFORMS
 
-    # --- 图 2 全量城市 ---
-    "葫芦岛", "阳泉", "商丘", "德宏", "汕尾", "漯河", "东方", "内江", "吉隆坡", "吴忠",
-    "安康", "铜川", "兴安盟", "大兴安岭", "昭通", "楚雄", "沧州", "潜江", "神农架",
-    "和田", "山南", "通化", "钦州", "阜新", "克孜勒苏柯尔克孜", "吕梁", "张家港", "朝阳",
-    "来宾", "武威", "海南州", "梧州", "莱芜", "蚌埠", "达州", "新加坡", "那曲", "鄂州",
-    "锡林郭勒", "仙桃", "通辽", "遂宁", "黑河", "乐东", "利雅得", "双鸭山", "固原",
-    "屯昌", "泰国曼谷", "淮南", "高雄", "乌海", "怀化", "攀枝花", "甘南", "辽源",
-    "重庆涪陵", "金昌", "防城港", "黄南", "东京", "五指山", "塔城",
-    "市民公园西路7号中海广场商业街区中海环宇天地B1层01号", "悉尼", "新竹", "白银", "铁岭",
-    "铜陵", "韩国首尔", "鸡西", "Bangkok", "Goyang", "Madrid", "Osaka shi nishi ku",
-    "Tokyo (Chiba)", "中国澳门路氹", "临夏", "京畿道", "仁川", "伊春", "佳木斯", "台北",
-    "墨尔本", "大阪", "宜兰", "文山", "日喀则", "日本东京", "日本大阪", "泰国普吉", "济源",
-    "淮北", "胡志明", "韩国仁川"
-]
+_META_SCHEMA = """
+CREATE TABLE IF NOT EXISTS platforms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS categories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    platform_id INTEGER NOT NULL REFERENCES platforms(id),
+    name TEXT NOT NULL,
+    external_id TEXT DEFAULT '',
+    param TEXT DEFAULT '',
+    parent_name TEXT DEFAULT '',
+    sort_order INTEGER DEFAULT 0,
+    enabled INTEGER DEFAULT 1,
+    synced_at TEXT DEFAULT '',
+    UNIQUE (platform_id, name, parent_name)
+);
+"""
 
 
-def seed_cities_table(conn: sqlite3.Connection) -> None:
-    """初始化建表并写入/补齐预设城市列表。"""
+def _migrate_categories_table(conn: sqlite3.Connection) -> None:
+    """旧版 categories（无 parent_name、UNIQUE(platform_id,name)）不能容纳
+    跨父类的同名子类（如演唱会与话剧歌剧下各有「其他」），直接 DROP 重建。
+    分类是种子主数据，没有用户手写内容需要保留。"""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(categories)")}
+    if cols and "parent_name" not in cols:
+        conn.execute("DROP TABLE categories")
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    """给已存在的表补列（老库升级路径）。"""
+    try:
+        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    except sqlite3.Error:
+        return
+    if cols and column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
+def _create_cities_table(conn: sqlite3.Connection) -> None:
+    """按新结构创建 cities 表；旧版（无 platform_id 列）直接 DROP 重建。"""
+    try:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(cities)")}
+    except sqlite3.Error:
+        cols = set()
+    if cols and "platform_id" not in cols:
+        conn.execute("DROP TABLE cities")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS cities (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT UNIQUE NOT NULL,
-            sort_order INTEGER DEFAULT 0
+            platform_id INTEGER NOT NULL REFERENCES platforms(id),
+            name TEXT NOT NULL,
+            external_id TEXT DEFAULT '',
+            pinyin TEXT DEFAULT '',
+            is_hot INTEGER DEFAULT 0,
+            sort_order INTEGER DEFAULT 0,
+            enabled INTEGER DEFAULT 1,
+            synced_at TEXT DEFAULT '',
+            UNIQUE (platform_id, name)
         );
         """
     )
-    rows = [(city, i) for i, city in enumerate(PRESET_CITIES)]
+
+
+def _seed_cities(conn: sqlite3.Connection, platform_ids: dict[str, int]) -> None:
+    """只给还没有任何城市的平台填充种子，已有城市的平台完全不动。
+
+    城市的权威来源是设置页的同步按钮（app/services/meta_sync.py），
+    这里仅保证首次安装 / 空库时采集页不是空的。
+    """
+    seeded = {
+        row[0]
+        for row in conn.execute("SELECT DISTINCT platform_id FROM cities")
+    }
+    # 大麦等平台的 hot 城市会在「其他」分组里重复出现；按 (platform, name) 去重，
+    # is_hot 取真、sort_order 取更小值，保证热门标记不被普通行覆盖。
+    merged: dict[tuple[str, str], list] = {}
+    for p, name, ext_id, pinyin, is_hot, sort in CITIES:
+        pid = platform_ids[p]
+        if pid in seeded:
+            continue
+        key = (p, name)
+        if key not in merged:
+            merged[key] = [pid, name, ext_id, pinyin, int(is_hot), sort]
+            continue
+        row = merged[key]
+        row[4] = int(bool(row[4] or is_hot))
+        row[5] = min(row[5], sort)
+    if not merged:
+        return
     conn.executemany(
-        "INSERT OR IGNORE INTO cities (name, sort_order) VALUES (?, ?)",
-        rows
+        """
+        INSERT OR IGNORE INTO cities
+            (platform_id, name, external_id, pinyin, is_hot, sort_order)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        list(merged.values()),
     )
+
+
+def _seed_categories(conn: sqlite3.Connection, platform_ids: dict[str, int]) -> None:
+    """分类以种子为权威：回写种子值，并删掉种子里已经不存在的分类。
+
+    只处理 synced_at 为空的行——秀动的演出风格由同步按钮维护，既不回写也不删。
+    """
+    cat_rows = [
+        (platform_ids[p], name, ext_id, param, parent, sort)
+        for p, name, ext_id, param, parent, sort in CATEGORIES
+    ]
+    conn.executemany(
+        """
+        INSERT INTO categories
+            (platform_id, name, external_id, param, parent_name, sort_order)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (platform_id, name, parent_name) DO UPDATE SET
+            external_id = excluded.external_id,
+            param = excluded.param,
+            sort_order = excluded.sort_order
+        WHERE categories.synced_at = ''
+        """,
+        cat_rows,
+    )
+
+    # 清理下架分类：种子里没有、又不是同步来的行。逐 id 删而不是拼一条巨大的
+    # NOT IN——SQLite 不支持元组 IN，且分类总量只有几十条。
+    keep = {(pid, name, parent) for pid, name, _, _, parent, _ in cat_rows}
+    stale = [
+        (row[0],)
+        for row in conn.execute(
+            "SELECT id, platform_id, name, parent_name FROM categories "
+            "WHERE synced_at = ''"
+        )
+        if (row[1], row[2], row[3]) not in keep
+    ]
+    if stale:
+        conn.executemany("DELETE FROM categories WHERE id = ?", stale)
+
+
+def seed_platform_metadata(conn: sqlite3.Connection) -> None:
+    """初始化 platforms / cities / categories 三表并补齐种子数据。"""
+    _migrate_categories_table(conn)
+    conn.executescript(_META_SCHEMA)
+    _create_cities_table(conn)
+    # 老库升级：两张表都可能缺 synced_at
+    _ensure_column(conn, "cities", "synced_at", "TEXT DEFAULT ''")
+    _ensure_column(conn, "categories", "synced_at", "TEXT DEFAULT ''")
+
+    conn.executemany(
+        "INSERT OR IGNORE INTO platforms (code, name) VALUES (?, ?)", PLATFORMS
+    )
+    platform_ids = {
+        row[1]: row[0]
+        for row in conn.execute("SELECT id, code FROM platforms")
+    }
+    _seed_cities(conn, platform_ids)
+    _seed_categories(conn, platform_ids)
     conn.commit()

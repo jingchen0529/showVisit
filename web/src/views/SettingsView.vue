@@ -24,19 +24,76 @@ const bingtuoUser = ref('')
 const bingtuoPass = ref('')
 const savedBingtuoUser = ref('')
 const savedBingtuoPass = ref('')
+const hasPasswordConfigured = ref(false)
 const fruitCaptchaType = ref('1358')
 const showPassword = ref(false)
 const hasCompleteBingtuoCredentials = computed(
-  () => Boolean(bingtuoUser.value.trim() && bingtuoPass.value.trim())
+  () => Boolean(bingtuoUser.value.trim() && (bingtuoPass.value.trim() || hasPasswordConfigured.value))
 )
 const hasSavedBingtuoCredentials = computed(
   () => hasCompleteBingtuoCredentials.value &&
     bingtuoUser.value === savedBingtuoUser.value &&
-    bingtuoPass.value === savedBingtuoPass.value
+    (bingtuoPass.value === savedBingtuoPass.value || (hasPasswordConfigured.value && !bingtuoPass.value.trim()))
 )
 
 // 过码模式：auto=自动过码（打码平台/本地，失败人工兜底）| manual=手动过码（直接弹窗人工拖滑块）
 const captchaMode = ref('auto')
+
+// --- 城市同步 ---
+// 只面向城市：分类由 platform_meta 种子维护、随版本下发，UI 不展示其结果。
+// （后端同步秀动时会顺带更新演出风格，属于内部行为，不在此处报告。）
+const syncPlatforms = [
+  {
+    code: 'damai',
+    label: '大麦网',
+    short: '大麦',
+    hint: '从大麦官方城市接口拉取热门与全部城市（含热门标记）',
+  },
+  {
+    code: 'maoyan',
+    label: '猫眼演出',
+    short: '猫眼',
+    hint: '从猫眼前端配置接口拉取城市及其 ID 与拼音',
+  },
+  {
+    code: 'showstart',
+    label: '秀动 (ShowStart)',
+    short: '秀动',
+    hint: '拉取秀动当前可采集的城市列表',
+  },
+]
+// 后端串行化了同步，前端也只允许一个在跑，避免按钮全部可点却排队
+const syncingPlatform = ref('')
+const syncResults = ref({})
+
+async function runMetaSync(platform) {
+  if (syncingPlatform.value) return
+  syncingPlatform.value = platform
+  try {
+    const data = await api.syncMeta(platform)
+    syncResults.value = { ...syncResults.value, [platform]: data }
+    const { added, fetched } = data.cities
+    toast.success(
+      added > 0
+        ? `城市同步成功：新增 ${added} 个，共 ${fetched} 项`
+        : `城市同步成功：${fetched} 个城市已是最新`
+    )
+  } catch (e) {
+    const message = e.message || '网络连接中断'
+    syncResults.value = { ...syncResults.value, [platform]: { error: message } }
+    toast.error('城市同步失败: ' + message)
+  } finally {
+    syncingPlatform.value = ''
+  }
+}
+
+function formatSyncTime(value) {
+  if (!value) return ''
+  // 后端存的是 naive UTC ISO 串（见 app/core/clock.py），补 Z 才能按 UTC 解析
+  const dt = new Date(/[Z+]/.test(value) ? value : value + 'Z')
+  if (Number.isNaN(dt.getTime())) return value
+  return dt.toLocaleString('zh-CN', { hour12: false })
+}
 
 // 冰拓剩余打码点数
 const balance = ref(null)
@@ -124,9 +181,37 @@ async function loadSettings() {
     const data = await api.getSettings()
     if (data.bingtuo) {
       bingtuoUser.value = data.bingtuo.username || ''
-      bingtuoPass.value = data.bingtuo.password || ''
       savedBingtuoUser.value = bingtuoUser.value
-      savedBingtuoPass.value = bingtuoPass.value
+      hasPasswordConfigured.value = Boolean(data.bingtuo.has_password)
+
+      if (hasPasswordConfigured.value) {
+        // 先从本地缓存读取真实密码
+        const cachedPass = localStorage.getItem('daxi_bingtuo_password')
+        if (cachedPass) {
+          bingtuoPass.value = cachedPass
+          savedBingtuoPass.value = cachedPass
+        } else {
+          // 本地无缓存时调用接口获取已保存的密码
+          try {
+            const pwdData = await api.getBingtuoPassword()
+            if (pwdData && pwdData.password) {
+              bingtuoPass.value = pwdData.password
+              savedBingtuoPass.value = pwdData.password
+              localStorage.setItem('daxi_bingtuo_password', pwdData.password)
+            } else {
+              bingtuoPass.value = '••••••••'
+              savedBingtuoPass.value = '••••••••'
+            }
+          } catch {
+            bingtuoPass.value = '••••••••'
+            savedBingtuoPass.value = '••••••••'
+          }
+        }
+      } else {
+        bingtuoPass.value = ''
+        savedBingtuoPass.value = ''
+        localStorage.removeItem('daxi_bingtuo_password')
+      }
     }
     if (data.fruit_captcha_type) {
       fruitCaptchaType.value = String(data.fruit_captcha_type)
@@ -144,21 +229,37 @@ async function saveAllSettings() {
   if (isSaving.value) return
   isSaving.value = true
   
-  // 点击后 0 毫秒直接触发高优先级 Toast 反馈
+  // 点击后直接触发高优先级 Toast 反馈
   toast.success('系统设置已保存成功！')
 
   try {
-    await api.updateSettings({
+    const isClearingPassword = hasPasswordConfigured.value && !bingtuoPass.value.trim()
+    const payload = {
       bingtuo: {
         username: bingtuoUser.value,
-        password: bingtuoPass.value
+        password: bingtuoPass.value,
+        clear_password: isClearingPassword
       },
       fruit_captcha_type: parseInt(fruitCaptchaType.value) || 1358,
       theme_color: customHex.value,
       captcha_mode: captchaMode.value
-    })
+    }
+    await api.updateSettings(payload)
+
+    if (isClearingPassword) {
+      hasPasswordConfigured.value = false
+      bingtuoPass.value = ''
+      savedBingtuoPass.value = ''
+      localStorage.removeItem('daxi_bingtuo_password')
+    } else if (bingtuoPass.value.trim() && bingtuoPass.value !== '••••••••') {
+      hasPasswordConfigured.value = true
+      localStorage.setItem('daxi_bingtuo_password', bingtuoPass.value)
+      savedBingtuoPass.value = bingtuoPass.value
+    } else if (hasPasswordConfigured.value) {
+      savedBingtuoPass.value = bingtuoPass.value
+    }
+
     savedBingtuoUser.value = bingtuoUser.value
-    savedBingtuoPass.value = bingtuoPass.value
   } catch (e) {
     console.error('保存设置失败:', e)
     toast.error('保存同步到后端失败: ' + (e.message || '网络连接异常'))
@@ -334,6 +435,16 @@ defineExpose({ openUpdatePanel, onTabActive, handleCheckUpdate })
           </button>
 
           <button
+            type="button"
+            class="nav-tab-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-all text-left"
+            :class="activeTab === 'meta' ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-2xs border border-slate-200/60 dark:border-slate-700' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50'"
+            @click="activeTab = 'meta'"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="shrink-0" :style="activeTab === 'meta' ? 'color: var(--primary)' : ''"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            <span class="flex-1">城市数据同步</span>
+          </button>
+
+          <button
             v-if="IS_TAURI"
             type="button"
             class="nav-tab-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-all text-left"
@@ -397,12 +508,22 @@ defineExpose({ openUpdatePanel, onTabActive, handleCheckUpdate })
 
             <!-- 密码 (独占一行) -->
             <div class="space-y-1.5 w-full">
-              <label class="text-xs font-semibold text-slate-700 dark:text-slate-300">冰拓密码</label>
+              <div class="flex items-center justify-between">
+                <label class="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  冰拓密码
+                  <span
+                    v-if="hasPasswordConfigured"
+                    class="inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 rounded border border-emerald-200 dark:border-emerald-800"
+                  >
+                    已保存
+                  </span>
+                </label>
+              </div>
               <div class="relative flex items-center w-full">
                 <Input
                   :type="showPassword ? 'text' : 'password'"
                   v-model="bingtuoPass"
-                  placeholder="请输入冰拓平台密码"
+                  :placeholder="hasPasswordConfigured ? '已保存密码（如需修改请输入新密码）' : '请输入冰拓平台密码'"
                   class="h-9 text-xs pr-9 w-full"
                 />
                 <button
@@ -562,7 +683,65 @@ defineExpose({ openUpdatePanel, onTabActive, handleCheckUpdate })
           </div>
         </div>
 
-        <!-- 4. 软件版本更新 (仅 Tauri 桌面环境) 卡片 -->
+        <!-- 4. 城市同步 卡片 -->
+        <div v-show="activeTab === 'all' || activeTab === 'meta'" class="setting-card bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-2xs space-y-4">
+          <div class="card-header pb-3 border-b border-slate-100 dark:border-slate-800">
+            <h3 class="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="color: var(--primary)"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              城市数据同步 (City Sync)
+            </h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              从各平台官方接口拉取最新的可选城市，采集页的城市列表随即更新。只增补和更新，不会删除已有城市，也不影响你手动的启用设置。
+            </p>
+          </div>
+
+          <div class="space-y-3">
+            <div
+              v-for="p in syncPlatforms"
+              :key="p.code"
+              class="p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-start gap-3.5"
+            >
+              <div class="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 bg-slate-100 dark:bg-slate-800 text-slate-500">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a10 10 0 1 0 10 10"/><path d="M12 12l4-4"/></svg>
+              </div>
+
+              <div class="flex-1 min-w-0">
+                <div class="flex items-center justify-between gap-3">
+                  <span class="text-xs font-bold text-slate-900 dark:text-slate-100">{{ p.label }}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    class="btn-theme-primary h-7 px-3 text-[11px] shrink-0"
+                    :disabled="syncingPlatform !== ''"
+                    @click="runMetaSync(p.code)"
+                  >
+                    {{ syncingPlatform === p.code ? '同步中…' : '同步' + p.short }}
+                  </Button>
+                </div>
+                <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">{{ p.hint }}</p>
+
+                <!-- 同步结果：只报城市，分类由种子维护、不在此处啰嗦 -->
+                <div v-if="syncResults[p.code]" class="mt-2 text-[11px] leading-relaxed">
+                  <template v-if="syncResults[p.code].error">
+                    <span class="text-red-600 dark:text-red-400 font-semibold">同步失败：</span>
+                    <span class="text-slate-500 dark:text-slate-400">{{ syncResults[p.code].error }}</span>
+                  </template>
+                  <template v-else>
+                    <span class="font-semibold" style="color: var(--primary)">
+                      同步成功 · 城市 {{ syncResults[p.code].cities.fetched }} 项
+                    </span>
+                    <span class="text-slate-500 dark:text-slate-400">
+                      （新增 {{ syncResults[p.code].cities.added }} / 更新 {{ syncResults[p.code].cities.updated }}）
+                    </span>
+                    <span class="text-slate-400 dark:text-slate-500"> · {{ formatSyncTime(syncResults[p.code].synced_at) }}</span>
+                  </template>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 5. 软件版本更新 (仅 Tauri 桌面环境) 卡片 -->
         <div ref="updateSectionRef" v-if="IS_TAURI" v-show="activeTab === 'all' || activeTab === 'update'" class="setting-card bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-2xs space-y-4">
           <div class="card-header pb-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
             <div>

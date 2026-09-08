@@ -10,17 +10,7 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 
 from app.repositories.show_repo import ShowRepository
-
-_SCHEMA = """
-CREATE TABLE shows (
-    id TEXT PRIMARY KEY,
-    source TEXT NOT NULL,
-    source_id TEXT NOT NULL,
-    title TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    crawled_at TEXT
-);
-"""
+from app.repositories.storage.sqlite_store import _SCHEMA
 
 
 def _make_db(path, crawled_at_values: list[str]) -> None:

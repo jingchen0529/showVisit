@@ -121,6 +121,18 @@ from app.utils.task_log_translation import translate_task_error, translate_task_
             "开始采集猫眼：城市 北京，关键词 无，页数 3",
         ),
         (
+            "maoyan detail congested id=123: 猫眼方提示前方拥堵 请稍后重试",
+            "猫眼方提示前方拥堵 请稍后重试",
+        ),
+        (
+            "maoyan detail failed id=123 error=code=500 message=前方拥堵 请稍后重试",
+            "猫眼方提示前方拥堵 请稍后重试",
+        ),
+        (
+            "maoyan detail failed id=123 error=status=500",
+            "猫眼方提示前方拥堵 请稍后重试",
+        ),
+        (
             "[damai] captcha detected kind=slider reason=fruit_slider_ui "
             "url=https://example.test",
             "大麦网触发安全验证，系统正在自动处理",
@@ -175,6 +187,32 @@ from app.utils.task_log_translation import translate_task_error, translate_task_
             "because incoming detail is missing or incomplete",
             "当前大麦网项目 1067977288504 与已有数据重复，"
             "本次未发现有效更新，已暂时跳过",
+        ),
+        (
+            "crawl job done id=d2d957f65cff468eb8d8418d485ae312 shows=60 "
+            "ledger_visible=60 ledger_hidden=0 errors=0 duplicates=12 new=48 "
+            "db_before=1200 db_after=1248 "
+            "db_visible_before=1200 db_visible_after=1248",
+            "采集任务已结束：任务编号 d2d957f65cff468eb8d8418d485ae312，"
+            "入库 60 条，台账可见 60 条，隐藏 0 条，异常 0 条；"
+            "其中与库内数据重复 12 条、新增 48 条；"
+            "库内数据采集前 1200 条、现在 1248 条",
+        ),
+        (
+            "crawl job done id=abc123 shows=60 ledger_visible=50 "
+            "ledger_hidden=10 errors=0 duplicates=12 new=48 "
+            "db_before=1200 db_after=1248 "
+            "db_visible_before=1100 db_visible_after=1138",
+            "采集任务已结束：任务编号 abc123，入库 60 条，台账可见 50 条，"
+            "隐藏 10 条，异常 0 条；其中与库内数据重复 12 条、新增 48 条；"
+            "库内数据采集前 1200 条、现在 1248 条"
+            "（台账可见 1100 → 1138 条）",
+        ),
+        (
+            "crawl job done id=abc123 shows=60 ledger_visible=60 "
+            "ledger_hidden=0 errors=0",
+            "采集任务已结束：任务编号 abc123，入库 60 条，"
+            "台账可见 60 条，隐藏 0 条，异常 0 条",
         ),
     ],
 )

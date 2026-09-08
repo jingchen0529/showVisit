@@ -9,6 +9,7 @@ import re
 from collections import Counter, defaultdict
 from datetime import datetime
 
+from app.core.clock import utc_now
 from app.core.config import PipelineConfig
 from app.models import (
     PriceRange,
@@ -350,7 +351,7 @@ def normalize_one(raw: RawShowItem) -> Show | None:
         poster_url=clean_poster_url(raw.poster_url),
         description=str(detail_blob.get("description") or ""),
         crawled_at=raw.crawled_at,
-        normalized_at=datetime.utcnow(),
+        normalized_at=utc_now(),
         extras={
             "status_raw": raw.status_raw,
             "start_time_raw": raw.start_time_raw,

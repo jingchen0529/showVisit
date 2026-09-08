@@ -418,6 +418,43 @@ def test_identical_recrawl_skips_write_entirely(tmp_path):
     assert after == before  # 完全重复：行一个字节都没变（含 normalized_at）
 
 
+def test_unchanged_recrawl_refreshes_last_confirmed_at(tmp_path):
+    """完全重复的重采：crawled_at 保留首采，last_confirmed_at 刷新为本次抓取。"""
+    from datetime import datetime, timezone
+
+    storage = SqliteStorage(tmp_path)
+
+    first = _raw("confirm-ts", title="重复演出")
+    first.start_time_raw = "2026-09-01 19:30"
+    first.sessions_raw = [
+        {"id": "s1", "start_time": "2026-09-01 19:30", "date_key": "20260901"}
+    ]
+    first.crawled_at = datetime(2026, 8, 17, 4, 0, 0, tzinfo=timezone.utc)
+    first_show = normalize_one(first)
+    assert first_show is not None
+    storage.save_shows([first_show])
+
+    dup = _raw("confirm-ts", title="重复演出")
+    dup.start_time_raw = "2026-09-01 19:30"
+    dup.sessions_raw = [
+        {"id": "s1", "start_time": "2026-09-01 19:30", "date_key": "20260901"}
+    ]
+    dup.crawled_at = datetime(2026, 8, 21, 4, 0, 0, tzinfo=timezone.utc)
+    dup_show = normalize_one(dup)
+    assert dup_show is not None
+    storage.save_shows([dup_show])
+
+    with sqlite3.connect(storage.db_path) as conn:
+        row = conn.execute(
+            "SELECT crawled_at, last_confirmed_at FROM shows WHERE source_id = ?",
+            ("confirm-ts",),
+        ).fetchone()
+
+    assert row is not None
+    assert row[0].startswith("2026-08-17")  # 首采时间保留
+    assert row[1].startswith("2026-08-21")  # 确认时间刷新为本次抓取
+
+
 def test_changed_recrawl_updates_content_keeps_first_crawled_at(tmp_path):
     """有内容变化（如价格/状态）的重采：只更新内容，首次采集时间保留。"""
     from datetime import datetime, timezone
@@ -982,3 +1019,56 @@ def test_checkpoint_unchanged_show_json_uses_actual_old_database_payload(tmp_pat
         ).fetchone()
     assert after == before
     assert orjson.loads(show_path.read_bytes()) == [orjson.loads(before[2])]
+
+
+def test_count_shows_reports_total_and_ledger_visible_rows(tmp_path):
+    storage = SqliteStorage(tmp_path)
+    hidden_raw = _raw("hidden")
+    hidden_raw.category = "体育"
+    shows = normalize_items([_raw("visible"), hidden_raw])
+
+    storage.save_shows(shows)
+
+    assert storage.count_shows() == (2, 1)
+
+
+def test_count_preexisting_rows_counts_only_rows_from_earlier_runs(tmp_path):
+    first_run = SqliteStorage(tmp_path)
+    raw = _raw("repeat")
+    raw.sessions_raw = [
+        {"id": "s1", "start_time": "2030-01-01 19:30", "date_key": "20300101"},
+        {"id": "s2", "start_time": "2030-01-02 19:30", "date_key": "20300102"},
+    ]
+    shows = normalize_items([raw])
+    assert len(shows) == 2
+
+    first_run.save_shows(shows)
+
+    # 首次采集：这两行都是本次新增，不算与库内重复
+    assert first_run.count_preexisting_rows(shows) == 0
+
+    # 下一次采集是新的 Storage 实例：重采到的老行算重复，新项目不算
+    second_run = SqliteStorage(tmp_path)
+    repeated = _raw("repeat")
+    repeated.sessions_raw = list(raw.sessions_raw)
+    later_shows = normalize_items([repeated, _raw("brand-new")])
+    second_run.save_shows(later_shows)
+
+    assert second_run.count_preexisting_rows(later_shows) == 2
+    assert second_run.count_shows() == (3, 3)
+
+
+def test_count_preexisting_rows_ignores_this_runs_own_checkpoints(tmp_path):
+    storage = SqliteStorage(tmp_path)
+    raw = _raw("streamed")
+    storage.save_checkpoint([raw], normalize_items([raw]))
+
+    # 详情回来后同一项目按场次改写，收尾再落一次全量快照
+    raw.sessions_raw = [
+        {"id": "s1", "start_time": "2030-02-01 19:30", "date_key": "20300201"}
+    ]
+    enriched = normalize_items([raw])
+    storage.save_checkpoint([raw], enriched)
+    storage.save_checkpoint([raw], enriched)
+
+    assert storage.count_preexisting_rows(enriched) == 0

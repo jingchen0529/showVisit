@@ -18,7 +18,6 @@ import json
 import logging
 import random
 import re
-from datetime import datetime
 from typing import Any, Sequence
 from urllib.parse import quote, urlencode
 
@@ -26,6 +25,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
 from app.browser.captcha.base import CaptchaSolver
+from app.core.clock import utc_now
 from app.crawlers.base import BaseCrawler, ItemCallback, ItemsCallback
 from app.crawlers.maoyan.captcha import MaoyanCaptchaSolver
 from app.crawlers.maoyan.detail import (
@@ -292,11 +292,20 @@ class MaoyanCrawler(BaseCrawler):
                     continue
                 batch_items.append(item)
 
+            paging = data.get("paging")
+            has_more = (
+                "?"
+                if not isinstance(paging, dict)
+                else "true" if paging.get("hasMore") is True else "false"
+            )
             self.log.info(
-                "maoyan page=%s records=%s new_items=%s",
+                "maoyan page=%s city=%s category=%s records=%s new_items=%s has_more=%s",
                 page_no,
+                city,
+                category or "全部",
                 len(records),
                 len(batch_items),
+                has_more,
             )
             if batch_items and self._should_enrich_detail():
                 await self._enrich_details(page, city_id, batch_items)
@@ -306,7 +315,6 @@ class MaoyanCrawler(BaseCrawler):
                 if inspect.isawaitable(callback_result):
                     await callback_result
 
-            paging = data.get("paging")
             if isinstance(paging, dict) and paging.get("hasMore") is False:
                 self.log.info("maoyan last page=%s reached, stopping", page_no)
                 break
@@ -395,34 +403,73 @@ class MaoyanCrawler(BaseCrawler):
             )
             try:
                 result = await self._fetch_detail(page, url)
-                if result["status"] != 200:
-                    raise RuntimeError(f"status={result['status']}")
-                data = self._try_parse_json(result["text"])
-                if not isinstance(data, dict) or data.get("success") is not True:
-                    error = data.get("error") if isinstance(data, dict) else None
-                    if not isinstance(error, dict):
-                        error = {}
-                    raise RuntimeError(
-                        f"code={error.get('code')} message={error.get('message')}"
+                status_code = result.get("status")
+                text = str(result.get("text") or "")
+                data = self._try_parse_json(text) if text else None
+                err_dict = {}
+                if isinstance(data, dict):
+                    err_dict = (
+                        data.get("error")
+                        if isinstance(data.get("error"), dict)
+                        else data
                     )
-                blob = parse_maoyan_detail(data.get("data"))
-                if blob.get("detail_complete"):
-                    self._apply_detail(item, blob)
-                    self.log.info(
-                        "maoyan detail id=%s status=%s price=%s",
+                err_code = err_dict.get("code") if isinstance(err_dict, dict) else None
+                err_msg = str(err_dict.get("message") or "") if isinstance(err_dict, dict) else ""
+
+                if (
+                    "前方拥堵" in text
+                    or "前方拥堵" in err_msg
+                    or err_code == 500
+                    or status_code == 500
+                ):
+                    self.log.warning(
+                        "maoyan detail congested id=%s: 猫眼方提示前方拥堵 请稍后重试",
                         item.source_id,
-                        item.status_raw,
-                        item.price_raw,
+                    )
+                elif status_code != 200:
+                    raise RuntimeError(f"status={status_code}")
+                elif not isinstance(data, dict) or data.get("success") is not True:
+                    raise RuntimeError(
+                        f"code={err_code} message={err_msg}"
                     )
                 else:
-                    self.log.info("maoyan detail id=%s empty payload", item.source_id)
+                    blob = parse_maoyan_detail(data.get("data"))
+                    if blob.get("detail_complete"):
+                        self._apply_detail(item, blob)
+                        self.log.info(
+                            "maoyan detail id=%s status=%s price=%s",
+                            item.source_id,
+                            item.status_raw,
+                            item.price_raw,
+                        )
+                    else:
+                        self.log.info("maoyan detail id=%s empty payload", item.source_id)
             except (PlaywrightError, TimeoutError, RuntimeError) as exc:
-                self.log.warning(
-                    "maoyan detail failed id=%s error=%s", item.source_id, exc
-                )
-            delay = self.config.crawl.detail_delay_seconds
+                exc_str = str(exc)
+                if (
+                    "前方拥堵" in exc_str
+                    or "code=500" in exc_str
+                    or "status=500" in exc_str
+                ):
+                    self.log.warning(
+                        "maoyan detail congested id=%s: 猫眼方提示前方拥堵 请稍后重试",
+                        item.source_id,
+                    )
+                else:
+                    self.log.warning(
+                        "maoyan detail failed id=%s error=%s", item.source_id, exc
+                    )
+            delay = getattr(self.config.crawl, "detail_delay_seconds", 1.5)
             if delay > 0:
-                await asyncio.sleep(delay * random.uniform(1.0, 1.25))
+                min_s = float(
+                    getattr(self.config.crawl, "maoyan_detail_delay_min", 5.0) or 5.0
+                )
+                max_s = float(
+                    getattr(self.config.crawl, "maoyan_detail_delay_max", 10.0) or 10.0
+                )
+                if min_s > max_s:
+                    min_s, max_s = max_s, min_s
+                await asyncio.sleep(random.uniform(min_s, max_s))
 
     @staticmethod
     def _apply_detail(item: RawShowItem, blob: dict[str, Any]) -> None:
@@ -651,7 +698,7 @@ class MaoyanCrawler(BaseCrawler):
             status_raw=status_raw,
             start_time_raw=start_raw,
             raw_payload={"from_api": from_api, "record": rec},
-            crawled_at=datetime.utcnow(),
+            crawled_at=utc_now(),
         )
 
     async def _parse_dom(self, page: Page, *, city: str) -> list[RawShowItem]:
@@ -750,7 +797,7 @@ class MaoyanCrawler(BaseCrawler):
                         price_raw=price_raw,
                         start_time_raw=start_raw,
                         raw_payload={"from_api": False},
-                        crawled_at=datetime.utcnow(),
+                        crawled_at=utc_now(),
                     )
                 )
             except Exception as exc:  # noqa: BLE001
