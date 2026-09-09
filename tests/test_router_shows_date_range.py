@@ -107,3 +107,49 @@ def test_export_endpoint_honours_date_range(tmp_path, monkeypatch):
     # 表头里有跨行字段，按数据行前缀计数
     data_rows = [line for line in res.text.splitlines() if line.startswith("damai:")]
     assert len(data_rows) == 3
+
+
+def test_shows_endpoint_filters_by_confirmed_range(tmp_path, monkeypatch):
+    """最近确认日期是独立参数：能单独筛出今天被重采确认到的历史数据。"""
+    db = _seed_db(tmp_path, monkeypatch)
+    local_midnight = _local_midnight()
+    today_utc = (
+        (local_midnight + timedelta(hours=1))
+        .astimezone(UTC)
+        .replace(tzinfo=None)
+        .isoformat()
+    )
+    # 10 天前首采的那条，今天被重采确认
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "UPDATE shows SET last_confirmed_at = ? WHERE id = ?",
+            (today_utc, "damai:3"),
+        )
+
+    confirmed = client.get(
+        "/api/shows", params={"confirmed_from": _day(0), "confirmed_to": _day(0)}
+    )
+    assert confirmed.status_code == 200
+    body = confirmed.json()
+    assert body["total"] == 1
+    assert body["items"][0]["id"] == "damai:3"
+    # 采集日期口径不受影响：这条仍归属 10 天前那天，crawled_at 还是首采时间
+    expected_crawled = (
+        (local_midnight + timedelta(days=-10, hours=1))
+        .astimezone(UTC)
+        .replace(tzinfo=None)
+        .isoformat()
+    )
+    assert body["items"][0]["crawled_at"] == expected_crawled
+    assert body["items"][0]["last_confirmed_at"] == today_utc
+    assert client.get("/api/shows", params={"date": _day(-10)}).json()["total"] == 1
+    assert client.get("/api/shows", params={"date": _day(0)}).json()["total"] == 1
+
+
+def test_shows_endpoint_rejects_malformed_confirmed_range(tmp_path, monkeypatch):
+    _seed_db(tmp_path, monkeypatch)
+
+    assert (
+        client.get("/api/shows", params={"confirmed_from": "2026/01/01"}).status_code
+        == 422
+    )

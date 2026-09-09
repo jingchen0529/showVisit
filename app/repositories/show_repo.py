@@ -30,6 +30,10 @@ class ShowQuery:
     date: str | None = None  # 采集日期单日（本地日历日 YYYY-MM-DD），按 crawled_at 过滤
     date_from: str | None = None  # 采集日期区间起（含当日），本地日历日
     date_to: str | None = None  # 采集日期区间止（含当日），本地日历日
+    # 最近确认日期区间（含端点，本地日历日）：按 last_confirmed_at 过滤，
+    # 与采集日期是两个独立维度，同传时取交集。
+    confirmed_from: str | None = None
+    confirmed_to: str | None = None
     limit: int = 50
     offset: int = 0
 
@@ -41,6 +45,7 @@ _SORTABLE = {
     "max_price",
     "crawled_at",
     "normalized_at",
+    "last_confirmed_at",
     "title",
 }
 
@@ -82,12 +87,12 @@ def _local_day_start_utc(day: str) -> str | None:
     return local_midnight.astimezone(UTC).replace(tzinfo=None).isoformat()
 
 
-def _crawled_at_range(
+def _local_day_range(
     day_from: str | None, day_to: str | None
 ) -> tuple[str | None, str | None]:
-    """采集日期区间（含端点的本地日历日）→ crawled_at 的 UTC 半开区间 [start, end)。
+    """本地日历日区间（含端点）→ 时间列的 UTC 半开区间 [start, end)。
 
-    crawled_at 落库是 UTC，直接拿本地日期串比较会在 CST 的 00:00-08:00 漏计当天数据，
+    时间列落库是 UTC，直接拿本地日期串比较会在 CST 的 00:00-08:00 漏计当天数据，
     所以两端都先按本地墙钟日界换算成 UTC。单侧留空即该侧无界；
     起止倒挂时自动交换，避免前端传反后查不出任何数据。
     """
@@ -127,16 +132,23 @@ class ShowRepository:
         return self._db_path.exists()
 
     def stats(self) -> dict[str, int]:
-        """统计数据：库内演出总数、今日已采集数（含重采确认）。
+        """统计数据：库内演出总数、今日新采集数、今日确认数。
 
         时间列在 SQLite 里是 naive UTC 的 ISO 串，而「今日」对客户来说是本地
         日历日，所以把本地当天的起止换算成 UTC 再按区间比较；直接拿本地日期
         串去比 UTC 日期串会在 CST 的 00:00-08:00 漏计当天数据。
-        今日口径用 last_confirmed_at（最近确认时间）：重采到同一演出即使内容
-        没变也算今天的采集数据；NULL 时退回首采 crawled_at。
+
+        两个口径分开，别混：
+        - today_shows 按 crawled_at，今天首次入库的行，与台账「采集日期=今天」一致；
+        - today_confirmed_shows 按 last_confirmed_at，今天被抓到确认过的行（含历史
+          行的重采确认），反映今天实际采了多少活，不影响台账归属。
         """
         if not self._db_path.exists():
-            return {"total_shows": 0, "today_shows": 0}
+            return {
+                "total_shows": 0,
+                "today_shows": 0,
+                "today_confirmed_shows": 0,
+            }
 
         start_local = datetime.now().astimezone().replace(
             hour=0, minute=0, second=0, microsecond=0
@@ -153,15 +165,24 @@ class ShowRepository:
 
             row_today = conn.execute(
                 "SELECT COUNT(*) AS n FROM shows "
-                "WHERE COALESCE(last_confirmed_at, crawled_at) >= ? "
-                "AND COALESCE(last_confirmed_at, crawled_at) < ?",
+                "WHERE crawled_at >= ? AND crawled_at < ?",
                 (start_utc, end_utc),
             ).fetchone()
             today_shows = int(row_today["n"]) if row_today else 0
 
+            # 迁移前的老行 last_confirmed_at 可能为 NULL，退回 crawled_at 判断
+            row_confirmed = conn.execute(
+                "SELECT COUNT(*) AS n FROM shows "
+                "WHERE COALESCE(last_confirmed_at, crawled_at) >= ? "
+                "AND COALESCE(last_confirmed_at, crawled_at) < ?",
+                (start_utc, end_utc),
+            ).fetchone()
+            today_confirmed_shows = int(row_confirmed["n"]) if row_confirmed else 0
+
             return {
                 "total_shows": total_shows,
                 "today_shows": today_shows,
+                "today_confirmed_shows": today_confirmed_shows,
             }
 
     def _build_where(self, q: ShowQuery) -> tuple[str, list[Any]]:
@@ -200,16 +221,28 @@ class ShowRepository:
             params.append(f"%{q.keyword}%")
         # 采集日期过滤：支持单日（date）与区间（date_from / date_to，含端点）。
         # date 等价于 date_from == date_to == date；区间参数在同传时优先。
-        # 口径为 last_confirmed_at：重采确认也算当天采集；NULL 退回 crawled_at。
-        start_utc, end_utc = _crawled_at_range(
+        # 口径固定为 crawled_at（首次采集时间）：一条演出永远只归属首采那一天，
+        # 重采确认不会把历史行挪到今天，台账按日查询结果稳定。
+        # 「今天确认过哪些」是另一个维度，走 confirmed_from / confirmed_to。
+        start_utc, end_utc = _local_day_range(
             q.date_from or q.date, q.date_to or q.date
         )
         if start_utc:
-            clauses.append("COALESCE(last_confirmed_at, crawled_at) >= ?")
+            clauses.append("crawled_at >= ?")
             params.append(start_utc)
         if end_utc:
-            clauses.append("COALESCE(last_confirmed_at, crawled_at) < ?")
+            clauses.append("crawled_at < ?")
             params.append(end_utc)
+        # 最近确认日期过滤：独立维度，NULL（迁移前的老行）不落入任何确认区间。
+        confirmed_start, confirmed_end = _local_day_range(
+            q.confirmed_from, q.confirmed_to
+        )
+        if confirmed_start:
+            clauses.append("last_confirmed_at >= ?")
+            params.append(confirmed_start)
+        if confirmed_end:
+            clauses.append("last_confirmed_at < ?")
+            params.append(confirmed_end)
         # 排除不对外展示的大类（展览休闲 / 体育）；NULL 分类保留
         if _EXCLUDED_CATEGORIES:
             placeholders = ",".join("?" for _ in _EXCLUDED_CATEGORIES)
@@ -226,6 +259,20 @@ class ShowRepository:
             row = conn.execute(f"SELECT COUNT(*) AS n FROM shows{where}", params).fetchone()
             return int(row["n"])
 
+    @staticmethod
+    def _with_time_columns(row: sqlite3.Row) -> dict[str, Any]:
+        """payload → dict，并用表列覆盖两个采集时间戳。
+
+        payload 里的 crawled_at 是写入那一刻序列化进去的，重采改写内容时会被
+        新抓取时间覆盖，和 shows.crawled_at 列（首采时间，upsert 刻意不覆盖）
+        对不上；last_confirmed_at 更是只有列、payload 里没有。展示与导出都以
+        列为准，避免台账上的采集时间跟按日期筛选的结果自相矛盾。
+        """
+        show = orjson.loads(row["payload"])
+        show["crawled_at"] = row["crawled_at"]
+        show["last_confirmed_at"] = row["last_confirmed_at"]
+        return show
+
     def list_shows(
         self,
         q: ShowQuery,
@@ -236,13 +283,13 @@ class ShowRepository:
         col = sort_by if sort_by in _SORTABLE else "start_time"
         order = "DESC" if descending else "ASC"
         sql = (
-            f"SELECT payload FROM shows{where} "
+            f"SELECT payload, crawled_at, last_confirmed_at FROM shows{where} "
             f"ORDER BY {col} {order} NULLS LAST LIMIT ? OFFSET ?"
         )
         params = [*params, q.limit, q.offset]
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
-        return [orjson.loads(r["payload"]) for r in rows]
+        return [self._with_time_columns(r) for r in rows]
 
     def iter_for_export(
         self, q: ShowQuery, ids: list[str] | None = None
@@ -255,17 +302,23 @@ class ShowRepository:
         if ids:
             # 用占位符批量 IN 查询，保序：按前端勾选顺序返回
             placeholders = ",".join("?" for _ in ids)
-            sql = f"SELECT id, payload FROM shows WHERE id IN ({placeholders})"
+            sql = (
+                "SELECT id, payload, crawled_at, last_confirmed_at FROM shows "
+                f"WHERE id IN ({placeholders})"
+            )
             with self._connect() as conn:
                 rows = conn.execute(sql, list(ids)).fetchall()
-            by_id = {r["id"]: orjson.loads(r["payload"]) for r in rows}
+            by_id = {r["id"]: self._with_time_columns(r) for r in rows}
             return [by_id[i] for i in ids if i in by_id]
 
         where, params = self._build_where(q)
-        sql = f"SELECT payload FROM shows{where} ORDER BY start_time ASC NULLS LAST"
+        sql = (
+            f"SELECT payload, crawled_at, last_confirmed_at FROM shows{where} "
+            "ORDER BY start_time ASC NULLS LAST"
+        )
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
-        return [orjson.loads(r["payload"]) for r in rows]
+        return [self._with_time_columns(r) for r in rows]
 
     def delete_shows(
         self, q: ShowQuery, ids: list[str] | None = None
@@ -422,9 +475,10 @@ class ShowRepository:
     def get_show(self, show_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT payload FROM shows WHERE id = ?", (show_id,)
+                "SELECT payload, crawled_at, last_confirmed_at FROM shows WHERE id = ?",
+                (show_id,),
             ).fetchone()
-        return orjson.loads(row["payload"]) if row else None
+        return self._with_time_columns(row) if row else None
 
     def _get_db_conn_rw(self) -> sqlite3.Connection:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)

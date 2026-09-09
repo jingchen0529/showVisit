@@ -327,7 +327,8 @@ const liveJob = ref(null)     // 后端当前运行任务；与用户选中的�
 const jobs = ref([])          // 历史任务列表
 const selectedJobId = ref('') // 用户正在查看的任务；列表摘要不能覆盖其详细日志
 const totalShows = ref(0)     // 库内已采集演出总数
-const todayShows = ref(0)     // 今日本地新增采集数据数
+const todayShows = ref(0)     // 今日首次入库的数据数（按首采时间，与台账口径一致）
+const todayConfirmedShows = ref(0) // 今日被抓到确认过的数据数（含历史数据重采确认）
 const starting = ref(false)
 const submitError = ref('')
 const logConsoleEl = ref(null)
@@ -675,11 +676,14 @@ async function refreshTotal() {
     const data = await api.getStats()
     totalShows.value = data.total_shows || 0
     todayShows.value = data.today_shows || 0
+    // 旧后端没有这个字段，退回今日新增，卡片不至于显示 0
+    todayConfirmedShows.value = data.today_confirmed_shows ?? data.today_shows ?? 0
   } catch {
     try {
       const data = await api.listShows({ limit: 1, offset: 0 })
       totalShows.value = data.total || 0
       todayShows.value = 0
+      todayConfirmedShows.value = 0
     } catch {
       // 忽略
     }
@@ -979,7 +983,7 @@ defineExpose({
           <!-- 指标 2：今日已采集数据 -->
           <div class="stat-card bg-white/15 backdrop-blur-md border border-white/20 rounded-xl p-4 min-w-[160px] flex flex-col justify-between hover:bg-white/20 transition-all shadow-xs">
             <div class="flex items-center justify-between text-xs text-white/90 font-medium">
-              <span>今日已采集数据</span>
+              <span>今日新增数据</span>
               <svg class="w-4 h-4 text-white/80" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s-8-1.79-8-4" />
               </svg>
@@ -989,7 +993,7 @@ defineExpose({
               <span class="text-xs text-white/80 font-medium">条</span>
             </div>
             <div class="text-[11px] text-white/85">
-              库内总计 {{ totalShows.toLocaleString() }} 条
+              今日确认 {{ todayConfirmedShows.toLocaleString() }} 条 · 库内总计 {{ totalShows.toLocaleString() }} 条
             </div>
           </div>
 

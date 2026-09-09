@@ -93,6 +93,8 @@ def list_shows(
     date: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     date_from: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     date_to: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    confirmed_from: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    confirmed_to: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     sort_by: str = "start_time",
     descending: bool = False,
     limit: int = Query(50, ge=1, le=500),
@@ -111,6 +113,8 @@ def list_shows(
         date=date,
         date_from=date_from,
         date_to=date_to,
+        confirmed_from=confirmed_from,
+        confirmed_to=confirmed_to,
         limit=limit,
         offset=offset,
     )
@@ -202,6 +206,8 @@ class ClearRequest(BaseModel):
     date: Optional[Date] = None
     date_from: Optional[Date] = None
     date_to: Optional[Date] = None
+    confirmed_from: Optional[Date] = None
+    confirmed_to: Optional[Date] = None
 
 
 @router.post("/data/clear")
@@ -229,7 +235,7 @@ def clear_data(req: ClearRequest | None = None) -> dict:
     else:  # filtered
         filter_names = (
             "source", "city", "category", "status", "perf_state", "keyword",
-            "date", "date_from", "date_to",
+            "date", "date_from", "date_to", "confirmed_from", "confirmed_to",
         )
         filters = {}
         for name in filter_names:
@@ -267,6 +273,8 @@ def export(
     date: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     date_from: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     date_to: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    confirmed_from: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    confirmed_to: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     ids: Optional[str] = None,
 ) -> Response:
     repo = _repo()
@@ -278,6 +286,7 @@ def export(
         source=source, city=city, category=category, status=status,
         perf_state=perf_state, keyword=keyword, date=date,
         date_from=date_from, date_to=date_to,
+        confirmed_from=confirmed_from, confirmed_to=confirmed_to,
     )
     shows = repo.iter_for_export(q, ids=id_list)
 

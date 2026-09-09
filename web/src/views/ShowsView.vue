@@ -118,10 +118,45 @@ const filters = reactive({
   city: 'all',
   category: 'all',
   status: 'all',
-  // 采集日期区间，含端点。始终有值（默认今天），要看更早的数据从快捷预设选
+  // 采集日期区间，含端点。始终有值（默认今天），要看更早的数据从快捷预设选。
+  // 口径是首采时间：一条演出永远归属首次采到它的那天，重采不会把它挪到今天。
   dateFrom: todayString,
   dateTo: todayString,
+  // 最近确认日期区间，独立于采集日期的另一个维度。默认空=不限，
+  // 打开「今天确认过」时置为今天，用来看今天这轮重采碰到了哪些历史演出。
+  confirmedFrom: '',
+  confirmedTo: '',
 })
+
+// 「今天确认过」开关：与采集日期区间取交集，不改变台账里数据的日期归属
+const confirmedTodayActive = computed(
+  () => filters.confirmedFrom === todayString && filters.confirmedTo === todayString
+)
+
+// 打开开关前的采集日期区间，关掉时原样还回去
+let dateRangeBeforeConfirmed = null
+
+function toggleConfirmedToday() {
+  if (confirmedTodayActive.value) {
+    filters.confirmedFrom = ''
+    filters.confirmedTo = ''
+    if (dateRangeBeforeConfirmed) {
+      filters.dateFrom = dateRangeBeforeConfirmed.from
+      filters.dateTo = dateRangeBeforeConfirmed.to
+      dateRangeBeforeConfirmed = null
+    }
+  } else {
+    // 要看的是「今天确认过的所有演出」，包含前几天首采的老数据，
+    // 所以同时把采集日期放开成不限；关掉开关再还原。
+    dateRangeBeforeConfirmed = { from: filters.dateFrom, to: filters.dateTo }
+    filters.dateFrom = ''
+    filters.dateTo = ''
+    filters.confirmedFrom = todayString
+    filters.confirmedTo = todayString
+  }
+  syncDraftFromFilters()
+  doSearch()
+}
 
 const isDatePickerOpen = ref(false)
 const calendarPlaceholder = ref(parseDate(todayString))
@@ -157,6 +192,8 @@ function onDatePickerOpenChange(open) {
 function applyDateRange(from, to) {
   filters.dateFrom = from
   filters.dateTo = to
+  // 用户自己重新选过采集日期，就别再拿开关打开前的旧区间覆盖他
+  dateRangeBeforeConfirmed = null
   syncDraftFromFilters()
   isDatePickerOpen.value = false
   doSearch()
@@ -437,6 +474,10 @@ const columns = ref([
   { key: 'performers', title: '演员', width: '150px', visible: true },
   { key: 'price', title: '票价档', width: '180px', visible: true },
   { key: 'url', title: 'url', width: '220px', visible: true },
+  // 采集时间两列：采集日期（首采，台账归属那一天）与最近确认时间（最后一次重采
+  // 到这条演出的时间）。模板 36 列之外，默认隐藏，需要核对时在列配置里打开。
+  { key: 'crawled_at', title: '采集日期', width: '150px', visible: false },
+  { key: 'last_confirmed_at', title: '最近确认时间', width: '150px', visible: false },
   { key: 'actions', title: '操作', width: '160px', visible: true }
 ])
 
@@ -731,6 +772,8 @@ function buildQueryParams() {
   if (filters.status && filters.status !== 'all') p.perf_state = filters.status
   if (filters.dateFrom) p.date_from = filters.dateFrom
   if (filters.dateTo) p.date_to = filters.dateTo
+  if (filters.confirmedFrom) p.confirmed_from = filters.confirmedFrom
+  if (filters.confirmedTo) p.confirmed_to = filters.confirmedTo
   return p
 }
 
@@ -775,6 +818,9 @@ function resetFilters() {
   // 回到默认态：只看今天采的
   filters.dateFrom = todayString
   filters.dateTo = todayString
+  filters.confirmedFrom = ''
+  filters.confirmedTo = ''
+  dateRangeBeforeConfirmed = null
   syncDraftFromFilters()
   page.value = 1
   fetchShows()
@@ -859,6 +905,8 @@ function cellValue(row, key, idx) {
     case 'troupe_attr': return row.extras?.troupe_attr || ''
     case 'price': return formatPriceLadder(row)
     case 'url': return row.url || ''
+    case 'crawled_at': return formatUtcToLocal(row.crawled_at)
+    case 'last_confirmed_at': return formatUtcToLocal(row.last_confirmed_at)
     default: return '' // enrich 列（key 为空串）留空
   }
 }
@@ -922,6 +970,22 @@ function formatTime(t) {
   return String(t).replace('T', ' ').slice(0, 16)
 }
 
+// 采集时间戳 → 本地时间显示。后端 crawled_at / last_confirmed_at 落库是不带时区
+// 后缀的 naive UTC 串（见 app/core/clock.py），直接展示会比客户的钟慢 8 小时，
+// 所以补上 Z 再按本地时区格式化。已带时区后缀的串原样解析。
+function formatUtcToLocal(t) {
+  if (!t) return ''
+  const raw = String(t)
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/.test(raw)
+  const parsed = new Date(hasZone ? raw : `${raw}Z`)
+  if (isNaN(parsed.getTime())) return formatTime(raw)
+  const pad = n => String(n).padStart(2, '0')
+  return (
+    `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}` +
+    ` ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
+  )
+}
+
 // 演出状态 → 徽标样式类：未演出=蓝(待映)，演出中=绿(进行,脉动)，已演出=灰(结束)，取消=红
 function statusClass(state) {
   if (state === '演出中') return 'ongoing'
@@ -976,6 +1040,9 @@ async function executeClear(scope) {
     if (filters.status !== 'all') payload.perf_state = filters.status
     if (filters.dateFrom) payload.date_from = filters.dateFrom
     if (filters.dateTo) payload.date_to = filters.dateTo
+    // 确认日期也要带上：否则「今天确认过」筛出 20 条，清除却按更宽的条件删
+    if (filters.confirmedFrom) payload.confirmed_from = filters.confirmedFrom
+    if (filters.confirmedTo) payload.confirmed_to = filters.confirmedTo
   }
 
   try {
@@ -1009,6 +1076,8 @@ async function executeExport(scope) {
     if (filters.status !== 'all') p.perf_state = filters.status
     if (filters.dateFrom) p.date_from = filters.dateFrom
     if (filters.dateTo) p.date_to = filters.dateTo
+    if (filters.confirmedFrom) p.confirmed_from = filters.confirmedFrom
+    if (filters.confirmedTo) p.confirmed_to = filters.confirmedTo
   }
 
   const url = api.exportUrl('xlsx', p)
@@ -1203,6 +1272,20 @@ defineExpose({ refresh, fetchShows, loadFacets })
               </PopoverContent>
             </Popover>
           </div>
+
+          <!-- 最近确认时间筛选：与采集日期是两个独立维度，勾上只看今天这轮重采
+               确认到的演出（含历史数据），采集日期口径不受影响 -->
+          <button
+            type="button"
+            class="h-8 px-2.5 rounded-xl border font-medium text-xs flex items-center gap-1.5 transition-all cursor-pointer shrink-0"
+            :class="confirmedTodayActive
+              ? 'border-[var(--primary)] bg-[var(--primary-light,#fde8f3)] text-[var(--primary)]'
+              : 'border-slate-200 bg-white text-slate-700 hover:border-[var(--primary)]'"
+            title="只看今天重新确认过的演出（按最近确认时间，不改变采集日期归属）"
+            @click="toggleConfirmedToday"
+          >
+            <span>今天确认过</span>
+          </button>
 
           <!-- 1. 关键词输入框 (搜索演出、艺人、场馆...) -->
           <div class="relative w-40 sm:w-48 shrink-0">

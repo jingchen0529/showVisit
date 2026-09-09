@@ -31,7 +31,11 @@ def _utc_stamp(local_dt: datetime) -> str:
 
 def test_stats_returns_zeros_when_db_missing(tmp_path):
     repo = ShowRepository(tmp_path / "nope.sqlite3")
-    assert repo.stats() == {"total_shows": 0, "today_shows": 0}
+    assert repo.stats() == {
+        "total_shows": 0,
+        "today_shows": 0,
+        "today_confirmed_shows": 0,
+    }
 
 
 def test_stats_counts_early_morning_local_records_as_today(tmp_path):
@@ -74,3 +78,34 @@ def test_stats_excludes_records_outside_local_day(tmp_path):
 
     assert stats["total_shows"] == 2
     assert stats["today_shows"] == 0
+
+
+def test_stats_separates_new_from_confirmed(tmp_path):
+    """今日新增按 crawled_at，今日确认按 last_confirmed_at：昨天首采今天重采到的
+    行只进「今日确认」，不进「今日新增」，台账里它仍属于昨天。"""
+    local_midnight = datetime.now().astimezone().replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    yesterday = _utc_stamp(local_midnight - timedelta(hours=2))
+    today = _utc_stamp(local_midnight + timedelta(hours=1))
+    db = tmp_path / "daxi.sqlite3"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(_SCHEMA)
+        rows = [
+            ("damai:0", yesterday, today),   # 昨天首采、今天重采确认
+            ("damai:1", yesterday, yesterday),  # 昨天首采、今天没碰到
+            ("damai:2", today, today),       # 今天新采
+        ]
+        for i, (show_id, crawled, confirmed) in enumerate(rows):
+            conn.execute(
+                "INSERT INTO shows "
+                "(id, source, source_id, title, payload, crawled_at, last_confirmed_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (show_id, "damai", str(i), f"演出{i}", "{}", crawled, confirmed),
+            )
+
+    stats = ShowRepository(db).stats()
+
+    assert stats["total_shows"] == 3
+    assert stats["today_shows"] == 1
+    assert stats["today_confirmed_shows"] == 2

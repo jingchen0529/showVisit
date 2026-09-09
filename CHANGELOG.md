@@ -2,6 +2,17 @@
 
 本文档记录项目的所有重要变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [1.0.31] - 2026-09-09
+
+### 修复
+- 台账里前几天的数据被整体「改到今天」：1.0.30 把采集日期筛选与今日采集数改成了 `COALESCE(last_confirmed_at, crawled_at)`，而最近确认时间每次重采碰到同一场演出都会刷新，于是老数据一重采就从原来那天消失、堆到今天，按日查询和导出的结果跟着变。现在采集日期口径固定回首采时间 `crawled_at`，一条演出永远归属首次采到它的那天
+
+### 新增
+- 「最近确认时间」改为独立维度而不是覆盖采集日期：`/api/shows` 与 `/api/export` 新增 `confirmed_from` / `confirmed_to` 参数（与采集日期区间取交集），台账列配置里新增「采集日期」「最近确认时间」两列（默认隐藏），筛选栏新增「今天确认过」开关——打开即看今天这轮重采确认到的全部演出，含前几天首采的老数据
+- `GET /api/stats` 拆出两个口径：`today_shows` 为今日新增（按首采时间，与台账「采集日期=今天」一致），`today_confirmed_shows` 为今日确认（含历史数据重采确认）。采集页卡片同时给出这两个数，不再用一个数字混指两件事
+
+---
+
 ## [1.0.30] - 2026-09-08
 
 ### 新增
@@ -387,7 +398,9 @@
 
 ---
 
-[Unreleased]: https://github.com/jingchen0529/showVisit/compare/v1.0.27...HEAD
+[Unreleased]: https://github.com/jingchen0529/showVisit/compare/v1.0.31...HEAD
+[1.0.31]: https://github.com/jingchen0529/showVisit/compare/v1.0.30...v1.0.31
+[1.0.30]: https://github.com/jingchen0529/showVisit/compare/v1.0.27...v1.0.30
 [1.0.27]: https://github.com/jingchen0529/showVisit/compare/v1.0.26...v1.0.27
 [1.0.26]: https://github.com/jingchen0529/showVisit/compare/v1.0.25...v1.0.26
 [1.0.25]: https://github.com/jingchen0529/showVisit/compare/v1.0.24...v1.0.25
