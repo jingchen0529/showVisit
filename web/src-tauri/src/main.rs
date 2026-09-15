@@ -335,6 +335,30 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .on_page_load(|webview, payload| {
+            if !cfg!(debug_assertions) {
+                return;
+            }
+            eprintln!("[tauri] page {:?}: {}", payload.event(), payload.url());
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                let webview = webview.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_secs(3));
+                    let _ = webview.eval_with_callback(
+                        r#"JSON.stringify({
+                        url: location.href,
+                        readyState: document.readyState,
+                        appMounted: !!document.querySelector('#app[data-v-app] .app-container'),
+                        heading: document.querySelector('h1')?.textContent?.trim(),
+                        appChildren: document.querySelector('#app')?.childElementCount,
+                        errors: window.__DAXI_STARTUP_ERRORS__,
+                        userAgent: navigator.userAgent
+                    })"#,
+                        |result| eprintln!("[tauri] frontend state: {result}"),
+                    );
+                });
+            }
+        })
         .manage(Backend(Mutex::new(None)))
         .setup(|app| {
             let handle = app.handle().clone();

@@ -8,7 +8,48 @@
     <title>演出数据采集平台</title>
   </head>
   <body>
+    <section id="startup-status" role="status" style="max-width:680px;margin:15vh auto;padding:32px;font-family:system-ui,sans-serif;color:#334155">
+      <h1 id="startup-title" style="font-size:22px">正在加载界面…</h1>
+      <p id="startup-help">请稍候。</p>
+      <pre id="startup-error" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+      <button id="startup-retry" hidden type="button">重新加载</button>
+    </section>
     <div id="app"></div>
+    <script>
+      ;(function () {
+      window.__DAXI_STARTUP_ERRORS__ = []
+      function reportStartupError(message) {
+        if (window.__DAXI_STARTUP_ERRORS__.length < 20) window.__DAXI_STARTUP_ERRORS__.push(message)
+        var status = document.getElementById('startup-status')
+        if (!status) return
+        status.setAttribute('role', 'alert')
+        document.getElementById('startup-title').textContent = '界面加载失败'
+        document.getElementById('startup-help').textContent = '请重新加载；若仍然失败，请将下面的错误信息提供给维护人员。'
+        document.getElementById('startup-error').textContent = message
+        document.getElementById('startup-retry').hidden = false
+      }
+      window.__DAXI_REPORT_STARTUP_ERROR__ = reportStartupError
+      document.getElementById('startup-retry').addEventListener('click', function () { location.reload() })
+      function onStartupError(event) {
+        if (event.message) reportStartupError(event.message)
+        else if (event.target.tagName === 'SCRIPT' || event.target.tagName === 'LINK') {
+          reportStartupError('页面资源加载失败: ' + (event.target.src || event.target.href))
+        }
+      }
+      function onStartupRejection(event) {
+        reportStartupError(String(event.reason && event.reason.message || event.reason))
+      }
+      window.addEventListener('error', onStartupError, true)
+      window.addEventListener('unhandledrejection', onStartupRejection)
+      window.__DAXI_STARTUP_DONE__ = function () {
+        window.removeEventListener('error', onStartupError, true)
+        window.removeEventListener('unhandledrejection', onStartupRejection)
+        document.getElementById('startup-status').remove()
+        delete window.__DAXI_REPORT_STARTUP_ERROR__
+        delete window.__DAXI_STARTUP_DONE__
+      }
+      })()
+    </script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>
