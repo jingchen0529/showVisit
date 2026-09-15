@@ -708,6 +708,12 @@ const facetOptions = ref({ source: [], city: [], category: [], status: [] })
 const isCityExpanded = ref(false)
 const citySearchQuery = ref('')
 
+// 经典大麦 21 核心热门城市（与截图 media_1789466565709.png 顺序严格一致）
+const DAMAI_HOT_CITIES = [
+  '北京', '上海', '广州', '深圳', '武汉', '重庆', '成都', '长沙', '天津', '西安',
+  '杭州', '南京', '苏州', '郑州', '青岛', '福州', '厦门', '济南', '合肥', '沈阳', '无锡'
+]
+
 const citySelectDropdownRef = ref(null)
 const isCityDropdownOpen = ref(false)
 const cityFuzzySearch = ref('')
@@ -1160,8 +1166,90 @@ defineExpose({ refresh, fetchShows, loadFacets })
 <template>
   <div class="shows-view">
 
-    <!-- 顶部 Filter 综合筛选栏（单行开阔列排布，已移除日期范围筛选） -->
-    <div class="bg-white rounded-2xl p-3 border border-slate-200/80 shadow-xs mb-4">
+    <!-- 顶部 Filter 综合筛选栏 -->
+    <div class="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-xs mb-4 flex flex-col gap-2">
+      <!-- 大麦经典横排「演出城市」筛选行 (1:1 还原 media_1789466565709.png) -->
+      <div class="damai-city-row flex items-center justify-between py-1 text-xs">
+        <div class="flex items-center gap-5 sm:gap-6 overflow-x-auto whitespace-nowrap custom-scrollbar flex-1 pr-4">
+          <span class="text-slate-400 font-medium shrink-0">演出城市</span>
+          <div class="flex items-center gap-4 sm:gap-5 shrink-0">
+            <button
+              type="button"
+              class="city-text-btn transition-colors cursor-pointer text-xs"
+              :class="filters.city === 'all' || !filters.city ? 'font-bold' : 'text-slate-700 hover:text-[var(--primary)]'"
+              :style="filters.city === 'all' || !filters.city ? { color: 'var(--primary)' } : {}"
+              @click="selectCity('all')"
+            >
+              全部
+            </button>
+            <button
+              v-for="c in DAMAI_HOT_CITIES"
+              :key="c"
+              type="button"
+              class="city-text-btn transition-colors cursor-pointer text-xs"
+              :class="filters.city === c ? 'font-bold' : 'text-slate-700 hover:text-[var(--primary)]'"
+              :style="filters.city === c ? { color: 'var(--primary)' } : {}"
+              @click="selectCity(c)"
+            >
+              {{ c }}
+            </button>
+            <!-- 若当前选中的是非 21 热门城市（如从展开搜索中选择），在此呈现 -->
+            <span
+              v-if="filters.city && filters.city !== 'all' && !DAMAI_HOT_CITIES.includes(filters.city)"
+              class="px-2 py-0.5 rounded text-[11px] font-bold"
+              :style="{ backgroundColor: 'var(--primary-light)', color: 'var(--primary)' }"
+            >
+              {{ filters.city }}
+            </span>
+          </div>
+        </div>
+
+        <!-- 展开 / 收起 切换按钮 -->
+        <button
+          type="button"
+          class="flex items-center gap-1 text-slate-500 hover:text-[var(--primary)] text-xs font-medium cursor-pointer shrink-0 transition-colors pl-2"
+          @click="isCityExpanded = !isCityExpanded"
+        >
+          <span>{{ isCityExpanded ? '收起' : '展开' }}</span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class="transition-transform duration-200" :class="{ 'rotate-180': isCityExpanded }">
+            <polyline points="6 9 12 15 18 9"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- 展开模式下的全量城市检索与选择网格 -->
+      <div v-show="isCityExpanded" class="p-3 bg-slate-50/80 rounded-xl border border-slate-200/60 space-y-2.5">
+        <div class="flex items-center gap-3">
+          <div class="relative w-56">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input 
+              type="text" 
+              v-model="cityFuzzySearch" 
+              placeholder="搜索更多城市..." 
+              class="w-full bg-white border border-slate-200 text-xs rounded-lg !pl-8 pr-6 py-1.5 outline-none focus:border-[var(--primary)] transition-all"
+            />
+            <span v-if="cityFuzzySearch" class="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-slate-600 cursor-pointer" @click="cityFuzzySearch = ''">✕</span>
+          </div>
+          <span class="text-xs text-slate-400">共收录 {{ allCityOptions.length }} 个城市</span>
+        </div>
+        <div class="max-h-40 overflow-y-auto custom-dark-scrollbar flex flex-wrap gap-1.5 pt-1">
+          <button
+            v-for="c in filteredDropdownCities"
+            :key="c"
+            type="button"
+            class="px-2.5 py-1 text-xs rounded-lg transition-colors cursor-pointer border"
+            :class="filters.city === c ? 'bg-[var(--primary-light,#fde8f3)] text-[var(--primary)] border-[var(--primary-border,#f9a8d4)] font-bold' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'"
+            @click="selectCity(c)"
+          >
+            {{ c }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 经典细点状分割线 (media_1789466565709.png 底部 dotted 虚线) -->
+      <div class="border-b border-dotted border-slate-300 dark:border-slate-700 mb-1"></div>
+
+      <!-- 单行综合筛选与功能栏 -->
       <div class="flex items-center justify-between gap-2 overflow-x-auto whitespace-nowrap custom-scrollbar py-0.5">
         
         <!-- 左侧工具组 (刷新 + 导出数据) -->
@@ -1287,21 +1375,7 @@ defineExpose({ refresh, fetchShows, loadFacets })
             <span>今天确认过</span>
           </button>
 
-          <!-- 1. 关键词输入框 (搜索演出、艺人、场馆...) -->
-          <div class="relative w-40 sm:w-48 shrink-0">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none z-10">
-              <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
-            </svg>
-            <input 
-              type="text" 
-              v-model="filters.keyword" 
-              placeholder="搜索演出、艺人、场馆..." 
-              class="w-full bg-[#f4f4f6] text-slate-800 text-xs rounded-xl !pl-9 pr-2.5 py-1.5 border border-transparent outline-none focus:border-[var(--primary)] focus:bg-white transition-all font-medium h-8"
-              @keyup.enter="doSearch"
-            />
-          </div>
-
-          <!-- 2. 城市 下拉选择 + 模糊搜索 -->
+          <!-- 1. 城市 下拉选择 + 模糊搜索 -->
           <div class="shrink-0">
             <Popover v-model:open="isCityDropdownOpen">
               <PopoverTrigger as-child>
@@ -1357,6 +1431,20 @@ defineExpose({ refresh, fetchShows, loadFacets })
                 </div>
               </PopoverContent>
             </Popover>
+          </div>
+
+          <!-- 2. 关键词输入框 (搜索演出、艺人、场馆...) -->
+          <div class="relative w-40 sm:w-48 shrink-0">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none z-10">
+              <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input 
+              type="text" 
+              v-model="filters.keyword" 
+              placeholder="搜索演出、艺人、场馆..." 
+              class="w-full bg-[#f4f4f6] text-slate-800 text-xs rounded-xl !pl-9 pr-2.5 py-1.5 border border-transparent outline-none focus:border-[var(--primary)] focus:bg-white transition-all font-medium h-8"
+              @keyup.enter="doSearch"
+            />
           </div>
 
           <!-- 3. 平台 下拉框 -->
