@@ -59,12 +59,24 @@ async def _fetch_options() -> dict[str, Any]:
         }
 
     city_set: dict[str, str] = {}
+    site_map: dict[str, list[dict[str, str]]] = {}
     style_set: dict[str, str] = {}
     for city in params:
         name = str(city.get("cityName") or "")
         code = str(city.get("cityCode") or "")
         if name and code:
             city_set.setdefault(name, code)
+        sites: list[dict[str, str]] = []
+        seen_sites: set[str] = set()
+        for site in city.get("sites") or []:
+            site_id = str(site.get("id") or "")
+            site_name = str(site.get("filterName") or "").strip()
+            if not site_id or not site_name or site_id in seen_sites:
+                continue
+            seen_sites.add(site_id)
+            sites.append({"id": site_id, "name": site_name})
+        if sites:
+            site_map.setdefault(name, sites)
         for style in city.get("styles") or []:
             key = str(style.get("key") or "")
             show_name = str(style.get("showName") or "")
@@ -77,6 +89,7 @@ async def _fetch_options() -> dict[str, Any]:
             "name": name,
             "hot": bool(city_meta.get(name, {}).get("hot")),
             "letter": str(city_meta.get(name, {}).get("letter") or "#"),
+            "sites": site_map.get(name, []),
         }
         for name, code in sorted(city_set.items())
     ]

@@ -61,7 +61,7 @@ const maoyanCategories = computed(() =>
 )
 const selectedMaoyanCategory = ref('all')
 const selectedShowstartCategory = ref('all')
-// 秀动动态元数据（真实调用后端接口获取，不硬编码）
+const selectedShowstartSiteId = ref('') // 秀动剧场/场地筛选，来自 options.cities[].sites
 const showstartOptions = ref({ cities: [], styles: [], maoyan_cities: [] })
 const showstartOptionsLoaded = ref(false)
 const showstartDate = ref('') // 演出时间 YYYY-MM-DD，默认今天
@@ -99,6 +99,15 @@ const showstartCategoryValue = computed(() =>
   selectedShowstartCategory.value === 'all' ? '' : selectedShowstartCategory.value
 )
 
+
+// 秀动剧场/场地选项：已选单城市时展示该城市的场地列表（多选/全部时 siteId 无法按城市区分，置空）
+const showstartSites = computed(() => {
+  if (isAllSelected.value || selectedCities.value.length !== 1) return []
+  const cityName = selectedCities.value[0]
+  const city = (showstartOptions.value?.cities || []).find(c => c.name === cityName)
+  return city?.sites || []
+})
+
 function setPlatformTab(tab) {
   if (tab === 'all') {
     selectedPlatformTab.value = tab
@@ -135,6 +144,9 @@ const cityScrollAreaRef = ref(null)
 let isProgrammaticScroll = false
 let programmaticScrollTimer = null
 
+// 剧场/音乐现场展开/收起状态（默认收起为单行，与图 3 保持一致）
+const isTheaterExpanded = ref(false)
+
 // 摊平全平台完整城市列表（数据来自 /api/meta）
 const allFlatCities = computed(() =>
   supportedCitiesForPlatform('all', platformMeta.value || {})
@@ -153,6 +165,13 @@ const searchCityQuery = ref('')
 const isAllSelected = computed(() => {
   return selectedCities.value.length === 1 && selectedCities.value[0] === '全部'
 })
+
+// 城市状态初始化后再注册监听；城市/选项变化时清空不属于新城市的场地。
+watch([selectedCities, showstartOptions], () => {
+  if (selectedShowstartSiteId.value && !showstartSites.value.some(s => s.id === selectedShowstartSiteId.value)) {
+    selectedShowstartSiteId.value = ''
+  }
+}, { flush: 'sync' })
 
 watch(availableCities, (cities) => {
   if (selectedCities.value.includes('全部')) return
@@ -766,7 +785,7 @@ async function startCrawl() {
           : selectedPlatformTab.value === 'showstart'
             ? showstartCategoryValue.value
             : '',
-      siteId: '',
+      siteId: selectedShowstartSiteId.value,
       showstartDate: showstartDate.value,
       maxPages: maxPagesInput.value,
       headed: true
@@ -1183,6 +1202,58 @@ defineExpose({
                 </Button>
               </div>
             </div>
+
+            <!-- 秀动音乐现场 (1:1 还原图 3 media_1789475560315.png) -->
+            <div
+              v-if="selectedPlatformTab === 'showstart' && showstartSites.length > 0"
+              class="mt-4 pt-3 pb-2 border-t border-b border-dotted border-slate-300 dark:border-slate-700"
+            >
+              <div class="flex items-start justify-between gap-3 text-xs select-none">
+                <!-- 左侧固定标签 -->
+                <span class="text-slate-900 font-bold shrink-0 pt-0.5 w-16">音乐现场</span>
+
+                <!-- 剧场/音乐现场容器：折叠时单行，展开时显示全部 -->
+                <div
+                  class="flex-1 min-w-0 transition-all duration-200"
+                  :class="isTheaterExpanded ? 'max-h-none' : 'max-h-7 overflow-hidden'"
+                >
+                  <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <button
+                      type="button"
+                      class="site-text-btn whitespace-nowrap transition-colors cursor-pointer py-0.5"
+                      :class="selectedShowstartSiteId === '' ? 'font-bold' : 'text-slate-700 hover:text-[var(--primary)]'"
+                      :style="selectedShowstartSiteId === '' ? { color: 'var(--primary)' } : {}"
+                      @click="selectedShowstartSiteId = ''"
+                    >
+                      全部
+                    </button>
+                    <button
+                      v-for="site in showstartSites"
+                      :key="site.id"
+                      type="button"
+                      class="site-text-btn whitespace-nowrap transition-colors cursor-pointer py-0.5"
+                      :class="selectedShowstartSiteId === site.id ? 'font-bold' : 'text-slate-700 hover:text-[var(--primary)]'"
+                      :style="selectedShowstartSiteId === site.id ? { color: 'var(--primary)' } : {}"
+                      @click="selectedShowstartSiteId = site.id"
+                    >
+                      {{ site.name }}
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 右侧 展开 / 收起 切换按钮 -->
+                <button
+                  type="button"
+                  class="flex items-center gap-0.5 text-slate-500 hover:text-[var(--primary)] text-xs font-medium cursor-pointer shrink-0 transition-colors pl-2 pt-0.5 select-none"
+                  @click="isTheaterExpanded = !isTheaterExpanded"
+                >
+                  <span>{{ isTheaterExpanded ? '收起' : '展开' }}</span>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="transition-transform duration-200" :class="{ 'rotate-180': isTheaterExpanded }">
+                    <polyline points="6 9 12 15 18 9"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
           </div>
 
           <!-- Step 2: 选择目标地域城市 (Target Cities) -->
@@ -1193,8 +1264,8 @@ defineExpose({
                 <span class="text-[11px] text-slate-400 font-normal">当前平台支持 {{ availableCities.length }} 市</span>
               </div>
 
+              <!-- 搜索与全选快速控制 -->
               <div class="flex items-center gap-2.5">
-                <!-- 搜索框 -->
                 <div class="relative w-44">
                   <Input
                     type="text"
@@ -1204,6 +1275,15 @@ defineExpose({
                   />
                   <span v-if="searchCityQuery" class="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-slate-600 cursor-pointer" @click="searchCityQuery = ''">✕</span>
                 </div>
+
+                <Button
+                  variant="ghost"
+                  class="h-8 px-2.5 text-xs font-medium text-slate-500 hover:text-[var(--primary)] cursor-pointer"
+                  :class="{ 'font-bold text-[var(--primary)]': isAllSelected }"
+                  @click="selectedCities = ['全部']"
+                >
+                  全国全量
+                </Button>
 
                 <Button
                   variant="link"
@@ -1270,24 +1350,6 @@ defineExpose({
               class="h-[360px] rounded-xl border border-slate-200/60 bg-slate-50/70"
             >
               <div class="space-y-3 p-3 pr-5">
-                <!-- "全国全量" 快捷单选按钮 -->
-                <!-- <div v-if="!searchCityQuery && activeLetter === 'ALL'" class="flex items-center gap-2 pb-2 border-b border-slate-200/50">
-                  <span class="text-[11px] font-bold text-slate-400 w-16 shrink-0">快捷选</span>
-                  <Button
-                    variant="outline"
-                    class="h-auto px-3 py-1 rounded-lg border text-xs font-semibold transition-all cursor-pointer"
-                    :class="isAllSelected ? 'shadow-xs font-semibold' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'"
-                    :style="isAllSelected ? {
-                      backgroundColor: 'var(--primary-light, #fde8f3)',
-                      borderColor: 'var(--primary-border, #f9a8d4)',
-                      color: 'var(--primary)'
-                    } : {}"
-                    @click="selectCity('全部')"
-                  >
-                    🌐 全国全量 (所有 {{ allFlatCities.length }} 城市)
-                  </Button>
-                </div> -->
-
                 <!-- 1. 热门城市分组 -->
                 <div
                   v-if="filteredHotCities.length > 0"

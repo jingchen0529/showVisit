@@ -83,6 +83,26 @@ test('showstart submission can be built without Bingtuo credentials', () => {
   assert.equal('bingtuo' in payload, false)
 })
 
+test('showstart site_id is passed through for single-showstart submissions', () => {
+  const payload = buildCrawlPayload({
+    platforms: ['showstart'],
+    cities: ['北京'],
+    siteId: '113676',
+    maxPages: '',
+  })
+  assert.equal(payload.site_id, '113676')
+})
+
+test('site_id is dropped for multi-platform submissions', () => {
+  const payload = buildCrawlPayload({
+    platforms: ['showstart', 'damai'],
+    cities: ['北京'],
+    siteId: '113676',
+    maxPages: '',
+  })
+  assert.equal(payload.site_id, '')
+})
+
 test('crawl payload validation is independent of credential state', () => {
   assert.throws(
     () => buildCrawlPayload({ platforms: ['showstart'], cities: [], maxPages: 1 }),
