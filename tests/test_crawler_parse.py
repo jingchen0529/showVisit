@@ -442,6 +442,228 @@ async def test_maoyan_enrich_disabled_skips_detail_requests(monkeypatch):
     assert len(items) == 1
 
 
+
+def _maoyan_date_card_cards():
+    """《城南旧事》projectId=494838 的真实 dateCard 响应形状（6 场）。"""
+    return [
+        {
+            "day": 1792425600000,
+            "minSellPrice": 40,
+            "dateStatusTag": 6,
+            "performances": [{"showId": 3678034, "showTime": "19:30"}],
+        },
+        {
+            "day": 1792512000000,
+            "minSellPrice": 40,
+            "dateStatusTag": 6,
+            "performances": [{"showId": 3680406, "showTime": "19:30"}],
+        },
+        {
+            "day": 1792598400000,
+            "minSellPrice": 40,
+            "dateStatusTag": 6,
+            "performances": [{"showId": 3680407, "showTime": "19:30"}],
+        },
+        {
+            "day": 1797264000000,
+            "minSellPrice": 40,
+            "dateStatusTag": 6,
+            "performances": [{"showId": 3680408, "showTime": "19:30"}],
+        },
+        {
+            "day": 1797350400000,
+            "minSellPrice": 40,
+            "dateStatusTag": 6,
+            "performances": [{"showId": 3680409, "showTime": "19:30"}],
+        },
+        {
+            "day": 1797436800000,
+            "minSellPrice": 40,
+            "dateStatusTag": 6,
+            "performances": [{"showId": 3680410, "showTime": "19:30"}],
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_maoyan_date_card_fills_six_sessions(monkeypatch):
+    """多场次项目：dateCard 补出 6 个具体演出时间（客户反馈的真实场景）。"""
+    _install_maoyan_channel(
+        monkeypatch,
+        [
+            _maoyan_page(
+                {"projectId": 494838, "name": "话剧·城南旧事"},
+                has_more=False,
+            )
+        ],
+    )
+
+    async def fake_detail(_self, _page, _url):
+        return {"status": 200, "text": json.dumps(_maoyan_detail_payload("494838"))}
+
+    async def fake_date_card(_self, _page, _url, project_id):
+        assert project_id == "494838"
+        return {
+            "status": 200,
+            "text": json.dumps(
+                {
+                    "success": True,
+                    "data": {
+                        "projectId": 494838,
+                        "hasMore": False,
+                        "cardInfo": _maoyan_date_card_cards(),
+                    },
+                    "error": None,
+                }
+            ),
+        }
+
+    monkeypatch.setattr(MaoyanCrawler, "_fetch_detail", fake_detail)
+    monkeypatch.setattr(MaoyanCrawler, "_fetch_date_card", fake_date_card)
+    crawler = _maoyan_crawler()
+    crawler.config.crawl.enrich_detail = True
+
+    items = await crawler._crawl_city_keyword(object(), "北京", "", 1, "演唱会")
+
+    assert len(items) == 1
+    sessions = items[0].sessions_raw
+    assert len(sessions) == 6
+    assert [s["start_time"] for s in sessions] == [
+        "2026-10-20 19:30",
+        "2026-10-21 19:30",
+        "2026-10-22 19:30",
+        "2026-12-15 19:30",
+        "2026-12-16 19:30",
+        "2026-12-17 19:30",
+    ]
+    assert sessions[0]["date_key"] == "20261020"
+    assert sessions[0]["session_id"] == "3678034"
+    # 票档需登录态接口：刻意留空，票价保持演出级（详情 priceVO）。
+    assert sessions[0]["ticket_tiers"] == []
+    assert sessions[0]["min_price"] == 40.0
+
+
+@pytest.mark.asyncio
+async def test_maoyan_date_card_single_session_keeps_one_record(monkeypatch):
+    """单场次项目 dateCard 返回 data=null，不补场次也不报错。"""
+    _install_maoyan_channel(
+        monkeypatch,
+        [_maoyan_page({"projectId": 495220, "name": "黎明演唱会"}, has_more=False)],
+    )
+
+    async def fake_detail(_self, _page, _url):
+        return {"status": 200, "text": json.dumps(_maoyan_detail_payload("495220"))}
+
+    async def fake_date_card(_self, _page, _url, _project_id):
+        return {"status": 200, "text": json.dumps({"success": True, "data": None})}
+
+    monkeypatch.setattr(MaoyanCrawler, "_fetch_detail", fake_detail)
+    monkeypatch.setattr(MaoyanCrawler, "_fetch_date_card", fake_date_card)
+    crawler = _maoyan_crawler()
+    crawler.config.crawl.enrich_detail = True
+
+    items = await crawler._crawl_city_keyword(object(), "北京", "", 1, "演唱会")
+
+    assert len(items) == 1
+    assert items[0].sessions_raw == []
+
+
+@pytest.mark.asyncio
+async def test_maoyan_date_card_failure_does_not_block_detail(monkeypatch):
+    """dateCard 抛异常时详情富化结果仍保留，场次回退为空。"""
+    _install_maoyan_channel(
+        monkeypatch,
+        [_maoyan_page({"projectId": 5001, "name": "演出X"}, has_more=False)],
+    )
+
+    async def fake_detail(_self, _page, _url):
+        return {"status": 200, "text": json.dumps(_maoyan_detail_payload("5001"))}
+
+    async def failing_date_card(_self, _page, _url, _project_id):
+        raise RuntimeError("dateCard network down")
+
+    monkeypatch.setattr(MaoyanCrawler, "_fetch_detail", fake_detail)
+    monkeypatch.setattr(MaoyanCrawler, "_fetch_date_card", failing_date_card)
+    crawler = _maoyan_crawler()
+    crawler.config.crawl.enrich_detail = True
+
+    items = await crawler._crawl_city_keyword(object(), "北京", "", 1, "演唱会")
+
+    assert len(items) == 1
+    assert items[0].sessions_raw == []
+    assert items[0].status_raw == "在售"
+    assert items[0].raw_payload["detail"]["detail_complete"] is True
+
+
+@pytest.mark.asyncio
+async def test_maoyan_date_card_congestion_only_warns(monkeypatch):
+    """dateCard 返回「前方拥堵」时只告警，不抛、不阻断。"""
+    _install_maoyan_channel(
+        monkeypatch,
+        [_maoyan_page({"projectId": 5002, "name": "演出Y"}, has_more=False)],
+    )
+
+    async def fake_detail(_self, _page, _url):
+        return {"status": 200, "text": json.dumps(_maoyan_detail_payload("5002"))}
+
+    async def congested_date_card(_self, _page, _url, _project_id):
+        return {
+            "status": 200,
+            "text": json.dumps(
+                {"success": False, "data": None, "error": {"code": 500, "message": "前方拥堵 请稍后重试"}}
+            ),
+        }
+
+    monkeypatch.setattr(MaoyanCrawler, "_fetch_detail", fake_detail)
+    monkeypatch.setattr(MaoyanCrawler, "_fetch_date_card", congested_date_card)
+    crawler = _maoyan_crawler()
+    crawler.config.crawl.enrich_detail = True
+
+    items = await crawler._crawl_city_keyword(object(), "北京", "", 1, "演唱会")
+
+    assert len(items) == 1
+    assert items[0].sessions_raw == []
+    assert items[0].status_raw == "在售"
+
+
+def test_maoyan_parse_date_card_shapes():
+    """纯函数层：多场次 / 单天多场 / data=null / 非法输入。"""
+    from app.crawlers.maoyan.detail import (
+        date_card_has_more,
+        parse_maoyan_date_card,
+    )
+
+    sessions = parse_maoyan_date_card({"cardInfo": _maoyan_date_card_cards()})
+    assert len(sessions) == 6
+    assert sessions[0]["start_time"] == "2026-10-20 19:30"
+    assert sessions[-1]["start_time"] == "2026-12-17 19:30"
+
+    # 单天多场：同一天两个 showTime
+    multi = parse_maoyan_date_card(
+        {
+            "cardInfo": [
+                {
+                    "day": 1792425600000,
+                    "performances": [
+                        {"showId": 1, "showTime": "14:00"},
+                        {"showId": 2, "showTime": "19:30"},
+                    ],
+                }
+            ]
+        }
+    )
+    assert [s["start_time"] for s in multi] == ["2026-10-20 14:00", "2026-10-20 19:30"]
+
+    # data=null（单场次）/ 缺 cardInfo / 非字典 → 空
+    assert parse_maoyan_date_card(None) == []
+    assert parse_maoyan_date_card({"cardInfo": None}) == []
+    assert parse_maoyan_date_card({"hasMore": False}) == []
+
+    # hasMore 只做标记
+    assert date_card_has_more({"hasMore": True}) is True
+    assert date_card_has_more({"hasMore": False}) is False
+    assert date_card_has_more(None) is False
+
 class _MaoyanChannelResponse:
     def __init__(self, payload, *, status_code=200):
         self.status_code = status_code
@@ -1615,6 +1837,11 @@ async def test_maoyan_enrich_details_rate_limited_logs_congestion_and_preserves_
         "warning",
         lambda msg, *args: logged_warnings.append(msg % args if args else msg),
     )
+
+    async def mock_date_card(page, city_id, item):
+        return None
+
+    monkeypatch.setattr(crawler, "_enrich_date_card", mock_date_card)
 
     await crawler._enrich_details(object(), 1, [item])
 

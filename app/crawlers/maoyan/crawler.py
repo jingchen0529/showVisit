@@ -29,8 +29,12 @@ from app.core.clock import utc_now
 from app.crawlers.base import BaseCrawler, ItemCallback, ItemsCallback
 from app.crawlers.maoyan.captcha import MaoyanCaptchaSolver
 from app.crawlers.maoyan.detail import (
+    build_date_card_url,
     build_detail_url,
+    date_card_has_more,
+    fetch_maoyan_date_card,
     fetch_maoyan_detail,
+    parse_maoyan_date_card,
     parse_maoyan_detail,
 )
 from app.models import RawShowItem, SourcePlatform
@@ -459,6 +463,8 @@ class MaoyanCrawler(BaseCrawler):
                     self.log.warning(
                         "maoyan detail failed id=%s error=%s", item.source_id, exc
                     )
+            # dateCard 只需 projectId，与详情独立：详情失败也尝试补场次。
+            await self._enrich_date_card(page, city_id, item)
             delay = getattr(self.config.crawl, "detail_delay_seconds", 1.5)
             if delay > 0:
                 min_s = float(
@@ -486,8 +492,74 @@ class MaoyanCrawler(BaseCrawler):
                 item.artists.append(name)
         item.raw_payload["detail"] = blob
 
+    async def _enrich_date_card(
+        self, page: Page, city_id: int, item: RawShowItem
+    ) -> None:
+        """dateCard 补多场次具体演出时间（POST，projectId 在请求体）。
+
+        单场次项目返回 data=null，此时回退到详情/列表档期逻辑；任何失败
+        只告警不抛，保持原有单条记录行为。场次数据与详情独立，详情失败
+        也会调用，因为 dateCard 只依赖 projectId。
+        """
+        try:
+            url = build_date_card_url(
+                self.config.sources.maoyan.base_url, city_id
+            )
+            result = await self._fetch_date_card(page, url, item.source_id)
+            text = str(result.get("text") or "")
+            data = self._try_parse_json(text) if text else None
+            message = str(data.get("message") or "") if isinstance(data, dict) else ""
+            if "前方拥堵" in text or "前方拥堵" in message:
+                self.log.warning(
+                    "maoyan dateCard congested id=%s: 猫眼方提示前方拥堵 请稍后重试",
+                    item.source_id,
+                )
+                return
+            if not isinstance(data, dict) or data.get("success") is not True:
+                self.log.warning(
+                    "maoyan dateCard failed id=%s status=%s message=%s",
+                    item.source_id,
+                    result.get("status"),
+                    message,
+                )
+                return
+            payload = data.get("data")
+            if payload is None:
+                # 单场次项目：data=null，没有多场次可补。
+                self.log.info(
+                    "maoyan dateCard id=%s single session (data=null)", item.source_id
+                )
+                return
+            sessions = parse_maoyan_date_card(payload)
+            if date_card_has_more(payload):
+                self.log.warning(
+                    "maoyan dateCard id=%s hasMore=true 可能仍有未返回的场次日期",
+                    item.source_id,
+                )
+            if sessions:
+                item.sessions_raw = sessions
+                self.log.info(
+                    "maoyan dateCard id=%s sessions=%d first=%s",
+                    item.source_id,
+                    len(sessions),
+                    sessions[0].get("start_time"),
+                )
+            else:
+                self.log.info(
+                    "maoyan dateCard id=%s no cardInfo", item.source_id
+                )
+        except Exception as exc:  # noqa: BLE001
+            self.log.warning(
+                "maoyan dateCard failed id=%s error=%s", item.source_id, exc
+            )
+
     async def _fetch_detail(self, page: Page, url: str) -> dict[str, Any]:
         return await fetch_maoyan_detail(page, url)
+
+    async def _fetch_date_card(
+        self, page: Page, url: str, project_id: str
+    ) -> dict[str, Any]:
+        return await fetch_maoyan_date_card(page, url, project_id)
 
     def _build_list_url(self, city: str, keyword: str, page_no: int) -> str:
         """构造猫眼演出列表 / 搜索 URL。
