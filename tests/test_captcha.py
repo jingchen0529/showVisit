@@ -132,12 +132,14 @@ async def test_manual_solver_publishes_and_clears_intervention_status(monkeypatc
     solver.provider = SimpleNamespace(name="bingtop")
     solver._confirm_cleared = AsyncMock(return_value=True)  # type: ignore[method-assign]
 
-    result = await solver.solve_manual(
-        object(),
-        CaptchaChallenge(kind=CaptchaKind.SLIDER),
-    )
+    with patch.object(captcha_base, "_send_system_notification", MagicMock()) as notify:
+        result = await solver.solve_manual(
+            object(),
+            CaptchaChallenge(kind=CaptchaKind.SLIDER),
+        )
 
     assert result.ok is True
+    notify.assert_called_once()
     record.set_manual_captcha.assert_called_once()
     reason = record.set_manual_captcha.call_args.kwargs["reason"]
     assert "冰拓识别、滑块执行或平台校验未通过" in reason
@@ -191,6 +193,42 @@ async def test_damai_manual_captcha_aborts_immediately_after_cross_domain_naviga
 
     assert result.ok is False
     assert result.method == "unexpected_page"
+
+
+@pytest.mark.asyncio
+async def test_manual_alert_bring_to_front_called_and_failure_swallowed():
+    """人工兜底时必须尝试把浏览器窗口带到前台；置顶失败不阻断等待。"""
+    solver = DamaiCaptchaSolver(AppConfig())
+    solver._confirm_cleared = AsyncMock(return_value=True)  # type: ignore[method-assign]
+
+    page = AsyncMock()
+    page.url = "https://search.damai.cn/search.htm"
+
+    await solver._alert_manual_intervention(page, 120)
+
+    page.bring_to_front.assert_awaited_once()
+
+    page_broken = AsyncMock()
+    page_broken.bring_to_front = AsyncMock(side_effect=RuntimeError("page closed"))
+    with patch.object(captcha_base, "_send_system_notification", MagicMock()) as notify:
+        await solver._alert_manual_intervention(page_broken, 120)
+
+    notify.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_manual_alert_skips_notification_page_without_bring_to_front():
+    """测试假 page 没有 bring_to_front 时跳过置顶，通知照发。"""
+    solver = DamaiCaptchaSolver(AppConfig())
+    page = SimpleNamespace(url="https://search.damai.cn/search.htm")
+
+    with patch.object(captcha_base, "_send_system_notification", MagicMock()) as notify:
+        await solver._alert_manual_intervention(page, 60)
+
+    notify.assert_called_once()
+    title, message = notify.call_args.args
+    assert "人工验证" in title
+    assert "60" in message
 
 
 @pytest.mark.asyncio

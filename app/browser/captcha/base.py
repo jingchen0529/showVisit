@@ -8,7 +8,11 @@ from __future__ import annotations
 
 import abc
 import asyncio
+import json
 import logging
+import shutil
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -16,6 +20,45 @@ from typing import Any
 from playwright.async_api import Page
 
 logger = logging.getLogger(__name__)
+
+
+def _send_system_notification(title: str, message: str) -> None:
+    """系统级提醒：macOS 通知横幅 + 提示音 / Linux notify-send；其余平台跳过。
+
+    全部尽力而为：通知横幅可能因系统权限被静默丢弃，所以 macOS 下再补一个
+    不依赖通知权限的 afplay 提示音；任何失败都不得影响人工兜底流程。
+    """
+    try:
+        if sys.platform == "darwin":
+            # ensure_ascii=False：AppleScript 字符串字面量不识别 \uXXXX 转义
+            script = (
+                f"display notification {json.dumps(message, ensure_ascii=False)}"
+                f" with title {json.dumps(title, ensure_ascii=False)}"
+            )
+            subprocess.run(
+                ["osascript", "-e", script],
+                timeout=5,
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                ["afplay", "/System/Library/Sounds/Glass.aiff"],
+                timeout=5,
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        elif sys.platform == "linux" and shutil.which("notify-send"):
+            subprocess.run(
+                ["notify-send", title, message],
+                timeout=5,
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+    except Exception:  # noqa: BLE001
+        logger.debug("system notification failed", exc_info=True)
 
 
 class CaptchaKind(str, Enum):
@@ -103,6 +146,9 @@ class CaptchaSolver(abc.ABC):
             challenge.kind.value,
             wait_s,
         )
+        # 应用内弹窗之外再兜一层注意力：窗口置顶 + 系统通知/提示音。
+        # 人不在应用页面前弹窗看不见，而错过等待窗口任务会直接失败。
+        await self._alert_manual_intervention(page, wait_s)
         try:
             deadline = asyncio.get_event_loop().time() + wait_s
             while asyncio.get_event_loop().time() < deadline:
@@ -124,6 +170,28 @@ class CaptchaSolver(abc.ABC):
         finally:
             if active_job:
                 active_job.clear_manual_captcha()
+
+    async def _alert_manual_intervention(self, page: Page, wait_s: int) -> None:
+        """把浏览器窗口带到前台并发系统级提醒；尽力而为，绝不阻塞兜底流程。
+
+        测试用假 page 没有 bring_to_front 时自动跳过；通知在 worker 线程里
+        执行（subprocess 最长 5s），失败只记 debug 日志。
+        """
+        bring_to_front = getattr(page, "bring_to_front", None)
+        if bring_to_front is not None:
+            try:
+                await bring_to_front()
+            except Exception:  # noqa: BLE001
+                self.log.debug("bring_to_front failed before manual captcha", exc_info=True)
+        try:
+            await asyncio.to_thread(
+                _send_system_notification,
+                "采集任务需要人工验证",
+                f"平台 {self.platform}：请在已打开的浏览器窗口中手动完成验证，"
+                f"最长等待 {wait_s} 秒。",
+            )
+        except Exception:  # noqa: BLE001
+            self.log.debug("manual intervention notification failed", exc_info=True)
 
     async def _confirm_cleared(self, page: Page, result: CaptchaSolveResult) -> bool:
         """二次确认自动求解结果；平台可按自己的可见 UI 语义覆盖。"""
