@@ -86,7 +86,7 @@ def test_damai_solver_builds_provider():
     assert solver.provider.name == "bingtop"
     assert solver.fruit_strategy == "provider_only"
     assert solver.fruit_max_rounds == 1
-    assert solver.max_auto_attempts == 1
+    assert solver.max_auto_attempts == 3
 
 
 def test_solvers_are_platform_specific():

@@ -624,7 +624,8 @@ class DamaiCrawler(BaseCrawler):
             # abort the external captcha script before its UI is rendered.
             await self._release_retained_navigation(page, retained_navigation)
         if result.method != "skipped":
-            self._discard_early_payloads(consumed=hint)
+            # 求解已结束，队列里的题面全部作废；不清会让下一次取数被残题抢占。
+            self._discard_early_payloads()
         if not result.ok:
             raise RuntimeError(
                 f"[{self.captcha.platform}] captcha not cleared via {result.method}: "
@@ -740,21 +741,20 @@ class DamaiCrawler(BaseCrawler):
                 ready_event.clear()
         return hint
 
-    def _discard_early_payloads(self, consumed: CaptchaPayload | None = None) -> None:
-        """丢弃已接管题面；可保留并发期间抵达的更新题。"""
+    def _discard_early_payloads(self) -> None:
+        """清空全部缓存题面。
+
+        题面是一次性响应：一旦求解结束（自动/人工/失败），队列里剩下的都是
+        已作答会话的残题。不清掉的话，下一次取数请求会被旧题面 0 秒假抢占，
+        白白多绕一轮验证码流程；真正的新题由仍在挂载的监听器此后重新捕获。
+        """
         early = getattr(self, "_early_payloads", None)
         ignored = getattr(self, "_early_ignored_keys", None)
         if early is not None:
-            if consumed is None:
-                if ignored is not None:
-                    for payload in early:
-                        ignored.add(str(id(payload)))
-                early.clear()
-            else:
-                consumed_key = str(id(consumed))
-                if ignored is not None:
-                    ignored.add(consumed_key)
-                early[:] = [payload for payload in early if str(id(payload)) != consumed_key]
+            if ignored is not None:
+                for payload in early:
+                    ignored.add(str(id(payload)))
+            early.clear()
         ready_event = getattr(self, "_early_payload_ready", None)
         if isinstance(ready_event, asyncio.Event):
             if self._has_early_payload():
@@ -1260,7 +1260,8 @@ class DamaiCrawler(BaseCrawler):
             )
         result = await self.captcha.ensure_cleared(page, payload_hint=hint)
         if result and result.method != "skipped":
-            self._discard_early_payloads(consumed=hint)
+            # 求解已结束，队列里的题面全部作废；不清会让下一次取数被残题抢占。
+            self._discard_early_payloads()
         if result and result.ok and result.method != "skipped":
             self.log.info("damai captcha solved: %s", result.method)
         await page.wait_for_timeout(500)

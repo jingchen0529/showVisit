@@ -84,8 +84,10 @@ DAMAI_TRACK_SELECTORS = [
 
 class DamaiCaptchaSolver(CaptchaSolver):
     platform = "damai"
-    # 水果滑块内部已有带预算的 round，外层不重复整套付费流程。
-    max_auto_attempts = 1
+    # 内层 fruit round 是单次求解的拖动预算；外层 3 次机会各答一道“新”题——
+    # 拖动被拒后阿里会自动发新 newslidecaptcha，重试用的是新题面而非旧图。
+    # 每多一次外层尝试最多多花一轮打码费用，但比失败后等 120s 人工兜底划算。
+    max_auto_attempts = 3
 
     def __init__(self, config: Any) -> None:
         super().__init__(config)

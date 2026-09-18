@@ -1110,6 +1110,63 @@ async def test_damai_goto_payload_interrupts_domcontentloaded_wait():
 
 
 @pytest.mark.asyncio
+async def test_damai_goto_clears_residual_payloads_after_solving():
+    """goto 求解结束后清空全部残题，下一轮导航/取数从干净状态开始。"""
+    from app.crawlers.damai.fruit_slider import CaptchaPayload
+
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    hint = CaptchaPayload(
+        encrypt_token="tok",
+        image_data=b"\xff\xd8\xff" + b"\x00" * 200,
+        ques=b"\x89PNG\r\n\x1a\n" + b"\x00" * 100,
+    )
+    crawler._early_payloads = []
+    crawler._early_payload_ready = asyncio.Event()
+    load_started = asyncio.Event()
+
+    async def wait_for_load_state(_state, **_kwargs):
+        load_started.set()
+        await asyncio.Future()
+
+    page = SimpleNamespace(
+        url="https://search.damai.cn/search.htm?cty=北京",
+        goto=AsyncMock(return_value=object()),
+        wait_for_load_state=AsyncMock(side_effect=wait_for_load_state),
+    )
+
+    async def fake_ensure_cleared(_page, *, payload_hint=None):
+        assert payload_hint is hint
+        # 模拟求解期间服务端刷新出的新题面进入队列
+        crawler._early_payloads.append(
+            CaptchaPayload(
+                encrypt_token="tok2",
+                image_data=b"\xff\xd8\xff" + b"\x00" * 200,
+                ques=b"\x89PNG\r\n\x1a\n" + b"\x00" * 100,
+            )
+        )
+        crawler._early_payload_ready.set()
+        return CaptchaSolveResult(ok=True, method="fruit_slider:provider", message="ok")
+
+    crawler.captcha.ensure_cleared = AsyncMock(side_effect=fake_ensure_cleared)
+
+    async def publish_payload():
+        await load_started.wait()
+        crawler._early_payloads.append(hint)
+        crawler._early_payload_ready.set()
+
+    publisher = asyncio.create_task(publish_payload())
+    await asyncio.wait_for(
+        crawler.goto(page, "https://search.damai.cn/search.htm"),
+        timeout=1.0,
+    )
+    await publisher
+
+    assert crawler._early_payloads == []
+    assert not crawler._early_payload_ready.is_set()
+    assert crawler._has_early_payload() is False
+
+
+@pytest.mark.asyncio
 async def test_damai_goto_payload_interrupts_stuck_commit_wait():
     """即使 Playwright 的 commit promise 异常悬挂，已到达题面也必须接管。"""
     from app.crawlers.damai.fruit_slider import CaptchaPayload
@@ -1614,6 +1671,44 @@ async def test_damai_captcha_payload_is_consumed_once():
     calls = crawler.captcha.ensure_cleared.await_args_list
     assert calls[0].kwargs["payload_hint"] is hint
     assert calls[1].kwargs["payload_hint"] is None
+
+
+@pytest.mark.asyncio
+async def test_damai_maybe_solve_clears_residual_payloads_after_solving():
+    """求解结束后必须清空队列残题，防止下一次取数被旧题面 0 秒假抢占。"""
+    from app.crawlers.damai.fruit_slider import CaptchaPayload
+
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+    hint = CaptchaPayload(
+        encrypt_token="tok",
+        image_data=b"\xff\xd8\xff" + b"\x00" * 200,
+        ques=b"\x89PNG\r\n\x1a\n" + b"\x00" * 100,
+    )
+    crawler._early_payloads = [hint]
+    crawler._early_payload_ready = asyncio.Event()
+
+    async def fake_ensure_cleared(page, *, payload_hint=None):
+        # 模拟求解期间服务端刷新出的新题面进入队列
+        crawler._early_payloads.append(
+            CaptchaPayload(
+                encrypt_token="tok2",
+                image_data=b"\xff\xd8\xff" + b"\x00" * 200,
+                ques=b"\x89PNG\r\n\x1a\n" + b"\x00" * 100,
+            )
+        )
+        crawler._early_payload_ready.set()
+        return CaptchaSolveResult(ok=True, method="fruit_slider:provider", message="ok")
+
+    crawler.captcha.ensure_cleared = AsyncMock(side_effect=fake_ensure_cleared)
+    page = SimpleNamespace(wait_for_timeout=AsyncMock())
+
+    assert await crawler._maybe_solve_captcha(page) is True  # type: ignore[arg-type]
+
+    assert crawler.captcha.ensure_cleared.await_args.kwargs["payload_hint"] is hint
+    # 残题清空：下一次取数请求不会被旧题面抢占
+    assert crawler._early_payloads == []
+    assert not crawler._early_payload_ready.is_set()
+    assert crawler._has_early_payload() is False
 
 
 @pytest.mark.asyncio
