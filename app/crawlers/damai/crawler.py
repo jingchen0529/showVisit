@@ -92,6 +92,7 @@ class DamaiCrawler(BaseCrawler):
         keywords: Sequence[str],
         max_pages: int,
         category: str = "",
+        subcategory: str = "",
         on_item: ItemCallback | None = None,
         on_items_discovered: ItemsCallback | None = None,
     ) -> list[RawShowItem]:
@@ -120,9 +121,10 @@ class DamaiCrawler(BaseCrawler):
                 for keyword in kw_list:
                     pages_label = "全部" if not max_pages or max_pages <= 0 else str(max_pages)
                     self.log.info(
-                        "damai crawl city=%s category=%r keyword=%r pages=%s",
+                        "damai crawl city=%s category=%r subcategory=%r keyword=%r pages=%s",
                         city,
                         category,
+                        subcategory,
                         keyword,
                         pages_label,
                     )
@@ -132,6 +134,7 @@ class DamaiCrawler(BaseCrawler):
                         keyword,
                         max_pages,
                         category,
+                        subcategory=subcategory,
                         on_items_discovered=remember_discovered,
                     )
                     # 测试替身或旧实现可能没有逐页调用 callback；返回值再兜底一次。
@@ -789,6 +792,7 @@ class DamaiCrawler(BaseCrawler):
         keyword: str,
         max_pages: int,
         category: str = "",
+        subcategory: str = "",
         on_items_discovered: ItemsCallback | None = None,
     ) -> list[RawShowItem]:
         """search.htm 建会话 → searchajax 翻页 → 风控时过验证后从当前页重试。"""
@@ -804,6 +808,7 @@ class DamaiCrawler(BaseCrawler):
                 max_pages,
                 collected,
                 category,
+                subcategory=subcategory,
                 on_items_discovered=on_items_discovered,
             )
         finally:
@@ -822,10 +827,11 @@ class DamaiCrawler(BaseCrawler):
         max_pages: int,
         collected: list[RawShowItem],
         category: str = "",
+        subcategory: str = "",
         on_items_discovered: ItemsCallback | None = None,
     ) -> list[RawShowItem]:
         # 1) 打开搜索页一次，建立 XSRF / 站点 cookie（会顺带打一发 currPage=1）
-        entry = self._build_search_url(city, keyword, 1, category)
+        entry = self._build_search_url(city, keyword, 1, category, subcategory)
         try:
             await self.goto(page, entry, wait_until="domcontentloaded")
         except RuntimeError as exc:
@@ -873,6 +879,7 @@ class DamaiCrawler(BaseCrawler):
                     keyword=keyword,
                     page_no=page_no,
                     category=category,
+                    subcategory=subcategory,
                 )
             except _SearchAjaxError as exc:
                 fetch_error = exc
@@ -1005,6 +1012,7 @@ class DamaiCrawler(BaseCrawler):
         keyword: str,
         page_no: int,
         category: str = "",
+        subcategory: str = "",
         timeout_ms: int = 12000,
     ) -> dict[str, Any] | list[Any]:
         """优先从真实 search 页面内 fetch，失败时回退独立 request context。
@@ -1013,8 +1021,8 @@ class DamaiCrawler(BaseCrawler):
         与已经验证成功的线上探针保持一致。独立 request context 仅用于页面上下文
         临时不可用或 CORS/导航异常时的兜底，并继续负责识别 302 punish。
         """
-        url = self._build_ajax_url(city, keyword, page_no, category)
-        referer = self._build_search_url(city, keyword, 1, category)
+        url = self._build_ajax_url(city, keyword, page_no, category, subcategory)
+        referer = self._build_search_url(city, keyword, 1, category, subcategory)
         try:
             return await self._fetch_search_ajax_in_page(
                 page,
@@ -1295,11 +1303,31 @@ class DamaiCrawler(BaseCrawler):
             return "", category
         return category, ""
 
+    @classmethod
+    def _subcategory_param(cls, category: str, subcategory: str) -> str:
+        """子类对应搜索接口 sctl，且只有选中 ctl 类目时才有效。
+
+        线上搜索页行为：子类筛选行数据来自 searchajax 响应的
+        factMap.subcategoryname，仅在 params.ctl 非空时填充；「全部」与主题
+        频道（tn）没有子类行。这里同样只在 ctl 生效时透传 sctl。
+        """
+        ctl, _ = cls._category_params(category)
+        subcategory = (subcategory or "").strip()
+        if not ctl or not subcategory:
+            return ""
+        return subcategory
+
     def _build_search_url(
-        self, city: str, keyword: str, page_no: int, category: str = ""
+        self,
+        city: str,
+        keyword: str,
+        page_no: int,
+        category: str = "",
+        subcategory: str = "",
     ) -> str:
         base = self.config.sources.damai.search_url or "https://search.damai.cn/search.htm"
         ctl, tn = self._category_params(category)
+        sctl = self._subcategory_param(category, subcategory)
         params: dict[str, str] = {
             "order": "1",
             "cty": city or "",
@@ -1311,19 +1339,27 @@ class DamaiCrawler(BaseCrawler):
         else:
             # 与线上 MCP 验证一致：空关键词 + order=1 可拉全部分类
             params["keyword"] = ""
+        if sctl:
+            params["sctl"] = sctl
         if tn:
             params["tn"] = tn
         return f"{base}?{urlencode(params, quote_via=quote)}"
 
     def _build_ajax_url(
-        self, city: str, keyword: str, page_no: int, category: str = ""
+        self,
+        city: str,
+        keyword: str,
+        page_no: int,
+        category: str = "",
+        subcategory: str = "",
     ) -> str:
         ctl, tn = self._category_params(category)
+        sctl = self._subcategory_param(category, subcategory)
         params = {
             "keyword": keyword or "",
             "cty": city or "",
             "ctl": ctl,
-            "sctl": "",
+            "sctl": sctl,
             "tsg": "0",
             "st": "",
             "et": "",

@@ -48,6 +48,18 @@ const DAMAI_PRIMARY_CATEGORIES = [
   '儿童亲子',
 ]
 
+// 大麦子类兜底（与 /api/meta 种数据一致，2026-09 对照线上搜索页核实）；
+// 主数据可用时以主数据为准。
+const DAMAI_SUBCATEGORY_FALLBACKS = {
+  曲苑杂坛: ['其他', '戏曲'],
+  话剧歌剧: ['话剧', '音乐剧'],
+  音乐会: ['其他'],
+  演唱会: ['livehouse', '其他', '音乐节'],
+  展览休闲: ['展会', '特色体验'],
+  体育: ['其他', '球类运动', '电竞'],
+  舞蹈芭蕾: ['舞蹈'],
+}
+
 const damaiCategories = computed(() => {
   const metaCats = (platformMeta.value?.damai?.categories || [])
     .filter(c => !c.parent && c.name !== '二次元')
@@ -56,6 +68,11 @@ const damaiCategories = computed(() => {
   return [...new Set(list.filter(Boolean))]
 })
 const selectedDamaiCategory = ref('all')
+// 大麦子类（搜索接口 sctl）：随一级分类联动，仅 ctl 类目有子类行
+const selectedDamaiSubcategory = ref('all')
+watch(selectedDamaiCategory, () => {
+  selectedDamaiSubcategory.value = 'all'
+})
 const maoyanCategories = computed(() =>
   (platformMeta.value?.maoyan?.categories || []).map(c => c.name)
 )
@@ -89,6 +106,29 @@ async function loadShowstartOptions() {
 
 const damaiCategoryValue = computed(() =>
   selectedDamaiCategory.value === 'all' ? '' : selectedDamaiCategory.value
+)
+
+// 主题频道（儿童亲子/二次元，走 tn 参数）与线上搜索页一致：没有子类筛选行。
+// 主数据缺 param 字段时按大麦官网导航兜底（与后端 _DAMAI_THEME_CATEGORIES 一致）。
+const damaiThemeCategories = computed(() => {
+  const metaCats = platformMeta.value?.damai?.categories || []
+  const themes = metaCats
+    .filter(c => !c.parent && c.param === 'tn')
+    .map(c => c.name)
+  return themes.length > 0 ? themes : ['儿童亲子', '二次元']
+})
+
+const damaiSubcategories = computed(() => {
+  const parent = selectedDamaiCategory.value
+  if (parent === 'all' || damaiThemeCategories.value.includes(parent)) return []
+  const metaCats = platformMeta.value?.damai?.categories || []
+  const children = metaCats.filter(c => c.parent === parent).map(c => c.name)
+  if (children.length > 0) return children
+  return DAMAI_SUBCATEGORY_FALLBACKS[parent] || []
+})
+
+const damaiSubcategoryValue = computed(() =>
+  selectedDamaiSubcategory.value === 'all' ? '' : selectedDamaiSubcategory.value
 )
 
 const maoyanCategoryValue = computed(() =>
@@ -501,7 +541,7 @@ function buildTaskLogExport(job) {
     `任务状态：${state}`,
     `目标平台：${sources}`,
     `目标城市：${cities}`,
-    `采集分类：${job?.job?.category || '全部分类'}`,
+    `采集分类：${[job?.job?.category, job?.job?.subcategory].filter(Boolean).join('/') || '全部分类'}`,
     `采集页数：${pages} 页/城`,
     `创建时间：${formatDateTime(job?.created_at)}`,
     `开始时间：${formatDateTime(job?.started_at)}`,
@@ -785,6 +825,7 @@ async function startCrawl() {
           : selectedPlatformTab.value === 'showstart'
             ? showstartCategoryValue.value
             : '',
+      subcategory: selectedPlatformTab.value === 'damai' ? damaiSubcategoryValue.value : '',
       siteId: selectedShowstartSiteId.value,
       showstartDate: showstartDate.value,
       maxPages: maxPagesInput.value,
@@ -798,7 +839,7 @@ async function startCrawl() {
     jobs.value = [submittedJob, ...jobs.value.filter(job => job.id !== submittedJob.id)]
     const hint = isAllSelected.value ? '全国全量' : `${citiesToSubmit.length} 城`
     const categoryHint = selectedPlatformTab.value === 'damai'
-      ? ` · 大麦${damaiCategoryValue.value || '全部分类'}`
+      ? ` · 大麦${[damaiCategoryValue.value, damaiSubcategoryValue.value].filter(Boolean).join('/') || '全部分类'}`
       : selectedPlatformTab.value === 'maoyan'
         ? ` · 猫眼${maoyanCategoryValue.value || '全部分类'}`
         : selectedPlatformTab.value === 'showstart'
@@ -1143,6 +1184,38 @@ defineExpose({
                   @click="selectedDamaiCategory = category"
                 >
                   {{ category }}
+                </Button>
+              </div>
+            </div>
+
+            <!-- 大麦子类（对应搜索接口 sctl）：仅选中 ctl 类目时出现，与线上搜索页一致 -->
+            <div
+              v-if="selectedPlatformTab === 'damai' && selectedDamaiCategory !== 'all' && !damaiThemeCategories.includes(selectedDamaiCategory)"
+              class="mt-3 flex items-start gap-3"
+            >
+              <span class="text-xs font-bold text-slate-500 shrink-0 leading-8">子 类：</span>
+              <div class="flex flex-wrap items-center gap-x-1.5 gap-y-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  class="h-8 px-3 text-xs font-semibold transition-colors cursor-pointer"
+                  :class="selectedDamaiSubcategory === 'all' ? 'text-white' : 'text-slate-700 hover:bg-slate-100'"
+                  :style="selectedDamaiSubcategory === 'all' ? { backgroundColor: 'var(--primary)' } : {}"
+                  @click="selectedDamaiSubcategory = 'all'"
+                >
+                  全部
+                </Button>
+                <Button
+                  v-for="subcategory in damaiSubcategories"
+                  :key="subcategory"
+                  type="button"
+                  variant="ghost"
+                  class="h-8 px-3 text-xs font-semibold transition-colors cursor-pointer"
+                  :class="selectedDamaiSubcategory === subcategory ? 'text-white' : 'text-slate-700 hover:bg-slate-100'"
+                  :style="selectedDamaiSubcategory === subcategory ? { backgroundColor: 'var(--primary)' } : {}"
+                  @click="selectedDamaiSubcategory = subcategory"
+                >
+                  {{ subcategory }}
                 </Button>
               </div>
             </div>

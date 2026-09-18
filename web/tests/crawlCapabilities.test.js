@@ -75,12 +75,34 @@ test('showstart submission can be built without Bingtuo credentials', () => {
     cities: ['上海'],
     keywords: [],
     category: '摇滚',
+    subcategory: '',
     site_id: '',
     time_range: '2026-09-07',
     max_pages: 0,
     headed: true,
   })
   assert.equal('bingtuo' in payload, false)
+})
+
+test('damai subcategory is passed through only for single-damai submissions', () => {
+  const single = buildCrawlPayload({
+    platforms: ['damai'],
+    cities: ['北京'],
+    category: '话剧歌剧',
+    subcategory: '话剧',
+    maxPages: '',
+  })
+  assert.equal(single.subcategory, '话剧')
+
+  const multi = buildCrawlPayload({
+    platforms: ['damai', 'maoyan'],
+    cities: ['北京'],
+    category: '话剧歌剧',
+    subcategory: '话剧',
+    maxPages: '',
+  })
+  assert.equal(multi.subcategory, '')
+  assert.equal(multi.category, '')
 })
 
 test('showstart site_id is passed through for single-showstart submissions', () => {

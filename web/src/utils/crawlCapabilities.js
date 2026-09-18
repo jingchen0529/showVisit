@@ -56,6 +56,7 @@ export function buildCrawlPayload({
   cities,
   keywords = [],
   category = '',
+  subcategory = '',
   siteId = '',
   showstartDate = '',
   maxPages = 0,
@@ -70,11 +71,14 @@ export function buildCrawlPayload({
   if (selectedCities.length === 0) throw new Error('请至少选择一个城市')
 
   const singleShowstart = sources.length === 1 && sources[0] === 'showstart'
+  const singleDamai = sources.length === 1 && sources[0] === 'damai'
   return {
     sources,
     cities: selectedCities,
     keywords: uniqueStrings(keywords),
     category: sources.length === 1 ? String(category ?? '').trim() : '',
+    // 大麦子类（搜索接口 sctl），仅单源大麦任务生效；对应后端 subcategory 字段
+    subcategory: singleDamai ? String(subcategory ?? '').trim() : '',
     site_id: singleShowstart ? String(siteId ?? '').trim() : '',
     time_range: singleShowstart ? String(showstartDate ?? '').trim() : '',
     max_pages: normalizedMaxPages(maxPages),

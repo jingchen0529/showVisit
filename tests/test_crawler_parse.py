@@ -958,6 +958,51 @@ def test_damai_empty_category_keeps_all_categories():
     assert query["ctl"] == [""]
 
 
+def test_damai_subcategory_maps_to_sctl_on_urls():
+    """子类对应搜索接口 sctl：search.htm 与 searchajax 都要带上。"""
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+
+    search_query = parse_qs(
+        urlparse(crawler._build_search_url("北京", "", 2, "话剧歌剧", "话剧")).query,
+        keep_blank_values=True,
+    )
+    ajax_query = parse_qs(
+        urlparse(crawler._build_ajax_url("北京", "", 2, "话剧歌剧", "话剧")).query,
+        keep_blank_values=True,
+    )
+
+    assert search_query["ctl"] == ["话剧歌剧"]
+    assert search_query["sctl"] == ["话剧"]
+    assert ajax_query["ctl"] == ["话剧歌剧"]
+    assert ajax_query["sctl"] == ["话剧"]
+
+
+def test_damai_subcategory_ignored_without_ctl_category():
+    """「全部」与主题频道没有子类行（线上搜索页 factMap 仅在 ctl 非空时填充）。"""
+    crawler = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
+
+    all_query = parse_qs(
+        urlparse(crawler._build_ajax_url("北京", "", 1, "", "戏曲")).query,
+        keep_blank_values=True,
+    )
+    theme_query = parse_qs(
+        urlparse(crawler._build_ajax_url("北京", "", 1, "儿童亲子", "戏曲")).query,
+        keep_blank_values=True,
+    )
+
+    assert all_query["ctl"] == [""]
+    assert all_query["sctl"] == [""]
+    assert theme_query["tn"] == ["儿童亲子"]
+    assert theme_query["sctl"] == [""]
+
+    # 空白子类同样不透传
+    blank_query = parse_qs(
+        urlparse(crawler._build_ajax_url("北京", "", 1, "曲苑杂坛", "  ")).query,
+        keep_blank_values=True,
+    )
+    assert blank_query["sctl"] == [""]
+
+
 def test_each_platform_has_own_captcha_solver():
     c1 = DamaiCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]
     c2 = MaoyanCrawler(_DummySession(), AppConfig())  # type: ignore[arg-type]

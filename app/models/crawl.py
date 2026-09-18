@@ -24,6 +24,9 @@ class CrawlJob(BaseModel):
     # 单平台分类；大麦映射 ctl，猫眼映射 categoryId，秀动映射 showStyle；空字符串 = 全部分类。
     # 多平台任务不共享分类体系，必须为空。
     category: str = ""
+    # 大麦子类（仅单源大麦任务生效）：对应搜索接口 sctl；空字符串 = 全部子类。
+    # 主题频道（儿童亲子/二次元）与「全部」分类下没有子类，保持为空。
+    subcategory: str = ""
     # 秀动专有筛选（仅单源秀动任务生效）：音乐现场 siteId、演出时间 timeRange（YYYY-MM-DD）
     site_id: str = ""
     time_range: str = ""

@@ -32,6 +32,8 @@ class CrawlRequest(BaseModel):
     keywords: Optional[list[str]] = None
     # 单平台分类；大麦对应 ctl，猫眼对应 categoryId，秀动对应 showStyle；空值表示全部分类。
     category: str = Field(default="", max_length=50)
+    # 大麦子类（仅单源大麦任务生效）：对应搜索接口 sctl；空值表示全部子类。
+    subcategory: str = Field(default="", max_length=50)
     # 秀动专有筛选（仅单源秀动任务生效）：音乐现场 siteId、演出时间 timeRange（YYYY-MM-DD）
     site_id: str = Field(default="", max_length=30)
     time_range: str = Field(default="", max_length=20)
@@ -68,6 +70,15 @@ def _category_for_sources(sources: list[SourcePlatform], category: str) -> str:
     return category.strip() if len(sources) == 1 else ""
 
 
+def _subcategory_for_sources(sources: list[SourcePlatform], subcategory: str) -> str:
+    """子类目前仅大麦有（sctl）；单源大麦任务才透传，其余一律按全部子类执行。"""
+    return (
+        subcategory.strip()
+        if len(sources) == 1 and sources[0] is SourcePlatform.DAMAI
+        else ""
+    )
+
+
 @router.post("")
 async def start_crawl(req: CrawlRequest) -> dict:
     """提交一次采集任务。已有任务在跑时返回 409。"""
@@ -94,6 +105,8 @@ async def start_crawl(req: CrawlRequest) -> dict:
         cities=cities,
         keywords=keywords,
         category=category,
+        # 子类目前仅大麦有（sctl）；与 site_id/time_range 一样只在单源任务时随 job 传递
+        subcategory=_subcategory_for_sources(sources, req.subcategory),
         max_pages=max_pages,
         enrich_detail=True,  # 详情补全固定开启，不由前端控制
         # 秀动专有筛选仅在单源秀动任务时随 job 传递，多平台任务由 crawler 忽略

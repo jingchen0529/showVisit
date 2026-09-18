@@ -204,6 +204,7 @@ class JobRecord:
                 "cities": self.job.cities,
                 "keywords": self.job.keywords,
                 "category": self.job.category,
+                "subcategory": getattr(self.job, "subcategory", ""),
                 "max_pages": self.job.max_pages,
                 "enrich_detail": bool(getattr(self.job, "enrich_detail", True)),
             },
@@ -297,6 +298,10 @@ class CrawlJobManager:
             cities = "、".join(job.cities) if job.cities else "-"
             pages_label = "全部" if not job.max_pages or job.max_pages <= 0 else str(job.max_pages)
             category_label = job.category or "全部分类"
+            subcategory_label = getattr(job, "subcategory", "") or ""
+            category_label = (
+                f"{category_label}/{subcategory_label}" if subcategory_label else category_label
+            )
             detail_label = "开" if getattr(job, "enrich_detail", True) else "关"
             record.append_log(
                 "INFO",

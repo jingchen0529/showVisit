@@ -123,6 +123,44 @@ def test_damai_category_request_and_job_payload():
     assert JobRecord(id="category-job", job=job).to_dict()["job"]["category"] == "音乐会"
 
 
+def test_damai_subcategory_request_and_job_payload():
+    from app.routers.crawl import CrawlRequest
+    from app.services.crawl_jobs import JobRecord
+
+    req = CrawlRequest(sources=["damai"], cities=["北京"], category="话剧歌剧", subcategory="话剧")
+    job = CrawlJob(
+        sources=[SourcePlatform.DAMAI],
+        cities=req.cities or [],
+        category=req.category.strip(),
+        subcategory=req.subcategory.strip(),
+    )
+
+    assert req.subcategory == "话剧"
+    record_job = JobRecord(id="subcategory-job", job=job).to_dict()["job"]
+    assert record_job["category"] == "话剧歌剧"
+    assert record_job["subcategory"] == "话剧"
+
+    # 子类留空 = 全部子类
+    req_all = CrawlRequest(sources=["damai"], cities=["北京"], category="话剧歌剧")
+    assert req_all.subcategory == ""
+
+
+def test_subcategory_only_applies_to_single_platform():
+    from app.routers.crawl import _subcategory_for_sources
+
+    assert _subcategory_for_sources([SourcePlatform.DAMAI], " 话剧 ") == "话剧"
+    # 子类体系目前只有大麦有，猫眼/秀动单源任务不透传
+    assert _subcategory_for_sources([SourcePlatform.MAOYAN], " 话剧 ") == ""
+    assert _subcategory_for_sources([SourcePlatform.SHOWSTART], " 话剧 ") == ""
+    assert (
+        _subcategory_for_sources(
+            [SourcePlatform.DAMAI, SourcePlatform.MAOYAN],
+            "话剧",
+        )
+        == ""
+    )
+
+
 def test_category_only_applies_to_single_platform():
     from app.routers.crawl import _category_for_sources
 

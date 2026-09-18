@@ -1894,7 +1894,6 @@ CATEGORIES: list[tuple[str, str, str, str, str, int]] = [
     ('damai', '体育', '', 'ctl', '', 15),
     ('damai', '其他', '', 'ctl', '体育', 16),
     ('damai', '球类运动', '', 'ctl', '体育', 17),
-    ('damai', '田径', '', 'ctl', '体育', 18),
     ('damai', '电竞', '', 'ctl', '体育', 19),
     ('damai', '舞蹈芭蕾', '', 'ctl', '', 20),
     ('damai', '舞蹈', '', 'ctl', '舞蹈芭蕾', 21),
