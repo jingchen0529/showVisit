@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import logging
+
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 import yaml
 from pydantic import BaseModel, Field
@@ -200,6 +204,9 @@ class EnvSettings(BaseSettings):
     captcha_soft_id: str | None = None
     captcha_fruit_strategy: str | None = None
     captcha_fruit_max_rounds: int | None = None
+    # 集中管理端（冰拓凭据统一下发）
+    bingtuo_admin_url: str | None = None
+    bingtuo_client_token: str | None = None
 
 
 def load_config(path: str | Path | None = None) -> AppConfig:
@@ -246,4 +253,23 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     if env.captcha_fruit_max_rounds is not None:
         app.captcha.fruit_max_rounds = env.captcha_fruit_max_rounds
 
+    # 集中管理端：配置了 DAXI_BINGTUO_ADMIN_URL 时，从管理端拉取冰拓凭据
+    # 覆盖本机配置；拉取失败回退本机（yaml / 前端设置 / 环境变量）配置。
+    if env.bingtuo_admin_url:
+        try:
+            from app.services.admin_sync import fetch_remote_credentials
+
+            remote = fetch_remote_credentials(
+                env.bingtuo_admin_url, env.bingtuo_client_token or ""
+            )
+        except Exception as e:  # noqa: BLE001
+            remote = None
+            logger.warning("管理端凭据同步异常: %s", e)
+        if remote is not None:
+            app.captcha.username = remote.username
+            app.captcha.password = remote.password
+            app.captcha.provider = "bingtop"
+            app.captcha.fruit_strategy = "provider_first"
+        else:
+            logger.warning("未从管理端取得冰拓凭据，回退本机配置")
     return app

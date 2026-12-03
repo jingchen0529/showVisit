@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>系统管理</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #f1f5f9; min-height: 100vh; color: #0f172a;
+  }
+  .header {
+    background: #fff; border-bottom: 1px solid #e2e8f0;
+    padding: 14px 28px; display: flex; align-items: center; gap: 12px;
+  }
+  .header img { height: 28px; display: none; }
+  .header img.show { display: block; }
+  .header h1 { font-size: 17px; font-weight: 700; }
+  .header .badge {
+    margin-left: auto; font-size: 12px; color: #64748b;
+  }
+  .container { max-width: 720px; margin: 28px auto; padding: 0 20px; }
+  .card {
+    background: #fff; border: 1px solid #e2e8f0; border-radius: 14px;
+    padding: 24px; margin-bottom: 20px; box-shadow: 0 1px 2px rgba(0,0,0,.04);
+  }
+  .card h2 { font-size: 15px; font-weight: 700; margin-bottom: 4px; }
+  .card .sub { font-size: 12px; color: #64748b; margin-bottom: 18px; }
+  label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin: 14px 0 6px; }
+  input[type=text], input[type=password] {
+    width: 100%; height: 36px; padding: 0 12px; font-size: 13px;
+    border: 1px solid #cbd5e1; border-radius: 8px; outline: none;
+  }
+  input:focus { border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59,130,246,.12); }
+  .hint { font-size: 11px; color: #94a3b8; margin-top: 4px; }
+  .row { display: flex; gap: 12px; align-items: center; }
+  button {
+    height: 36px; padding: 0 20px; font-size: 13px; font-weight: 600;
+    border: none; border-radius: 8px; cursor: pointer; margin-top: 18px;
+  }
+  .btn-primary { background: #3b82f6; color: #fff; }
+  .btn-primary:disabled { background: #93c5fd; cursor: not-allowed; }
+  .btn-primary:hover:not(:disabled) { background: #2563eb; }
+  .logo-preview {
+    width: 56px; height: 56px; border: 1px dashed #cbd5e1; border-radius: 10px;
+    display: flex; align-items: center; justify-content: center; font-size: 11px; color: #94a3b8;
+    overflow: hidden; flex-shrink: 0;
+  }
+  .logo-preview img { max-width: 100%; max-height: 100%; }
+  #toast {
+    position: fixed; top: 20px; left: 50%; transform: translateX(-50%);
+    padding: 10px 20px; border-radius: 8px; font-size: 13px; color: #fff;
+    background: #16a34a; display: none; z-index: 100;
+  }
+  #toast.error { background: #dc2626; }
+  /* 登录遮罩 */
+  #login-mask {
+    position: fixed; inset: 0; background: rgba(15,23,42,.55);
+    display: flex; align-items: center; justify-content: center; z-index: 50;
+  }
+  #login-mask .card { width: 340px; margin: 0; }
+</style>
+</head>
+<body>
+<div id="toast"></div>
+
+<div id="login-mask">
+  <div class="card">
+    <h2>管理员登录</h2>
+    <p class="sub">请输入管理员账号密码进入系统管理</p>
+    <label>账号</label>
+    <input type="text" id="login-user" placeholder="admin">
+    <label>密码</label>
+    <input type="password" id="login-pass" placeholder="••••••••">
+    <button class="btn-primary" id="login-btn" style="width:100%">登录</button>
+  </div>
+</div>
+
+<div class="header">
+  <img id="header-logo" alt="logo">
+  <h1 id="header-title">系统管理</h1>
+  <span class="badge">集中管理端</span>
+</div>
+
+<div class="container">
+  <!-- 应用外观 -->
+  <div class="card">
+    <h2>应用外观</h2>
+    <p class="sub">配置客户端展示的名称与 logo，保存后客户端下次同步时生效</p>
+    <div class="row" style="align-items:flex-start">
+      <div class="logo-preview" id="logo-preview">LOGO</div>
+      <div style="flex:1">
+        <label>应用名称</label>
+        <input type="text" id="app-name" placeholder="Daolue">
+        <label>Logo 地址（URL）</label>
+        <input type="text" id="logo-url" placeholder="https://example.com/logo.png">
+        <p class="hint">填写图片 URL，客户端设置页将展示该 logo</p>
+      </div>
+    </div>
+    <button class="btn-primary" id="save-appearance">保存外观</button>
+  </div>
+
+  <!-- 冰拓打码凭据 -->
+  <div class="card">
+    <h2>冰拓打码凭据</h2>
+    <p class="sub">统一配置冰拓 (Bingtop) 平台账号密码，各桌面客户端自动拉取下发</p>
+    <label>冰拓账号</label>
+    <input type="text" id="bt-user" placeholder="请输入冰拓平台账号">
+    <label>冰拓密码</label>
+    <input type="password" id="bt-pass" placeholder="请输入冰拓平台密码">
+    <p class="hint" id="bt-pass-hint">未配置密码</p>
+    <button class="btn-primary" id="save-bingtuo">保存凭据</button>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let token = sessionStorage.getItem('admin_token') || '';
+
+function toast(msg, ok = true) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = ok ? '' : 'error';
+  t.style.display = 'block';
+  setTimeout(() => t.style.display = 'none', 2500);
+}
+
+async function api(path, opts = {}) {
+  const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+  if (token) headers['Authorization'] = 'Bearer ' + token;
+  const resp = await fetch(path, { ...opts, headers });
+  if (resp.status === 401) {
+    sessionStorage.removeItem('admin_token');
+    token = '';
+    $('login-mask').style.display = 'flex';
+    throw new Error('登录已过期');
+  }
+  const body = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(body.detail || ('请求失败 ' + resp.status));
+  return body;
+}
+
+$('login-btn').onclick = async () => {
+  try {
+    const data = await api('/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: $('login-user').value, password: $('login-pass').value })
+    });
+    token = data.token;
+    sessionStorage.setItem('admin_token', token);
+    $('login-mask').style.display = 'none';
+    await load();
+    toast('登录成功');
+  } catch (e) { toast(e.message, false); }
+};
+
+async function load() {
+  const data = await api('/admin/system');
+  $('app-name').value = data.app_name || '';
+  $('logo-url').value = data.logo_url || '';
+  $('bt-user').value = (data.bingtuo && data.bingtuo.username) || '';
+  $('bt-pass-hint').textContent = data.bingtuo && data.bingtuo.has_password
+    ? '已保存密码（留空则不修改）' : '未配置密码';
+  $('header-title').textContent = data.app_name || '系统管理';
+  if (data.logo_url) {
+    $('header-logo').src = data.logo_url;
+    $('header-logo').classList.add('show');
+    $('logo-preview').innerHTML = '<img src="' + data.logo_url + '">';
+  } else {
+    $('logo-preview').textContent = 'LOGO';
+  }
+}
+
+$('save-appearance').onclick = async (e) => {
+  const btn = e.target;
+  btn.disabled = true;
+  try {
+    await api('/admin/system', {
+      method: 'PUT',
+      body: JSON.stringify({ app_name: $('app-name').value, logo_url: $('logo-url').value })
+    });
+    await load();
+    toast('外观已保存');
+  } catch (err) { toast(err.message, false); }
+  finally { btn.disabled = false; }
+};
+
+$('save-bingtuo').onclick = async (e) => {
+  const btn = e.target;
+  btn.disabled = true;
+  try {
+    await api('/admin/bingtuo', {
+      method: 'PUT',
+      body: JSON.stringify({ username: $('bt-user').value, password: $('bt-pass').value })
+    });
+    $('bt-pass').value = '';
+    await load();
+    toast('冰拓凭据已保存，客户端将自动下发');
+  } catch (err) { toast(err.message, false); }
+  finally { btn.disabled = false; }
+};
+
+(async () => {
+  if (token) {
+    try { await load(); $('login-mask').style.display = 'none'; return; }
+    catch { /* fallthrough to login */ }
+  }
+  $('login-mask').style.display = 'flex';
+})();
+</script>
+</body>
+</html>

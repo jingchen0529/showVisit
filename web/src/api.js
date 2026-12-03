@@ -133,4 +133,7 @@ export const api = {
   getBingtuoBalance() {
     return request('/settings/bingtuo/balance')
   },
+  syncBingtuoFromAdmin() {
+    return request('/settings/bingtuo/sync', { method: 'POST' })
+  },
 }

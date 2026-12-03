@@ -51,6 +51,8 @@ packaging/*
 # 本地数据（SQLite 固定库 / cookies / 日志 / 采集产物）
 # ============================================================
 /data/
+# 集中管理端运行时凭据（含真实冰拓账密，严禁入库）
+/admin/data/
 *.sqlite3
 *.sqlite3-journal
 *.sqlite3-wal

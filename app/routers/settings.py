@@ -45,6 +45,50 @@ class SettingsUpdate(BaseModel):
     fruit_captcha_type: int | None = None
     captcha_mode: str | None = None
 
+def _managed_mode() -> bool:
+    """是否处于集中管理端下发模式（配置了 DAXI_BINGTUO_ADMIN_URL）。"""
+    import os
+
+    return bool(os.environ.get("DAXI_BINGTUO_ADMIN_URL", "").strip())
+
+
+def _apply_managed_credentials() -> bool:
+    """从管理端拉取冰拓凭据并写入本地设置；成功返回 True。"""
+    import os
+
+    from app.services.admin_sync import fetch_remote_credentials
+
+    admin_url = os.environ.get("DAXI_BINGTUO_ADMIN_URL", "").strip()
+    if not admin_url:
+        return False
+    remote = fetch_remote_credentials(
+        admin_url, os.environ.get("DAXI_BINGTUO_CLIENT_TOKEN", "").strip()
+    )
+    if remote is None:
+        return False
+    settings = _load_settings()
+    settings.bingtuo.username = remote.username
+    settings.bingtuo.password = remote.password
+    _save_settings(settings)
+
+    # 同步写回 config.yaml 供采集引擎使用
+    from app.core import paths
+
+    cfg_path = paths.config_path()
+    cfg_data: dict = {}
+    if cfg_path.exists():
+        with cfg_path.open("r", encoding="utf-8") as f:
+            cfg_data = yaml.safe_load(f) or {}
+    cfg_data.setdefault("captcha", {})
+    cfg_data["captcha"]["username"] = remote.username
+    cfg_data["captcha"]["password"] = remote.password
+    cfg_data["captcha"]["provider"] = "bingtop"
+    cfg_data["captcha"]["fruit_strategy"] = "provider_first"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    with cfg_path.open("w", encoding="utf-8") as f:
+        yaml.dump(cfg_data, f, allow_unicode=True, default_flow_style=False)
+    return True
+
 
 def _public_settings(settings: SettingsData) -> dict:
     """返回可安全发送给前端的设置，不构造任何密码字段。"""
@@ -54,6 +98,7 @@ def _public_settings(settings: SettingsData) -> dict:
             "username": settings.bingtuo.username,
             "has_password": bool(settings.bingtuo.password.strip()),
         },
+        "managed": _managed_mode(),
         "theme_color": settings.theme_color,
         "fruit_captcha_type": settings.fruit_captcha_type,
         "captcha_mode": settings.captcha_mode,
@@ -248,3 +293,18 @@ async def get_bingtuo_balance() -> dict:
 
     data = body.get("data") or {}
     return {"configured": True, "points": data.get("points"), "error": ""}
+
+
+@router.post("/bingtuo/sync")
+def sync_bingtuo_from_admin() -> dict:
+    """手动从集中管理端拉取冰拓凭据并同步到本机。"""
+    if not _managed_mode():
+        raise HTTPException(status_code=400, detail="未配置管理端地址（DAXI_BINGTUO_ADMIN_URL）")
+    try:
+        ok = _apply_managed_credentials()
+    except Exception:
+        raise HTTPException(status_code=500, detail="同步失败") from None
+    if not ok:
+        raise HTTPException(status_code=502, detail="从管理端拉取冰拓凭据失败")
+    settings = _load_settings()
+    return {"success": True, "settings": _public_settings(settings)}

@@ -111,7 +111,15 @@ export DAXI_CAPTCHA_PASSWORD=...
 | POST | `/api/crawl` | 提交采集任务，立即返回 job_id |
 | GET | `/api/crawl` `/active` `/{id}` | 任务列表 / 当前任务 / 单任务状态 |
 | POST | `/api/crawl/{id}/cancel` | 取消 |
-| GET·POST | `/api/settings` | 前端设置（打码账号、主题色、过码模式）持久化 |
+| GET·POST | `/api/settings` | 前端设置（打码账号、主题色、过码模式）持久化；返回 `managed` 字段标记是否为管理端下发模式 |
+| POST | `/api/settings/bingtuo/sync` | 手动从集中管理端拉取冰拓凭据并同步本机 |
+
+### 集中管理端（可选）
+
+冰拓打码凭据支持集中配置：在管理机上启动 `admin/app.py`（`uvicorn admin.app:app --port 8100`），
+管理员登录后统一维护冰拓账号密码，各桌面客户端配置 `DAXI_BINGTUO_ADMIN_URL`（可选
+`DAXI_BINGTUO_CLIENT_TOKEN`）后启动时自动拉取凭据，前端设置页显示"由管理端下发"。
+管理端停掉时客户端回退本机缓存的凭据，不影响采集。详见 `.env.example`。
 
 任务状态目前只有 `pending / running / succeeded / failed` 这一层，没有「第几页 / 当前城市」的细粒度进度，所以界面进度条较粗。
 

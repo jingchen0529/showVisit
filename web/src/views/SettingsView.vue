@@ -27,6 +27,8 @@ const savedBingtuoPass = ref('')
 const hasPasswordConfigured = ref(false)
 const fruitCaptchaType = ref('1358')
 const showPassword = ref(false)
+const isManagedMode = ref(false)
+const isSyncing = ref(false)
 const hasCompleteBingtuoCredentials = computed(
   () => Boolean(bingtuoUser.value.trim() && (bingtuoPass.value.trim() || hasPasswordConfigured.value))
 )
@@ -175,10 +177,28 @@ function triggerToast(msg = '系统设置已保存成功！', type = 'success') 
   else toast.success(msg)
 }
 
-// 加载设置
+
+async function syncFromAdmin() {
+  if (isSyncing.value) return
+  isSyncing.value = true
+  try {
+    const data = await api.syncBingtuoFromAdmin()
+    if (data.settings && data.settings.bingtuo) {
+      bingtuoUser.value = data.settings.bingtuo.username || ''
+      savedBingtuoUser.value = bingtuoUser.value
+      hasPasswordConfigured.value = Boolean(data.settings.bingtuo.has_password)
+    }
+    toast.success('已从管理端同步冰拓凭据')
+  } catch (e) {
+    toast.error('从管理端同步失败: ' + (e.message || '网络连接异常'))
+  } finally {
+    isSyncing.value = false
+  }
+}
 async function loadSettings() {
   try {
     const data = await api.getSettings()
+    isManagedMode.value = Boolean(data.managed)
     if (data.bingtuo) {
       bingtuoUser.value = data.bingtuo.username || ''
       savedBingtuoUser.value = bingtuoUser.value
@@ -494,15 +514,26 @@ defineExpose({ openUpdatePanel, onTabActive, handleCheckUpdate })
             </Button>
           </div>
 
+          <!-- 集中管理端下发提示 -->
+          <div v-if="isManagedMode" class="flex items-center justify-between p-3 bg-blue-50 dark:bg-blue-950/40 rounded-lg border border-blue-200 dark:border-blue-800">
+            <div class="flex items-center gap-2 text-xs text-blue-700 dark:text-blue-300">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <span>冰拓凭据由集中管理端统一下发，本地无需配置</span>
+            </div>
+            <Button variant="outline" size="sm" class="h-7 text-xs" :disabled="isSyncing" @click="syncFromAdmin">
+              {{ isSyncing ? '同步中…' : '手动同步' }}
+            </Button>
+          </div>
+
           <div class="space-y-4 w-full">
             <!-- 账号 (独占一行) -->
             <div class="space-y-1.5 w-full">
-              <label class="text-xs font-semibold text-slate-700 dark:text-slate-300">冰拓账号</label>
               <Input
                 type="text"
                 v-model="bingtuoUser"
                 placeholder="请输入冰拓平台账号"
                 class="h-9 text-xs w-full"
+                :disabled="isManagedMode"
               />
             </div>
 
@@ -525,6 +556,7 @@ defineExpose({ openUpdatePanel, onTabActive, handleCheckUpdate })
                   v-model="bingtuoPass"
                   :placeholder="hasPasswordConfigured ? '已保存密码（如需修改请输入新密码）' : '请输入冰拓平台密码'"
                   class="h-9 text-xs pr-9 w-full"
+                  :disabled="isManagedMode"
                 />
                 <button
                   type="button"
