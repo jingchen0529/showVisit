@@ -34,6 +34,20 @@ crawl:
   enrich_detail: true
   # subpage 全局最小间隔（秒），实际会再加 0～25% 随机抖动。
   detail_delay_seconds: 1.5
+  # 列表结束到详情开始前的缓冲等待（秒）及周期性节流休眠，降低连续请求触发风控的概率。
+  detail_stage_cooldown_seconds: 6.0
+  detail_batch_rest_every_requests: 30
+  detail_batch_rest_min_seconds: 20.0
+  detail_batch_rest_max_seconds: 35.0
+  # 详情增量跳过：库内近期已完整且列表摘要未变的大麦项目跳过详情请求（单位：小时）。
+  detail_incremental_enabled: true
+  detail_fresh_hours: 24.0
+  # 单次任务大麦详情补全上限（0 = 不限制；正整数时超出项保留断点供续采）。
+  detail_batch_limit: 0
+  # 单次任务大麦详情最大 HTTP 子请求配额（0 = 不按请求数截断；推荐 45，保证逐场精确且远离风控红线）。
+  detail_batch_max_requests: 45
+  # 采集节拍档位：safe=超稳慢采防封控（推荐）| gentle=稳妥 | standard=标准均衡
+  pace_profile: safe
   # 猫眼详情接口频控严格（易触发 500 前方拥堵），单条详情抓取间隔拉长至 5~10 秒
   maoyan_detail_delay_min: 5.0
   maoyan_detail_delay_max: 10.0

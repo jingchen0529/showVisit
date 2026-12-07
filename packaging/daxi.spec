@@ -36,9 +36,13 @@ for pkg in ("openpyxl",):
 # onedir 打包产物中始终存在 certifi/cacert.pem。
 datas += collect_data_files("certifi")
 
-# uvicorn / fastapi 动态加载的子模块
+# uvicorn / fastapi / socksio 动态加载的子模块
 hiddenimports += collect_submodules("uvicorn")
 hiddenimports += collect_submodules("app")
+try:
+    hiddenimports += collect_submodules("socksio")
+except Exception:
+    pass
 
 # 应用配置文件（打包进内部；运行时路径处理后续再做）
 datas += [(os.path.join(BACKEND_DIR, "configs"), "configs")]

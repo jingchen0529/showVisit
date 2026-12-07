@@ -99,6 +99,15 @@ export const api = {
   activeCrawl() {
     return request('/crawl/active')
   },
+  pendingCrawl() {
+    return request('/crawl/pending')
+  },
+  resumePendingCrawl(payload = {}) {
+    return request('/crawl/resume-pending', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
   listCrawls() {
     return request('/crawl')
   },
@@ -132,5 +141,11 @@ export const api = {
   },
   getBingtuoBalance() {
     return request('/settings/bingtuo/balance')
+  },
+  testProxy(payload = {}) {
+    return request('/settings/proxy/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
   },
 }

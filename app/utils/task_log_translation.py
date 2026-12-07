@@ -247,12 +247,29 @@ def translate_task_log(
             f"场次 {match[3]} 个，数据 {match[4]} 条"
         )
     match = re.fullmatch(
-        r"source (\w+) list checkpoint persisted projects=(\d+)", raw, re.I
+        r"source (\w+) list checkpoint persisted projects=(\d+)(?:\s+pending_rows=(\d+))?",
+        raw,
+        re.I,
     )
     if match:
+        if match[3] is not None:
+            return (
+                f"{_platform(match[1])}列表已落库保存：项目 {match[2]} 个"
+                f"（写入待补详情 {match[3]} 条），详情中断后可断点续采"
+            )
         return (
             f"{_platform(match[1])}列表已保存断点：项目 {match[2]} 个，"
             "详情中断后可重新补跑"
+        )
+    match = re.fullmatch(
+        r"crawl cancelled persisted raw=(\d+) shows=(\d+)",
+        raw,
+        re.I,
+    )
+    if match:
+        return (
+            f"采集任务已取消，已保留本轮落库数据：原始 {match[1]} 条，"
+            f"入库 {match[2]} 条；未完成详情的项目可稍后一键续采"
         )
     match = re.fullmatch(r"source (\w+) raw=(\d+)", raw, re.I)
     if match:
@@ -328,19 +345,118 @@ def translate_task_log(
         )
 
     match = re.fullmatch(
-        r"damai crawl city=(.*?) category=(.*?) keyword=(.*?) pages=(\S+)",
+        r"damai crawl city=(.*?) category=(.*?)(?:\s+subcategory=(.*?))? "
+        r"keyword=(.*?) pages=(\S+)",
+        raw,
+        re.I,
+    )
+    if match:
+        cat_label = _value(match[2], "全部")
+        sub_val = _value(match[3], "") if match[3] is not None else ""
+        if sub_val:
+            cat_label = f"{cat_label}/{sub_val}"
+        return (
+            f"开始采集大麦网：城市 {_value(match[1])}，"
+            f"分类 {cat_label}，关键词 {_value(match[4])}，"
+            f"页数 {match[5]}"
+        )
+    match = re.fullmatch(r"damai detail enrich start count=(\d+)", raw, re.I)
+    if match:
+        return f"开始补全大麦网项目详情：共 {match[1]} 个项目"
+    match = re.fullmatch(
+        r"damai detail incremental skip total=(\d+) skipped=(\d+) "
+        r"fetch=(\d+) ttl_hours=(\S+)",
         raw,
         re.I,
     )
     if match:
         return (
-            f"开始采集大麦网：城市 {_value(match[1])}，"
-            f"分类 {_value(match[2], '全部')}，关键词 {_value(match[3])}，"
-            f"页数 {match[4]}"
+            f"大麦网增量过滤：共 {match[1]} 个项目，跳过库内近期完整项目 {match[2]} 个，"
+            f"本次需补全详情 {match[3]} 个（有效期 {match[4]} 小时）"
         )
-    match = re.fullmatch(r"damai detail enrich start count=(\d+)", raw, re.I)
+    match = re.fullmatch(
+        r"damai detail batch capped queued=(\d+) limit=(\d+) deferred=(\d+)",
+        raw,
+        re.I,
+    )
     if match:
-        return f"开始补全大麦网项目详情：共 {match[1]} 个项目"
+        return (
+            f"大麦网详情按单批上限执行：待补 {match[1]} 个，本批处理 {match[2]} 个，"
+            f"其余 {match[3]} 个已保留断点，稍后可一键续采"
+        )
+    match = re.fullmatch(
+        r"damai detail stage cooldown wait=([\d.]+)s items=(\d+)",
+        raw,
+        re.I,
+    )
+    if match:
+        return (
+            f"大麦网列表采集完成，缓冲等待 {match[1]} 秒后开始补全 {match[2]} 个项目详情"
+        )
+    match = re.fullmatch(
+        r"damai detail batch rest requests=(\d+) wait=([\d.]+)s",
+        raw,
+        re.I,
+    )
+    if match:
+        return (
+            f"大麦网详情节流休眠：已连续请求 {match[1]} 次，"
+            f"暂停 {match[2]} 秒以降低风控触发风险"
+        )
+    match = re.fullmatch(
+        r"damai detail request budget reached completed=(\d+) requests=(\d+)/(\d+) remaining=(\d+)",
+        raw,
+        re.I,
+    )
+    if match:
+        return (
+            f"大麦网本批详情已达安全请求配额：已完成 {match[1]} 个项目"
+            f"（累计请求 {match[2]}/{match[3]} 次），剩余 {match[4]} 个待补项目已保存断点，"
+            "建议休整几分钟后再继续补全"
+        )
+    match = re.fullmatch(
+        r"damai backfill start pending=(\d+) checkpoint=(\d+) batch_limit=(\d+)",
+        raw,
+        re.I,
+    )
+    if match:
+        limit_hint = f"，本批上限 {match[3]} 个" if int(match[3]) > 0 else ""
+        return (
+            f"开始大麦网详情断点续采：待补全 {match[1]} 个项目"
+            f"（断点队列 {match[2]} 个{limit_hint}）"
+        )
+    match = re.fullmatch(
+        r"damai backfill deferred resume_after=(\S+) checkpoint=(\d+)",
+        raw,
+        re.I,
+    )
+    if match:
+        return (
+            f"大麦网仍在风控冷却期内（预计解除时间 {match[1]}），"
+            f"已保留 {match[2]} 个待补项目，请稍后再续采"
+        )
+    match = re.fullmatch(
+        r"damai backfill batch finished enriched=(\d+) remaining=(\d+)",
+        raw,
+        re.I,
+    )
+    if match:
+        if int(match[2]) > 0:
+            return (
+                f"大麦网详情续采本批完成：成功补全 {match[1]} 个，"
+                f"剩余 {match[2]} 个待补项目已保留，可稍后继续"
+            )
+        return f"大麦网详情续采全部完成：成功补全 {match[1]} 个项目，已无待补项"
+    match = re.fullmatch(
+        r"damai detail enrich done success=(\d+) pending=(\d+) with_sessions=(\d+)",
+        raw,
+        re.I,
+    )
+    if match:
+        return (
+            f"大麦网项目详情补全完成：成功 {match[1]} 个，"
+            f"待续补 {match[2]} 个，含场次 {match[3]} 个"
+        )
     match = re.fullmatch(r"damai detail enrich done with_sessions=(\d+)", raw, re.I)
     if match:
         return f"大麦网项目详情补全完成：{match[1]} 个项目含场次"
@@ -591,13 +707,15 @@ def translate_task_log(
             "将自动重试"
         )
     match = re.fullmatch(
-        r"subpage bixi punish item=(\S+) dataType=(\S+) dataId=(\S+).*",
+        r"subpage bixi punish item=(\S+) dataType=(\S+) dataId=(\S+)(.*)",
         raw,
         re.I | re.S,
     )
     if match:
+        summary_match = re.search(r"\bsummary=(\S+)", match[4] or "")
+        summary_hint = f"（拦截特征：{summary_match[1]}）" if summary_match else ""
         return (
-            f"大麦 PC 详情触发临时风控：项目编号 {match[1]}，"
+            f"大麦 PC 详情触发临时风控{summary_hint}：项目编号 {match[1]}，"
             f"子项类型 {match[2]}，子项编号 {match[3]}；已停止快速重试"
         )
     match = re.fullmatch(

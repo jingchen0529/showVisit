@@ -137,3 +137,41 @@ test('crawl payload validation is independent of credential state', () => {
     )
   }
 })
+
+test('damai anti-risk controls are passed when damai is included and omitted otherwise', () => {
+  const damaiPayload = buildCrawlPayload({
+    platforms: ['damai'],
+    cities: ['北京'],
+    maxPages: '10',
+    incrementalDetail: true,
+    detailBatchLimit: '50',
+    detailMaxRequests: '45',
+    paceProfile: 'safe',
+  })
+  assert.equal(damaiPayload.incremental_detail, true)
+  assert.equal(damaiPayload.detail_batch_limit, 50)
+  assert.equal(damaiPayload.detail_max_requests, 45)
+  assert.equal(damaiPayload.pace_profile, 'safe')
+
+  const showstartPayload = buildCrawlPayload({
+    platforms: ['showstart'],
+    cities: ['北京'],
+    maxPages: '10',
+    incrementalDetail: true,
+    detailBatchLimit: '50',
+    detailMaxRequests: '45',
+    paceProfile: 'safe',
+  })
+  assert.equal('incremental_detail' in showstartPayload, false)
+  assert.equal('detail_batch_limit' in showstartPayload, false)
+  assert.equal('pace_profile' in showstartPayload, false)
+
+  assert.throws(
+    () => buildCrawlPayload({
+      platforms: ['damai'],
+      cities: ['北京'],
+      detailBatchLimit: '99999',
+    }),
+    /单批详情上限/,
+  )
+})

@@ -95,6 +95,7 @@ def list_shows(
     date_to: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     confirmed_from: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     confirmed_to: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    detail_pending: Optional[bool] = None,
     sort_by: str = "start_time",
     descending: bool = False,
     limit: int = Query(50, ge=1, le=500),
@@ -115,6 +116,7 @@ def list_shows(
         date_to=date_to,
         confirmed_from=confirmed_from,
         confirmed_to=confirmed_to,
+        detail_pending=detail_pending,
         limit=limit,
         offset=offset,
     )
@@ -208,6 +210,7 @@ class ClearRequest(BaseModel):
     date_to: Optional[Date] = None
     confirmed_from: Optional[Date] = None
     confirmed_to: Optional[Date] = None
+    detail_pending: Optional[bool] = None
 
 
 @router.post("/data/clear")
@@ -236,11 +239,15 @@ def clear_data(req: ClearRequest | None = None) -> dict:
         filter_names = (
             "source", "city", "category", "status", "perf_state", "keyword",
             "date", "date_from", "date_to", "confirmed_from", "confirmed_to",
+            "detail_pending",
         )
         filters = {}
         for name in filter_names:
             value = getattr(req, name)
             if value is None:
+                continue
+            if isinstance(value, bool):
+                filters[name] = value
                 continue
             normalized = value.strip() if isinstance(value, str) else value.isoformat()
             if normalized:
@@ -275,6 +282,7 @@ def export(
     date_to: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     confirmed_from: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     confirmed_to: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    detail_pending: Optional[bool] = None,
     ids: Optional[str] = None,
 ) -> Response:
     repo = _repo()
@@ -287,6 +295,7 @@ def export(
         perf_state=perf_state, keyword=keyword, date=date,
         date_from=date_from, date_to=date_to,
         confirmed_from=confirmed_from, confirmed_to=confirmed_to,
+        detail_pending=detail_pending,
     )
     shows = repo.iter_for_export(q, ids=id_list)
 

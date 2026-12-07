@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -81,6 +82,21 @@ class CrawlConfig(BaseModel):
     enrich_detail: bool = True
     # subpage 全局最小请求间隔；带 0～25% 抖动，避免长档期形成突发流量。
     detail_delay_seconds: float = Field(default=1.5, ge=0.0, le=30.0)
+    # 列表阶段结束到详情阶段开始前的缓冲等待（秒），避免翻页后 1 秒内连击详情接口。
+    detail_stage_cooldown_seconds: float = Field(default=6.0, ge=0.0, le=120.0)
+    # 每累计发出多少次大麦 PC 详情请求后插入一次短休眠（0 = 关闭）。
+    detail_batch_rest_every_requests: int = Field(default=30, ge=0, le=500)
+    detail_batch_rest_min_seconds: float = Field(default=20.0, ge=0.0, le=300.0)
+    detail_batch_rest_max_seconds: float = Field(default=35.0, ge=0.0, le=300.0)
+    # 增量详情跳过：库内近期已完整且列表摘要未变的大麦项目直接跳过详情请求。
+    detail_incremental_enabled: bool = True
+    detail_fresh_hours: float = Field(default=24.0, ge=0.0, le=720.0)
+    # 单次任务大麦详情补全上限（0 = 不截断；正整数时超出部分保留断点待续采）。
+    detail_batch_limit: int = Field(default=0, ge=0, le=5000)
+    # 单次任务大麦详情最大 HTTP 子请求配额（0 = 不按请求数截断；>0 时在项目间达标即优雅停批保断点）。
+    detail_batch_max_requests: int = Field(default=0, ge=0, le=5000)
+    # 采集节拍档位：""=沿用上方数值 | "safe"=超稳慢采防封控（推荐）| "gentle"=稳妥 | "standard"=标准均衡
+    pace_profile: str = ""
     # 猫眼详情接口频控严格（易触发 500 前方拥堵），单条详情抓取间隔拉长至 5~10 秒
     maoyan_detail_delay_min: float = Field(default=5.0, ge=0.0, le=60.0)
     maoyan_detail_delay_max: float = Field(default=10.0, ge=0.0, le=60.0)
@@ -105,6 +121,145 @@ class CrawlConfig(BaseModel):
         default=360.0, ge=0.0, le=7200.0
     )
     detail_punish_max_cooldowns: int = Field(default=2, ge=0, le=5)
+
+
+@dataclass(frozen=True)
+class DamaiBatchPolicy:
+    """大麦详情批次运行策略（节拍、请求配额、熔断容忍度）。"""
+
+    delay_s: float
+    stage_cooldown_s: float
+    list_delay_s: float
+    rest_every: int
+    rest_min_s: float
+    rest_max_s: float
+    max_requests: int
+    punish_max_cooldowns: int
+
+
+def resolve_damai_batch_policy(
+    crawl_cfg: CrawlConfig,
+    pace_profile: str = "",
+    detail_max_requests: int | None = None,
+) -> DamaiBatchPolicy:
+    """解析大麦采集与详情批次的完整运行策略。
+
+    - ``safe``（超稳慢采，推荐）：保证 100% 逐场精确的同时大幅放缓频率
+      （~5.5s/请求 + 每 15 次休眠 60~90s + 默认 45 次请求安全停批 + 遇风控立停保断点），
+      把 5 分钟内请求量严格压在 ~26 次，远离 detail.damai.cn ~75~80 次的风控红线。
+    - ``gentle``（稳妥）：~3.5s/请求 + 每 20 次休眠 35~55s + 默认 50 次请求停批 + 最多 1 轮冷却。
+    - ``standard``（标准）：沿用配置或轻度节流，适合自有代理/少量项目。
+    - ``""`` 且 ``detail_delay_seconds <= 0``（如单元测试）：所有休眠与自动配额归零。
+    """
+    profile = str(
+        pace_profile or getattr(crawl_cfg, "pace_profile", "") or ""
+    ).strip().lower()
+    raw_delay = getattr(crawl_cfg, "detail_delay_seconds", 1.5)
+    delay_s = float(raw_delay) if raw_delay is not None else 1.5
+    request_delay_s = float(
+        getattr(crawl_cfg, "request_delay_seconds", 1.5) or 0.0
+    )
+    stage_cooldown_s = float(
+        getattr(crawl_cfg, "detail_stage_cooldown_seconds", 6.0) or 0.0
+    )
+    rest_every = int(
+        getattr(crawl_cfg, "detail_batch_rest_every_requests", 30) or 0
+    )
+    rest_min_s = float(
+        getattr(crawl_cfg, "detail_batch_rest_min_seconds", 20.0) or 0.0
+    )
+    rest_max_s = float(
+        getattr(crawl_cfg, "detail_batch_rest_max_seconds", 35.0) or 0.0
+    )
+    cfg_max_requests = int(
+        getattr(crawl_cfg, "detail_batch_max_requests", 0) or 0
+    )
+    punish_max_cooldowns = int(
+        getattr(crawl_cfg, "detail_punish_max_cooldowns", 2)
+    )
+
+    if delay_s <= 0 and not pace_profile:
+        explicit_cap = (
+            max(0, int(detail_max_requests))
+            if detail_max_requests is not None
+            else max(0, cfg_max_requests)
+        )
+        return DamaiBatchPolicy(
+            delay_s=0.0,
+            stage_cooldown_s=0.0,
+            list_delay_s=max(0.0, request_delay_s),
+            rest_every=0,
+            rest_min_s=0.0,
+            rest_max_s=0.0,
+            max_requests=explicit_cap,
+            punish_max_cooldowns=max(0, punish_max_cooldowns),
+        )
+
+    list_delay_s = max(0.0, request_delay_s)
+    default_profile_max_requests = cfg_max_requests
+
+    if profile == "safe":
+        delay_s = max(delay_s, 5.5)
+        stage_cooldown_s = max(stage_cooldown_s, 15.0)
+        if list_delay_s > 0:
+            list_delay_s = max(list_delay_s, 3.0)
+        rest_every = min(rest_every, 15) if rest_every > 0 else 15
+        rest_min_s = max(rest_min_s, 60.0)
+        rest_max_s = max(rest_max_s, 90.0)
+        default_profile_max_requests = cfg_max_requests if cfg_max_requests > 0 else 45
+        # 实测 bixi 触发后 2 分钟+5 分钟冷却均难以自动解除，超稳模式命中即立刻保断点停批。
+        punish_max_cooldowns = 0
+    elif profile == "gentle":
+        delay_s = max(delay_s, 3.5)
+        stage_cooldown_s = max(stage_cooldown_s, 10.0)
+        if list_delay_s > 0:
+            list_delay_s = max(list_delay_s, 2.0)
+        rest_every = min(rest_every, 20) if rest_every > 0 else 20
+        rest_min_s = max(rest_min_s, 35.0)
+        rest_max_s = max(rest_max_s, 55.0)
+        default_profile_max_requests = cfg_max_requests if cfg_max_requests > 0 else 50
+        punish_max_cooldowns = min(max(0, punish_max_cooldowns), 1)
+    elif profile == "standard":
+        delay_s = max(delay_s, 2.0)
+        stage_cooldown_s = max(stage_cooldown_s, 5.0)
+        rest_every = rest_every if rest_every > 0 else 30
+        rest_min_s = max(rest_min_s, 20.0)
+        rest_max_s = max(rest_max_s, 35.0)
+
+    if detail_max_requests is not None:
+        max_requests = max(0, int(detail_max_requests))
+    else:
+        max_requests = max(0, int(default_profile_max_requests))
+
+    low, high = sorted((max(0.0, rest_min_s), max(0.0, rest_max_s)))
+    return DamaiBatchPolicy(
+        delay_s=max(0.0, delay_s),
+        stage_cooldown_s=max(0.0, stage_cooldown_s),
+        list_delay_s=list_delay_s,
+        rest_every=max(0, rest_every),
+        rest_min_s=low,
+        rest_max_s=high,
+        max_requests=max_requests,
+        punish_max_cooldowns=max(0, punish_max_cooldowns),
+    )
+
+
+def resolve_damai_detail_pacing(
+    crawl_cfg: CrawlConfig,
+    pace_profile: str = "",
+) -> tuple[float, float, int, float, float]:
+    """解析大麦详情阶段的有效节拍参数（兼容旧调用方 5 元组签名）。
+
+    返回 ``(delay_s, stage_cooldown_s, rest_every, rest_min_s, rest_max_s)``。
+    """
+    policy = resolve_damai_batch_policy(crawl_cfg, pace_profile)
+    return (
+        policy.delay_s,
+        policy.stage_cooldown_s,
+        policy.rest_every,
+        policy.rest_min_s,
+        policy.rest_max_s,
+    )
 
 
 class SourceEndpointConfig(BaseModel):

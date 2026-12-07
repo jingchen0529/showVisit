@@ -13,13 +13,15 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from pathlib import Path
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.models import CrawlJob, SourcePlatform
 from app.services.crawl_jobs import get_job_manager
+from app.services.damai_backfill import checkpoint_path_for, summarize_pending_damai
 
 router = APIRouter(prefix="/api/crawl")
 
@@ -41,9 +43,29 @@ class CrawlRequest(BaseModel):
     # None / 0 = 不限制，跟大麦 totalPage 采完全部；正整数 = 硬上限。
     max_pages: Optional[int] = Field(default=None, ge=0, le=9999)
     # 详情补全（场次/票档/场馆）由后端固定开启，不接受前端控制，故此处无字段。
+    # 增量跳过：True 时跳过库内近期已完整且列表摘要未变的大麦项目，显著降低风控概率。
+    incremental_detail: bool = True
+    # 增量有效期（小时）；None 表示沿用配置文件默认值（默认 24 小时）。
+    detail_fresh_hours: Optional[float] = Field(default=None, ge=0.0, le=720.0)
+    # 单批最多补全多少个大麦项目详情；0 = 不截断（沿用配置）。
+    detail_batch_limit: int = Field(default=0, ge=0, le=5000)
+    # 单批大麦详情最大 HTTP 子请求配额；None=跟随节拍档位默认，0=不按请求数截断。
+    detail_max_requests: Optional[int] = Field(default=None, ge=0, le=5000)
+    # 采集节拍档位：""=沿用配置 | "safe"=超稳慢采防封控 | "gentle"=稳妥 | "standard"=标准均衡
+    pace_profile: Literal["", "safe", "gentle", "standard"] = ""
     # 默认有头：大麦几乎必弹验证码，需要弹窗让客户手动拖滑块。
     # 设 false 走无头（仅适合已有 cookie、确信不触发验证码时）。
     headed: bool = True
+
+
+class ResumePendingRequest(BaseModel):
+    """断点续采大麦待补详情请求参数。"""
+
+    batch_limit: int = Field(default=0, ge=0, le=5000)
+    max_requests: Optional[int] = Field(default=None, ge=0, le=5000)
+    pace_profile: Literal["", "safe", "gentle", "standard"] = "safe"
+    headed: bool = True
+    ignore_cooldown: bool = False
 
 
 def _parse_sources(sources: list[str]) -> list[SourcePlatform]:
@@ -109,6 +131,11 @@ async def start_crawl(req: CrawlRequest) -> dict:
         subcategory=_subcategory_for_sources(sources, req.subcategory),
         max_pages=max_pages,
         enrich_detail=True,  # 详情补全固定开启，不由前端控制
+        incremental_detail=bool(req.incremental_detail),
+        detail_fresh_hours=req.detail_fresh_hours,
+        detail_batch_limit=int(req.detail_batch_limit or 0),
+        detail_max_requests=req.detail_max_requests,
+        pace_profile=req.pace_profile,
         # 秀动专有筛选仅在单源秀动任务时随 job 传递，多平台任务由 crawler 忽略
         site_id=req.site_id.strip() if len(sources) == 1 else "",
         time_range=req.time_range.strip() if len(sources) == 1 else "",
@@ -135,6 +162,60 @@ def active_crawl() -> dict:
     manager = get_job_manager()
     active = manager.active
     return {"active": active.to_dict() if active else None}
+
+
+@router.get("/pending")
+def pending_crawl() -> dict:
+    """查询待补全详情的断点与库存概况（目前覆盖大麦网）。"""
+    from app.core.config import load_config
+
+    cfg = load_config()
+    summary = summarize_pending_damai(
+        Path(cfg.storage.db_path),
+        checkpoint_path_for(),
+    )
+    return {"damai": summary}
+
+
+@router.post("/resume-pending")
+async def resume_pending_crawl(req: ResumePendingRequest | None = None) -> dict:
+    """一键续跑大麦网待补全详情项目，跳过列表阶段并按节拍逐项落盘。"""
+    from app.core.config import load_config
+
+    req = req or ResumePendingRequest()
+    cfg = load_config()
+    summary = summarize_pending_damai(
+        Path(cfg.storage.db_path),
+        checkpoint_path_for(),
+    )
+    if summary["pending_count"] <= 0:
+        raise HTTPException(status_code=400, detail="当前没有待补全详情的大麦项目")
+    if summary["deferred"] and not req.ignore_cooldown:
+        raise HTTPException(
+            status_code=409,
+            detail="大麦网仍在风控冷却期内，请等待冷却结束后再继续补跑",
+        )
+
+    cfg.browser.headless = not req.headed
+    job = CrawlJob(
+        sources=[SourcePlatform.DAMAI],
+        cities=list(summary.get("cities") or []),
+        keywords=[],
+        max_pages=0,
+        enrich_detail=True,
+        mode="resume_detail",
+        detail_batch_limit=int(req.batch_limit or 0),
+        detail_max_requests=req.max_requests,
+        pace_profile=req.pace_profile,
+        ignore_cooldown=bool(req.ignore_cooldown),
+    )
+
+    manager = get_job_manager()
+    try:
+        record = await manager.submit(job, cfg)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return record.to_dict()
 
 
 @router.get("/{job_id}")

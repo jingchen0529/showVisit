@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ssl
+import time
 from pathlib import Path
 from typing import Any
 
@@ -11,11 +12,22 @@ import yaml
 from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 
+from app.utils.proxy import build_proxy_url, normalize_proxy_parts
+
 router = APIRouter(prefix="/api/settings")
 
 
 class BingtuoCredentials(BaseModel):
     """冰拓验证码平台账号密码。"""
+    username: str = ""
+    password: str = ""
+
+
+class ProxySettings(BaseModel):
+    """可选的网络代理出口配置（HTTP/HTTPS/SOCKS5）。"""
+
+    enabled: bool = False
+    server: str = ""
     username: str = ""
     password: str = ""
 
@@ -27,11 +39,23 @@ class SettingsData(BaseModel):
     fruit_captcha_type: int = 1358
     # 过码模式：auto=自动过码（先本地/打码，失败人工兜底）| manual=手动过码（直接弹窗人工拖滑块）
     captcha_mode: str = "auto"
+    # 网络代理出口（未配置时保持 None，避免影响已有配置结构）
+    proxy: ProxySettings | None = None
 
 
 class BingtuoUpdate(BaseModel):
     """冰拓凭据的局部更新；清空密码必须显式声明。"""
 
+    username: str | None = None
+    password: str | None = None
+    clear_password: bool = False
+
+
+class ProxyUpdate(BaseModel):
+    """网络代理配置的局部更新；清空密码必须显式声明。"""
+
+    enabled: bool | None = None
+    server: str | None = None
     username: str | None = None
     password: str | None = None
     clear_password: bool = False
@@ -44,11 +68,12 @@ class SettingsUpdate(BaseModel):
     theme_color: str | None = None
     fruit_captcha_type: int | None = None
     captcha_mode: str | None = None
+    proxy: ProxyUpdate | None = None
 
 
 def _public_settings(settings: SettingsData) -> dict:
     """返回可安全发送给前端的设置，不构造任何密码字段。"""
-
+    proxy = settings.proxy or ProxySettings()
     return {
         "bingtuo": {
             "username": settings.bingtuo.username,
@@ -57,6 +82,12 @@ def _public_settings(settings: SettingsData) -> dict:
         "theme_color": settings.theme_color,
         "fruit_captcha_type": settings.fruit_captcha_type,
         "captcha_mode": settings.captcha_mode,
+        "proxy": {
+            "enabled": bool(proxy.enabled),
+            "server": proxy.server,
+            "username": proxy.username,
+            "has_password": bool(proxy.password.strip()),
+        },
     }
 
 
@@ -90,6 +121,36 @@ def _merge_settings(
         elif not _password_is_placeholder(bingtuo.password):
             merged.bingtuo.password = bingtuo.password or ""
 
+    proxy_update = getattr(update, "proxy", None)
+    if proxy_update is not None:
+        current_proxy = (
+            merged.proxy.model_copy(deep=True)
+            if merged.proxy is not None
+            else ProxySettings()
+        )
+        if proxy_update.enabled is not None:
+            current_proxy.enabled = bool(proxy_update.enabled)
+        if proxy_update.username is not None:
+            current_proxy.username = proxy_update.username.strip()
+        if getattr(proxy_update, "clear_password", False):
+            current_proxy.password = ""
+        elif not _password_is_placeholder(proxy_update.password):
+            current_proxy.password = proxy_update.password or ""
+        if proxy_update.server is not None:
+            raw_server = proxy_update.server.strip()
+            if raw_server:
+                clean_server, norm_user, norm_pass = normalize_proxy_parts(
+                    raw_server,
+                    username=current_proxy.username,
+                    password=current_proxy.password,
+                )
+                current_proxy.server = clean_server
+                current_proxy.username = norm_user
+                current_proxy.password = norm_pass
+            else:
+                current_proxy.server = ""
+        merged.proxy = current_proxy
+
     return merged
 
 
@@ -117,7 +178,12 @@ def _save_settings(settings: SettingsData) -> None:
     path = _settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as f:
-        yaml.dump(settings.model_dump(), f, allow_unicode=True, default_flow_style=False)
+        yaml.dump(
+            settings.model_dump(exclude_none=True),
+            f,
+            allow_unicode=True,
+            default_flow_style=False,
+        )
 
 
 @router.get("")
@@ -139,6 +205,10 @@ def update_settings(payload: Any = Body(...)) -> dict:
 
     try:
         settings = _merge_settings(_load_settings(), req)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    try:
         _save_settings(settings)
 
         # 同步更新 config.yaml 中的冰拓配置（供后端采集引擎使用）
@@ -183,6 +253,19 @@ def update_settings(payload: Any = Body(...)) -> dict:
 
         # 过码模式：manual=手动过码（关闭自动，直接人工拖滑块）；auto=自动过码
         cfg_data["captcha"]["auto"] = settings.captcha_mode != "manual"
+
+        # 仅当用户配置了代理设置时同步 browser.proxy，避免无关设置改动污染原有 browser 字段。
+        if settings.proxy is not None:
+            if "browser" not in cfg_data or not isinstance(cfg_data["browser"], dict):
+                cfg_data["browser"] = {}
+            if settings.proxy.enabled and settings.proxy.server.strip():
+                cfg_data["browser"]["proxy"] = build_proxy_url(
+                    settings.proxy.server,
+                    username=settings.proxy.username,
+                    password=settings.proxy.password,
+                )
+            else:
+                cfg_data["browser"]["proxy"] = ""
 
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         with cfg_path.open("w", encoding="utf-8") as f:
@@ -248,3 +331,122 @@ async def get_bingtuo_balance() -> dict:
 
     data = body.get("data") or {}
     return {"configured": True, "points": data.get("points"), "error": ""}
+
+
+@router.post("/proxy/test")
+async def test_proxy_connectivity(payload: Any = Body(default=None)) -> dict:
+    """测试当前或待保存的网络代理是否能连通大麦站点。"""
+    import httpx
+
+    try:
+        proxy_req = (
+            ProxyUpdate.model_validate(payload) if payload is not None else ProxyUpdate()
+        )
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="代理配置格式无效") from None
+
+    current = _load_settings()
+    try:
+        merged = _merge_settings(current, SettingsUpdate(proxy=proxy_req))
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "latency_ms": None,
+            "status_code": None,
+            "message": str(exc),
+        }
+
+    proxy_cfg = merged.proxy or ProxySettings()
+    if not proxy_cfg.server.strip():
+        return {
+            "ok": False,
+            "latency_ms": None,
+            "status_code": None,
+            "message": "请先填写代理服务器地址（如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080）",
+        }
+
+    try:
+        proxy_url = build_proxy_url(
+            proxy_cfg.server,
+            username=proxy_cfg.username,
+            password=proxy_cfg.password,
+        )
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "latency_ms": None,
+            "status_code": None,
+            "message": str(exc),
+        }
+
+    started = time.monotonic()
+    try:
+        ssl_context = ssl.create_default_context(cafile=certifi.where())
+        async with httpx.AsyncClient(
+            proxy=proxy_url,
+            timeout=10.0,
+            verify=ssl_context,
+            trust_env=False,
+            follow_redirects=False,
+        ) as client:
+            resp = await client.get(
+                "https://www.damai.cn/",
+                headers={
+                    "user-agent": (
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/126.0.0.0 Safari/537.36"
+                    )
+                },
+            )
+        latency_ms = int((time.monotonic() - started) * 1000)
+        status = int(resp.status_code)
+        if status == 407:
+            return {
+                "ok": False,
+                "latency_ms": latency_ms,
+                "status_code": status,
+                "message": "代理鉴权失败（HTTP 407），请核对代理用户名与密码",
+            }
+        ok = status < 500
+        return {
+            "ok": ok,
+            "latency_ms": latency_ms,
+            "status_code": status,
+            "message": (
+                f"代理连通正常（耗时 {latency_ms} ms，状态码 {status}）"
+                if ok
+                else f"目标站点返回异常状态码 {status}（耗时 {latency_ms} ms）"
+            ),
+        }
+    except ImportError:
+        return {
+            "ok": False,
+            "latency_ms": None,
+            "status_code": None,
+            "message": "当前运行环境缺少 SOCKS 代理依赖（socksio），请使用 HTTP 代理或升级客户端",
+        }
+    except httpx.ProxyError:
+        latency_ms = int((time.monotonic() - started) * 1000)
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "status_code": None,
+            "message": "代理服务器拒绝连接或认证失败，请检查地址、端口及账号密码",
+        }
+    except httpx.TimeoutException:
+        latency_ms = int((time.monotonic() - started) * 1000)
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "status_code": None,
+            "message": f"代理连接超时（{latency_ms} ms），请确认代理服务可用",
+        }
+    except Exception:  # noqa: BLE001 - 不向响应透传可能包含代理凭据的底层异常文本
+        latency_ms = int((time.monotonic() - started) * 1000)
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "status_code": None,
+            "message": "代理连接失败，请检查代理地址、协议类型或本地防火墙设置",
+        }

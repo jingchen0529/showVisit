@@ -107,6 +107,36 @@ export function translateLogText(rawText) {
   // 2. damai detail progress 300/300 id=xxxx
   text = text.replace(/damai detail progress (\d+\/\d+) id=(\w+)/gi, '大麦网演出详情页抓取进度: $1 (当前ID: $2)')
 
+  text = text.replace(
+    /source (damai|maoyan|showstart) list checkpoint persisted projects=(\d+)(?:\s+pending_rows=(\d+))?/gi,
+    (_match, platform, projects, pendingRows) => pendingRows != null
+      ? `${platformLabel(platform)}列表已落库保存：项目 ${projects} 个（写入待补详情 ${pendingRows} 条），详情中断后可断点续采`
+      : `${platformLabel(platform)}列表已保存断点：项目 ${projects} 个，详情中断后可重新补跑`
+  )
+  text = text.replace(
+    /damai detail incremental skip total=(\d+) skipped=(\d+) fetch=(\d+) ttl_hours=(\S+)/gi,
+    '大麦网增量过滤：共 $1 个项目，跳过库内近期完整项目 $2 个，本次需补全详情 $3 个（有效期 $4 小时）'
+  )
+  text = text.replace(
+    /damai detail batch capped queued=(\d+) limit=(\d+) deferred=(\d+)/gi,
+    '大麦网详情按单批上限执行：待补 $1 个，本批处理 $2 个，其余 $3 个已保留断点，稍后可一键续采'
+  )
+  text = text.replace(
+    /damai detail stage cooldown wait=([\d.]+)s items=(\d+)/gi,
+    '大麦网列表采集完成，缓冲等待 $1 秒后开始补全 $2 个项目详情'
+  )
+  text = text.replace(
+    /damai detail batch rest requests=(\d+) wait=([\d.]+)s/gi,
+    '大麦网详情节流休眠：已连续请求 $1 次，暂停 $2 秒以降低风控触发风险'
+  )
+  text = text.replace(
+    /damai detail request budget reached completed=(\d+) requests=(\d+)\/(\d+) remaining=(\d+)/gi,
+    '大麦网本批详情已达安全请求配额：已完成 $1 个项目（累计请求 $2/$3 次），剩余 $4 个待补项目已保存断点，建议休整几分钟后再继续补全'
+  )
+  text = text.replace(
+    /damai detail enrich done success=(\d+) pending=(\d+) with_sessions=(\d+)/gi,
+    '大麦网项目详情补全完成：成功 $1 个，待续补 $2 个，含场次 $3 个'
+  )
   // 3. damai detail enrich done with_sessions=19
   text = text.replace(/damai detail enrich done with_sessions=(\d+)/gi, '大麦网演出详情丰富完成，成功提取 $1 个场次')
 

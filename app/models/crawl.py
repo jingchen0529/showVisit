@@ -34,6 +34,20 @@ class CrawlJob(BaseModel):
     max_pages: int = 0
     # 列表拿到链接后是否再拉详情（场次/票档/场馆）
     enrich_detail: bool = True
+    # 任务模式：full=列表+详情（默认）| resume_detail=仅续跑大麦断点与库内待补详情
+    mode: str = "full"
+    # 增量详情跳过：True 时跳过库内近期已完整且列表摘要未变的大麦项目
+    incremental_detail: bool = True
+    # 增量有效期（小时）；None 表示使用配置文件 detail_fresh_hours
+    detail_fresh_hours: float | None = None
+    # 单批最多补全多少个大麦项目详情；0 表示遵循配置/不截断
+    detail_batch_limit: int = 0
+    # 单批大麦详情最大 HTTP 子请求配额；None=跟随节拍档位默认，0=不按请求数截断，>0=达标优雅停批
+    detail_max_requests: int | None = None
+    # 采集节拍档位：""=沿用配置 | "safe"=超稳慢采防封控 | "gentle"=稳妥 | "standard"=标准均衡
+    pace_profile: str = ""
+    # 续跑详情时是否忽略断点记录的冷却解除时间（默认遵守冷却时间）
+    ignore_cooldown: bool = False
 
 
 class CrawlResult(BaseModel):

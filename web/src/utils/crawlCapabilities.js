@@ -51,6 +51,20 @@ function normalizedMaxPages(value) {
   return number
 }
 
+function normalizedDetailBatchLimit(value, label = '单批详情上限') {
+  if (value === null || value === undefined) return 0
+  const raw = String(value).trim()
+  if (!raw) return 0
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`${label}请留空（不限）或填写 0–5000 的整数`)
+  }
+  const number = Number(raw)
+  if (!Number.isInteger(number) || number < 0 || number > 5000) {
+    throw new Error(`${label}请留空（不限）或填写 0–5000 的整数`)
+  }
+  return number
+}
+
 export function buildCrawlPayload({
   platforms,
   cities,
@@ -61,6 +75,10 @@ export function buildCrawlPayload({
   showstartDate = '',
   maxPages = 0,
   headed = true,
+  incrementalDetail,
+  detailBatchLimit,
+  detailMaxRequests,
+  paceProfile,
 } = {}) {
   const sources = uniqueStrings(
     (Array.isArray(platforms) ? platforms : [platforms])
@@ -72,7 +90,7 @@ export function buildCrawlPayload({
 
   const singleShowstart = sources.length === 1 && sources[0] === 'showstart'
   const singleDamai = sources.length === 1 && sources[0] === 'damai'
-  return {
+  const payload = {
     sources,
     cities: selectedCities,
     keywords: uniqueStrings(keywords),
@@ -84,4 +102,23 @@ export function buildCrawlPayload({
     max_pages: normalizedMaxPages(maxPages),
     headed: Boolean(headed),
   }
+  if (sources.includes('damai')) {
+    if (incrementalDetail !== undefined) {
+      payload.incremental_detail = Boolean(incrementalDetail)
+    }
+    if (detailBatchLimit !== undefined) {
+      payload.detail_batch_limit = normalizedDetailBatchLimit(detailBatchLimit, '单批详情上限')
+    }
+    if (detailMaxRequests !== undefined) {
+      payload.detail_max_requests = normalizedDetailBatchLimit(detailMaxRequests, '单批请求配额')
+    }
+    if (paceProfile !== undefined) {
+      const normalizedPace = String(paceProfile ?? '').trim().toLowerCase()
+      if (normalizedPace && !['safe', 'gentle', 'standard'].includes(normalizedPace)) {
+        throw new Error('采集节拍仅支持超稳防封控（safe）、稳妥（gentle）或标准（standard）')
+      }
+      payload.pace_profile = normalizedPace
+    }
+  }
+  return payload
 }

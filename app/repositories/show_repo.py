@@ -34,6 +34,8 @@ class ShowQuery:
     # 与采集日期是两个独立维度，同传时取交集。
     confirmed_from: str | None = None
     confirmed_to: str | None = None
+    # 是否仅筛选待补详情（True=仅待补详情，False=仅详情完整，None=不限）
+    detail_pending: bool | None = None
     limit: int = 50
     offset: int = 0
 
@@ -243,6 +245,10 @@ class ShowRepository:
         if confirmed_end:
             clauses.append("last_confirmed_at < ?")
             params.append(confirmed_end)
+        if q.detail_pending is True:
+            clauses.append("json_extract(payload, '$.extras.detail_pending') = 1")
+        elif q.detail_pending is False:
+            clauses.append("COALESCE(json_extract(payload, '$.extras.detail_pending'), 0) != 1")
         # 排除不对外展示的大类（展览休闲 / 体育）；NULL 分类保留
         if _EXCLUDED_CATEGORIES:
             placeholders = ",".join("?" for _ in _EXCLUDED_CATEGORIES)

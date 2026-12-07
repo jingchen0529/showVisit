@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ssl
 import time
 from typing import Any
 from urllib.parse import urlparse
 
+import certifi
 import httpx
 
 
@@ -113,16 +115,28 @@ class DamaiMobileDetailClient:
         *,
         client: httpx.AsyncClient | None = None,
         timeout_s: float = 15.0,
+        proxy: str = "",
     ) -> None:
         self._owns_client = client is None
-        self._client = client or httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout_s),
-            follow_redirects=False,
-            headers={
-                "accept": "application/json, text/plain, */*",
-                "user-agent": _MOBILE_UA,
-            },
-        )
+        if client is not None:
+            self._client = client
+        else:
+            client_kwargs: dict[str, Any] = {
+                "timeout": httpx.Timeout(timeout_s),
+                "follow_redirects": False,
+                "headers": {
+                    "accept": "application/json, text/plain, */*",
+                    "user-agent": _MOBILE_UA,
+                },
+            }
+            proxy_url = str(proxy or "").strip()
+            if proxy_url:
+                client_kwargs["proxy"] = proxy_url
+                client_kwargs["trust_env"] = False
+                client_kwargs["verify"] = ssl.create_default_context(
+                    cafile=certifi.where()
+                )
+            self._client = httpx.AsyncClient(**client_kwargs)
 
     async def __aenter__(self) -> DamaiMobileDetailClient:
         return self
@@ -215,7 +229,8 @@ async def fetch_mobile_item_detail(
     item_id: str,
     *,
     timeout_s: float = 15.0,
+    proxy: str = "",
 ) -> dict[str, Any]:
-    """用一次短生命周期会话拉取移动详情。"""
-    async with DamaiMobileDetailClient(timeout_s=timeout_s) as client:
+    """用一次短生命周期会话拉取移动详情（与浏览器共用同一代理出口）。"""
+    async with DamaiMobileDetailClient(timeout_s=timeout_s, proxy=proxy) as client:
         return await client.fetch_item_detail(item_id)

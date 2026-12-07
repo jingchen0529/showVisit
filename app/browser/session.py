@@ -14,6 +14,7 @@ from playwright.async_api import Browser, BrowserContext, Page, Playwright, asyn
 from app.browser.captcha.base import CaptchaSolver
 from app.browser.captcha.cookies import cookie_path, load_storage_state, save_storage_state
 from app.core.config import BrowserConfig, CaptchaConfig
+from app.utils.proxy import parse_playwright_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +55,9 @@ class BrowserSession:
             ],
         }
         if self.config.proxy:
-            launch_kwargs["proxy"] = {"server": self.config.proxy}
+            proxy_dict = parse_playwright_proxy(self.config.proxy)
+            if proxy_dict:
+                launch_kwargs["proxy"] = proxy_dict
 
         self._browser = await self._pw.chromium.launch(**launch_kwargs)
 

@@ -14,8 +14,10 @@ import asyncio
 import inspect
 import json
 import logging
+import random
 import re
 import time
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Sequence
 from urllib.parse import parse_qs, quote, urlencode, urljoin, urlparse
 
@@ -25,6 +27,7 @@ from playwright.async_api import Page
 from app.browser.captcha.base import CaptchaSolver
 from app.core import paths
 from app.core.clock import utc_now
+from app.core.config import resolve_damai_batch_policy
 from app.crawlers.base import BaseCrawler, ItemCallback, ItemsCallback
 from app.crawlers.damai.captcha import DamaiCaptchaSolver
 from app.crawlers.damai.detail import DAMAI_DESKTOP_UA, enrich_items_detail
@@ -35,6 +38,10 @@ from app.crawlers.damai.fruit_slider import (
     wait_fruit_slider,
 )
 from app.models import RawShowItem, SourcePlatform
+from app.services.damai_backfill import (
+    append_deferred_to_checkpoint,
+    filter_incremental_damai_items,
+)
 from app.utils.identity import stable_fallback_source_id
 from app.utils.text import clean_text
 
@@ -85,6 +92,16 @@ class DamaiCrawler(BaseCrawler):
     def build_captcha_solver(self) -> CaptchaSolver:
         return DamaiCaptchaSolver(self.config)
 
+    async def _delay(self) -> None:
+        override = getattr(self, "_active_list_delay_s", None)
+        delay = (
+            float(override)
+            if override is not None
+            else float(getattr(self.config.crawl, "request_delay_seconds", 0.0) or 0.0)
+        )
+        if delay > 0:
+            await asyncio.sleep(delay + random.uniform(0.0, delay * 0.25))
+
     async def crawl(
         self,
         *,
@@ -95,10 +112,21 @@ class DamaiCrawler(BaseCrawler):
         subcategory: str = "",
         on_item: ItemCallback | None = None,
         on_items_discovered: ItemsCallback | None = None,
+        incremental_detail: bool | None = None,
+        detail_fresh_hours: float | None = None,
+        detail_batch_limit: int | None = None,
+        detail_max_requests: int | None = None,
+        pace_profile: str = "",
     ) -> list[RawShowItem]:
         items: list[RawShowItem] = []
         seen_projects: set[str] = set()
         kw_list = list(keywords) if keywords else [""]
+        policy = resolve_damai_batch_policy(
+            self.config.crawl,
+            pace_profile,
+            detail_max_requests=detail_max_requests,
+        )
+        self._active_list_delay_s = policy.list_delay_s
 
         async def remember_discovered(batch: list[RawShowItem]) -> None:
             """全局去重并立即交给编排层保存，避免后续页/详情失败丢列表。"""
@@ -143,99 +171,191 @@ class DamaiCrawler(BaseCrawler):
 
             # 列表完成后：用同一浏览器上下文拉 subpage，补全场次/票档/场馆
             if items and self._should_enrich_detail():
-                self.log.info("damai detail enrich start count=%s", len(items))
-                raw_delay = getattr(self.config.crawl, "detail_delay_seconds", 1.5)
-                delay = float(raw_delay) if raw_delay is not None else 1.5
-                raw_date_limit = getattr(self.config.crawl, "detail_date_limit", 0)
-                date_limit = int(raw_date_limit) if raw_date_limit is not None else 0
-                raw_retry_attempts = getattr(
-                    self.config.crawl, "detail_retry_attempts", 3
-                )
-                retry_attempts = (
-                    int(raw_retry_attempts) if raw_retry_attempts is not None else 3
-                )
-                raw_retry_delay = getattr(
-                    self.config.crawl, "detail_retry_delay_seconds", 2.0
-                )
-                retry_delay = (
-                    float(raw_retry_delay) if raw_retry_delay is not None else 2.0
-                )
-                raw_max_retry_backoff = getattr(
-                    self.config.crawl,
-                    "detail_retry_max_backoff_seconds",
-                    2.0,
-                )
-                max_retry_backoff = (
-                    float(raw_max_retry_backoff)
-                    if raw_max_retry_backoff is not None
-                    else 2.0
-                )
-                punish_cooldown_min = float(
-                    getattr(
-                        self.config.crawl,
-                        "detail_punish_cooldown_min_seconds",
-                        105.0,
+                items_to_fetch = list(items)
+                skipped_existing_by_key: dict[str, RawShowItem] = {}
+
+                use_incremental = (
+                    bool(incremental_detail)
+                    if incremental_detail is not None
+                    else bool(
+                        getattr(self.config.crawl, "detail_incremental_enabled", True)
                     )
                 )
-                punish_cooldown_max = float(
-                    getattr(
-                        self.config.crawl,
-                        "detail_punish_cooldown_max_seconds",
-                        135.0,
+                fresh_hours = (
+                    float(detail_fresh_hours)
+                    if detail_fresh_hours is not None
+                    else float(getattr(self.config.crawl, "detail_fresh_hours", 24.0))
+                )
+                storage_cfg = getattr(self.config, "storage", None)
+                is_sqlite = (
+                    storage_cfg is not None
+                    and str(getattr(storage_cfg, "backend", "") or "").lower() == "sqlite"
+                )
+                if use_incremental and fresh_hours > 0 and is_sqlite:
+                    db_path = Path(str(getattr(storage_cfg, "db_path", "") or ""))
+                    if db_path.exists():
+                        items_to_fetch, skipped_existing_by_key = (
+                            filter_incremental_damai_items(
+                                items,
+                                db_path,
+                                fresh_hours=fresh_hours,
+                            )
+                        )
+                        if skipped_existing_by_key:
+                            self.log.info(
+                                "damai detail incremental skip total=%s skipped=%s "
+                                "fetch=%s ttl_hours=%s",
+                                len(items),
+                                len(skipped_existing_by_key),
+                                len(items_to_fetch),
+                                int(fresh_hours)
+                                if float(fresh_hours).is_integer()
+                                else round(fresh_hours, 1),
+                            )
+
+                effective_batch_limit = (
+                    int(detail_batch_limit)
+                    if detail_batch_limit is not None and int(detail_batch_limit) > 0
+                    else int(getattr(self.config.crawl, "detail_batch_limit", 0) or 0)
+                )
+                deferred_items: list[RawShowItem] = []
+                if effective_batch_limit > 0 and len(items_to_fetch) > effective_batch_limit:
+                    deferred_items = items_to_fetch[effective_batch_limit:]
+                    items_to_fetch = items_to_fetch[:effective_batch_limit]
+                    self.log.info(
+                        "damai detail batch capped queued=%s limit=%s deferred=%s",
+                        len(items_to_fetch) + len(deferred_items),
+                        effective_batch_limit,
+                        len(deferred_items),
                     )
-                )
-                punish_retry_cooldown_min = float(
-                    getattr(
-                        self.config.crawl,
-                        "detail_punish_retry_cooldown_min_seconds",
-                        240.0,
+
+                checkpoint_path = paths.data_dir() / "damai_detail_checkpoint.json"
+                enriched_items: list[RawShowItem] = []
+
+                if items_to_fetch:
+                    self.log.info("damai detail enrich start count=%s", len(items_to_fetch))
+                    delay = policy.delay_s
+                    stage_cooldown_s = policy.stage_cooldown_s
+                    rest_every = policy.rest_every
+                    rest_min_s = policy.rest_min_s
+                    rest_max_s = policy.rest_max_s
+                    request_delay = float(
+                        getattr(self.config.crawl, "request_delay_seconds", 0.0) or 0.0
                     )
-                )
-                punish_retry_cooldown_max = float(
-                    getattr(
-                        self.config.crawl,
-                        "detail_punish_retry_cooldown_max_seconds",
-                        360.0,
+                    if stage_cooldown_s > 0 and delay > 0 and request_delay > 0:
+                        self.log.info(
+                            "damai detail stage cooldown wait=%.1fs items=%s",
+                            stage_cooldown_s,
+                            len(items_to_fetch),
+                        )
+                        await asyncio.sleep(stage_cooldown_s)
+
+                    raw_date_limit = getattr(self.config.crawl, "detail_date_limit", 0)
+                    date_limit = int(raw_date_limit) if raw_date_limit is not None else 0
+                    raw_retry_attempts = getattr(
+                        self.config.crawl, "detail_retry_attempts", 3
                     )
-                )
-                punish_max_cooldowns = int(
-                    getattr(
-                        self.config.crawl,
-                        "detail_punish_max_cooldowns",
-                        2,
+                    retry_attempts = (
+                        int(raw_retry_attempts) if raw_retry_attempts is not None else 3
                     )
-                )
-                enriched_items = await enrich_items_detail(
-                    page,
-                    items,
-                    delay_s=delay,
-                    fetch_all_dates=True,
-                    date_limit=date_limit,
-                    request_attempts=retry_attempts,
-                    retry_delay_s=retry_delay,
-                    max_retry_delay_s=max_retry_backoff,
-                    punish_cooldown_min_s=punish_cooldown_min,
-                    punish_cooldown_max_s=punish_cooldown_max,
-                    punish_retry_cooldown_min_s=punish_retry_cooldown_min,
-                    punish_retry_cooldown_max_s=punish_retry_cooldown_max,
-                    punish_max_cooldowns=punish_max_cooldowns,
-                    checkpoint_path=paths.data_dir() / "damai_detail_checkpoint.json",
-                    on_item=on_item,
-                )
+                    raw_retry_delay = getattr(
+                        self.config.crawl, "detail_retry_delay_seconds", 2.0
+                    )
+                    retry_delay = (
+                        float(raw_retry_delay) if raw_retry_delay is not None else 2.0
+                    )
+                    raw_max_retry_backoff = getattr(
+                        self.config.crawl,
+                        "detail_retry_max_backoff_seconds",
+                        2.0,
+                    )
+                    max_retry_backoff = (
+                        float(raw_max_retry_backoff)
+                        if raw_max_retry_backoff is not None
+                        else 2.0
+                    )
+                    punish_cooldown_min = float(
+                        getattr(
+                            self.config.crawl,
+                            "detail_punish_cooldown_min_seconds",
+                            105.0,
+                        )
+                    )
+                    punish_cooldown_max = float(
+                        getattr(
+                            self.config.crawl,
+                            "detail_punish_cooldown_max_seconds",
+                            135.0,
+                        )
+                    )
+                    punish_retry_cooldown_min = float(
+                        getattr(
+                            self.config.crawl,
+                            "detail_punish_retry_cooldown_min_seconds",
+                            240.0,
+                        )
+                    )
+                    punish_retry_cooldown_max = float(
+                        getattr(
+                            self.config.crawl,
+                            "detail_punish_retry_cooldown_max_seconds",
+                            360.0,
+                        )
+                    )
+                    punish_max_cooldowns = policy.punish_max_cooldowns
+                    try:
+                        enriched_items = await enrich_items_detail(
+                            page,
+                            items_to_fetch,
+                            delay_s=delay,
+                            fetch_all_dates=True,
+                            date_limit=date_limit,
+                            request_attempts=retry_attempts,
+                            retry_delay_s=retry_delay,
+                            max_retry_delay_s=max_retry_backoff,
+                            punish_cooldown_min_s=punish_cooldown_min,
+                            punish_cooldown_max_s=punish_cooldown_max,
+                            punish_retry_cooldown_min_s=punish_retry_cooldown_min,
+                            punish_retry_cooldown_max_s=punish_retry_cooldown_max,
+                            punish_max_cooldowns=punish_max_cooldowns,
+                            batch_rest_every=rest_every,
+                            batch_rest_min_s=rest_min_s,
+                            batch_rest_max_s=rest_max_s,
+                            max_requests=policy.max_requests,
+                            proxy=str(getattr(self.config.browser, "proxy", "") or ""),
+                            checkpoint_path=checkpoint_path,
+                            on_item=on_item,
+                        )
+                    except BaseException:
+                        if deferred_items:
+                            append_deferred_to_checkpoint(checkpoint_path, deferred_items)
+                        raise
+                    if deferred_items:
+                        append_deferred_to_checkpoint(checkpoint_path, deferred_items)
+
                 # 详情通道可能只返回成功项目；列表发现本身仍是有效采集结果，
-                # 不能因此从 crawler 返回值和任务统计中消失。成功详情按同键覆盖，
-                # 未成功项目保留列表字段并由存储层标记 detail_pending。
+                # 不能因此从 crawler 返回值和任务统计中消失。优先级：
+                # 本次新补全 > 增量跳过保留的库内完整详情 > 原始列表（detail_pending）。
                 enriched_by_key = {
                     (item.source_id or item.url): item for item in enriched_items
                 }
-                items = [
-                    enriched_by_key.get(item.source_id or item.url, item)
-                    for item in items
-                ]
+                merged_items: list[RawShowItem] = []
+                completed_total = 0
+                for item in items:
+                    key = item.source_id or item.url
+                    if key in enriched_by_key:
+                        merged_items.append(enriched_by_key[key])
+                        completed_total += 1
+                    elif key in skipped_existing_by_key:
+                        merged_items.append(skipped_existing_by_key[key])
+                        completed_total += 1
+                    else:
+                        merged_items.append(item)
+                items = merged_items
                 self.log.info(
                     "damai detail enrich done success=%s pending=%s with_sessions=%s",
-                    len(enriched_items),
-                    len(items) - len(enriched_items),
+                    completed_total,
+                    len(items) - completed_total,
                     sum(1 for i in items if i.sessions_raw),
                 )
             elif on_item is not None:

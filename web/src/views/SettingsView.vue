@@ -5,6 +5,7 @@ import { checkForUpdate, downloadAndInstall } from '../updater.js'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
+import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
 
 const props = defineProps({
@@ -38,6 +39,51 @@ const hasSavedBingtuoCredentials = computed(
 
 // 过码模式：auto=自动过码（打码平台/本地，失败人工兜底）| manual=手动过码（直接弹窗人工拖滑块）
 const captchaMode = ref('auto')
+
+// 网络代理出口（HTTP/HTTPS/SOCKS5，浏览器采集与大麦移动端详情共用）
+const proxyEnabled = ref(false)
+const proxyServer = ref('')
+const proxyUsername = ref('')
+const proxyPassword = ref('')
+const proxyHasPassword = ref(false)
+const showProxyPassword = ref(false)
+const testingProxy = ref(false)
+const proxyTestResult = ref(null) // { ok, latency_ms, status_code, message }
+
+async function runProxyTest() {
+  if (testingProxy.value) return
+  if (!proxyServer.value.trim()) {
+    proxyTestResult.value = {
+      ok: false,
+      message: '请先填写代理服务器地址（如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080）',
+    }
+    toast.warn(proxyTestResult.value.message)
+    return
+  }
+  testingProxy.value = true
+  proxyTestResult.value = null
+  try {
+    const isClearingProxyPass = proxyHasPassword.value && !proxyPassword.value.trim()
+    const res = await api.testProxy({
+      enabled: true,
+      server: proxyServer.value.trim(),
+      username: proxyUsername.value.trim(),
+      password: proxyPassword.value,
+      clear_password: isClearingProxyPass,
+    })
+    proxyTestResult.value = res
+    if (res.ok) {
+      toast.success(res.message || '代理连通正常')
+    } else {
+      toast.error(res.message || '代理连接失败')
+    }
+  } catch (e) {
+    proxyTestResult.value = { ok: false, message: e.message || '测试请求失败' }
+    toast.error('代理测试失败：' + (e.message || '网络异常'))
+  } finally {
+    testingProxy.value = false
+  }
+}
 
 // --- 城市同步 ---
 // 只面向城市：分类由 platform_meta 种子维护、随版本下发，UI 不展示其结果。
@@ -219,6 +265,13 @@ async function loadSettings() {
     if (data.captcha_mode) {
       captchaMode.value = data.captcha_mode
     }
+    if (data.proxy) {
+      proxyEnabled.value = Boolean(data.proxy.enabled)
+      proxyServer.value = data.proxy.server || ''
+      proxyUsername.value = data.proxy.username || ''
+      proxyHasPassword.value = Boolean(data.proxy.has_password)
+      proxyPassword.value = proxyHasPassword.value ? '••••••••' : ''
+    }
   } catch (e) {
     console.error('加载设置失败:', e)
   }
@@ -228,12 +281,10 @@ async function loadSettings() {
 async function saveAllSettings() {
   if (isSaving.value) return
   isSaving.value = true
-  
-  // 点击后直接触发高优先级 Toast 反馈
-  toast.success('系统设置已保存成功！')
 
   try {
     const isClearingPassword = hasPasswordConfigured.value && !bingtuoPass.value.trim()
+    const isClearingProxyPass = proxyHasPassword.value && !proxyPassword.value.trim()
     const payload = {
       bingtuo: {
         username: bingtuoUser.value,
@@ -242,9 +293,16 @@ async function saveAllSettings() {
       },
       fruit_captcha_type: parseInt(fruitCaptchaType.value) || 1358,
       theme_color: customHex.value,
-      captcha_mode: captchaMode.value
+      captcha_mode: captchaMode.value,
+      proxy: {
+        enabled: Boolean(proxyEnabled.value),
+        server: proxyServer.value.trim(),
+        username: proxyUsername.value.trim(),
+        password: proxyPassword.value,
+        clear_password: isClearingProxyPass,
+      },
     }
-    await api.updateSettings(payload)
+    const resp = await api.updateSettings(payload)
 
     if (isClearingPassword) {
       hasPasswordConfigured.value = false
@@ -260,6 +318,16 @@ async function saveAllSettings() {
     }
 
     savedBingtuoUser.value = bingtuoUser.value
+
+    if (resp?.settings?.proxy) {
+      proxyEnabled.value = Boolean(resp.settings.proxy.enabled)
+      proxyServer.value = resp.settings.proxy.server || ''
+      proxyUsername.value = resp.settings.proxy.username || ''
+      proxyHasPassword.value = Boolean(resp.settings.proxy.has_password)
+      proxyPassword.value = proxyHasPassword.value ? '••••••••' : ''
+    }
+
+    toast.success('系统设置已保存成功！')
   } catch (e) {
     console.error('保存设置失败:', e)
     toast.error('保存同步到后端失败: ' + (e.message || '网络连接异常'))
@@ -421,6 +489,19 @@ defineExpose({ openUpdatePanel, onTabActive, handleCheckUpdate })
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="shrink-0" :style="activeTab === 'captcha' ? 'color: var(--primary)' : ''"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
             <span class="flex-1">验证码过码模式</span>
             <Badge variant="outline" class="h-5 px-1.5 text-[10px]">{{ captchaMode === 'auto' ? '自动' : '手动' }}</Badge>
+          </button>
+
+          <button
+            type="button"
+            class="nav-tab-item w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-all text-left"
+            :class="activeTab === 'proxy' ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-2xs border border-slate-200/60 dark:border-slate-700' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50'"
+            @click="activeTab = 'proxy'"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="shrink-0" :style="activeTab === 'proxy' ? 'color: var(--primary)' : ''"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <span class="flex-1">网络代理出口</span>
+            <Badge :variant="proxyEnabled && proxyServer ? 'secondary' : 'outline'" class="h-5 px-1.5 text-[10px]">
+              {{ proxyEnabled && proxyServer ? '已启用' : '直连' }}
+            </Badge>
           </button>
 
           <button
@@ -628,6 +709,152 @@ defineExpose({ openUpdatePanel, onTabActive, handleCheckUpdate })
                 <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">不消耗打码平台点数，每次遇到拼图滑块直接弹出窗口，由人工手动滑动完成过码</p>
               </div>
             </div>
+          </div>
+        </div>
+
+        <!-- 2.5 网络代理出口 (Network Proxy) 卡片 -->
+        <div v-show="activeTab === 'all' || activeTab === 'proxy'" class="setting-card bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-5">
+          <div class="card-header flex items-center justify-between gap-4 pb-3.5 border-b border-slate-100 dark:border-slate-800">
+            <div class="min-w-0">
+              <h3 class="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="shrink-0" style="color: var(--primary)"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                <span>网络代理出口 (HTTP / SOCKS5)</span>
+              </h3>
+              <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                启用后，浏览器采集与大麦移动端详情将统一走该代理出口；办公网公共出口受限时可切换至自有合规网络线路。
+              </p>
+            </div>
+
+            <!-- 启用/直连开关（显式使用主题变量色，避免 Tailwind primary HSL 变量冲突） -->
+            <div class="flex items-center gap-2.5 shrink-0 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
+              <span
+                class="text-xs font-semibold transition-colors"
+                :style="proxyEnabled ? { color: 'var(--primary)' } : {}"
+                :class="proxyEnabled ? '' : 'text-slate-500 dark:text-slate-400'"
+              >
+                {{ proxyEnabled ? '已启用代理' : '当前直连' }}
+              </span>
+              <Switch
+                :checked="proxyEnabled"
+                :style="{ backgroundColor: proxyEnabled ? 'var(--primary)' : '#cbd5e1' }"
+                @update:checked="(val) => { proxyEnabled = Boolean(val) }"
+              />
+            </div>
+          </div>
+
+          <div class="space-y-4 w-full transition-opacity" :class="{ 'opacity-80': !proxyEnabled }">
+            <!-- 代理服务器地址 -->
+            <div class="space-y-1.5 w-full">
+              <div class="flex items-center justify-between h-5">
+                <label class="text-xs font-semibold text-slate-700 dark:text-slate-300">代理服务器地址</label>
+                <span class="text-[11px] text-slate-400 font-mono">支持 http:// · https:// · socks5://</span>
+              </div>
+              <Input
+                type="text"
+                v-model="proxyServer"
+                placeholder="例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
+                class="!h-9 !px-3 !text-xs font-mono placeholder:text-slate-400 w-full"
+              />
+            </div>
+
+            <!-- 用户名与密码双列：两侧标签容器统一 h-5 flex 对齐，确保输入框严格齐平 -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 w-full">
+              <div class="space-y-1.5 min-w-0">
+                <div class="flex items-center justify-between h-5">
+                  <label class="text-xs font-semibold text-slate-700 dark:text-slate-300">代理用户名（可选）</label>
+                </div>
+                <Input
+                  type="text"
+                  v-model="proxyUsername"
+                  placeholder="无需认证请留空"
+                  class="!h-9 !px-3 !text-xs placeholder:text-slate-400 w-full"
+                />
+              </div>
+
+              <div class="space-y-1.5 min-w-0">
+                <div class="flex items-center justify-between h-5">
+                  <label class="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <span>代理密码（可选）</span>
+                    <span
+                      v-if="proxyHasPassword"
+                      class="inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 rounded border border-emerald-200 dark:border-emerald-800 leading-none"
+                    >
+                      已保存
+                    </span>
+                  </label>
+                </div>
+                <div class="relative flex items-center w-full">
+                  <Input
+                    :type="showProxyPassword ? 'text' : 'password'"
+                    v-model="proxyPassword"
+                    :placeholder="proxyHasPassword ? '已保存密码（清空后保存可删除）' : '无需认证请留空'"
+                    class="!h-9 !pl-3 !pr-9 !text-xs placeholder:text-slate-400 w-full"
+                  />
+                  <button
+                    type="button"
+                    class="absolute inset-y-0 right-1.5 flex items-center justify-center w-7 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded cursor-pointer"
+                    :title="showProxyPassword ? '隐藏密码' : '显示密码'"
+                    @click="showProxyPassword = !showProxyPassword"
+                  >
+                    <svg v-if="showProxyPassword" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 代理连通性检测 Widget（与冰拓余额卡片保持统一视觉语言） -->
+          <div class="p-3.5 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-4">
+            <div class="flex items-center gap-3 min-w-0">
+              <div
+                class="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition-colors"
+                :class="
+                  testingProxy
+                    ? 'bg-sky-100 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400'
+                    : proxyTestResult
+                      ? (proxyTestResult.ok
+                        ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400'
+                        : 'bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400')
+                      : 'bg-slate-200/70 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                "
+              >
+                <svg v-if="proxyTestResult && proxyTestResult.ok" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                <svg v-else-if="proxyTestResult && !proxyTestResult.ok" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+                <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+              </div>
+              <div class="min-w-0">
+                <div class="text-[11px] font-medium text-slate-400">代理出口连通性检测（目标：大麦网）</div>
+                <div class="mt-0.5 text-xs leading-relaxed break-words">
+                  <template v-if="testingProxy">
+                    <span class="text-sky-600 dark:text-sky-400 font-medium">正在通过代理探测连通性，请稍候…</span>
+                  </template>
+                  <template v-else-if="proxyTestResult">
+                    <span
+                      class="font-semibold"
+                      :class="proxyTestResult.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'"
+                    >
+                      {{ proxyTestResult.message }}
+                    </span>
+                  </template>
+                  <template v-else>
+                    <span class="text-slate-500 dark:text-slate-400">填好地址后可先点右侧测试，确认通畅再点击「保存所有设置」。</span>
+                  </template>
+                </div>
+              </div>
+            </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-8 px-3.5 text-xs font-semibold gap-1.5 shrink-0 bg-white hover:bg-slate-100 border-slate-200 dark:bg-slate-900 dark:border-slate-700"
+              :disabled="testingProxy"
+              @click="runProxyTest"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" :class="{ 'icon-spin': testingProxy }"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
+              <span>{{ testingProxy ? '测试中…' : '测试连通性' }}</span>
+            </Button>
           </div>
         </div>
 

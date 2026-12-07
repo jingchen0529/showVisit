@@ -64,6 +64,7 @@ class PcDetailRetryableError(RuntimeError):
         content_type: str = "",
         response_url: str = "",
         body_chars: int = 0,
+        detail_summary: str = "",
     ) -> None:
         self.item_id = str(item_id)
         self.reason = str(reason or "unknown")
@@ -73,6 +74,7 @@ class PcDetailRetryableError(RuntimeError):
         self.content_type = str(content_type or "")
         self.response_url = str(response_url or "")
         self.body_chars = int(body_chars or 0)
+        self.detail_summary = str(detail_summary or "")
         super().__init__(
             "大麦 PC 详情通道暂时不可用 "
             f"reason={self.reason} item={self.item_id} "
@@ -80,7 +82,7 @@ class PcDetailRetryableError(RuntimeError):
         )
 
     def checkpoint_fields(self) -> dict[str, Any]:
-        return {
+        fields: dict[str, Any] = {
             "item_id": self.item_id,
             "reason": self.reason,
             "data_type": self.data_type,
@@ -90,6 +92,9 @@ class PcDetailRetryableError(RuntimeError):
             "response_url": self.response_url,
             "body_chars": self.body_chars,
         }
+        if self.detail_summary:
+            fields["summary"] = self.detail_summary
+        return fields
 
 
 class PcDetailSemanticError(DetailCompletenessError):
@@ -124,6 +129,7 @@ class BixiPunishError(PcDetailRetryableError):
         content_type: str = "",
         response_url: str = "",
         body_chars: int = 0,
+        detail_summary: str = "",
     ) -> None:
         super().__init__(
             item_id=item_id,
@@ -134,6 +140,7 @@ class BixiPunishError(PcDetailRetryableError):
             content_type=content_type,
             response_url=response_url,
             body_chars=body_chars,
+            detail_summary=detail_summary,
         )
 
 
@@ -160,6 +167,38 @@ def is_bixi_punish(body: str, content_type: str = "", response_url: str = "") ->
         and "action=deny" in lower
         and ("x5secdata" in lower or "window._config_" in lower or "/punish" in lower)
     )
+
+
+def summarize_bixi_payload(body: str, response_url: str = "") -> str:
+    """提取霸下风控页的非敏感结构特征，便于日志与断点诊断（绝不输出令牌）。"""
+    text = str(body or "")
+    lower = text.lower()
+    url_lower = str(response_url or "").lower()
+    parts: list[str] = []
+
+    action_match = re.search(
+        r"""["']?action["']?\s*[:=]\s*["']?([a-z0-9_-]{2,24})""",
+        lower,
+    )
+    if action_match:
+        parts.append(f"action={action_match.group(1)}")
+    elif "action=deny" in lower:
+        parts.append("action=deny")
+
+    if "rgv587_flag:sm" in lower or '"rgv587_flag":"sm"' in lower:
+        parts.append("rgv587_flag=sm")
+    if "bixi.alicdn.com/punish" in lower or "bixi.alicdn.com/punish" in url_lower:
+        parts.append("bixi_punish")
+    elif "/punish" in lower or "/punish" in url_lower:
+        parts.append("punish_page")
+
+    title_match = re.search(r"<title\b[^>]*>(.*?)</title>", text, re.I | re.S)
+    if title_match:
+        title = clean_text(title_match.group(1))
+        if title:
+            parts.append(f"title={title[:32]}")
+
+    return ",".join(parts) if parts else "bixi_html"
 
 
 def _response_host(url: str) -> str:
@@ -462,24 +501,96 @@ class _SubpageCircuitBreaker:
         if self._checkpoint_active and str(item_id or "") == self._checkpoint_item_id:
             self._clear_checkpoint()
 
+    def save_cancelled_progress(self, *, item_id: str = "") -> bool:
+        """任务在详情阶段被取消时保存剩余待处理列表（不覆盖冷却期取消的断点）。"""
+        if self._checkpoint_path is None or not self._pending_items:
+            return False
+        if self._checkpoint_active and self._last_error is not None:
+            # 冷却期内的 CancelledError 已在 recover() 中写盘，不重复覆盖其风控元数据。
+            return True
+        placeholder = PcDetailRetryableError(
+            item_id=str(item_id or self._pending_items[0].source_id or ""),
+            reason="cancelled",
+        )
+        return self._save_checkpoint(
+            state="cancelled",
+            error=placeholder,
+            request_label="cancelled",
+            resume_at=None,
+        )
+
+    def save_batch_paused_progress(
+        self,
+        *,
+        completed_count: int,
+        request_count: int,
+        max_requests: int,
+    ) -> bool:
+        """达到单批安全请求配额后优雅暂停，保存剩余待补项目断点（非异常）。"""
+        if self._checkpoint_path is None or not self._pending_items:
+            return False
+        placeholder = PcDetailRetryableError(
+            item_id=str(self._pending_items[0].source_id or ""),
+            reason="request_budget",
+            detail_summary=(
+                f"completed={completed_count},requests={request_count}/{max_requests}"
+            ),
+        )
+        return self._save_checkpoint(
+            state="batch_paused",
+            error=placeholder,
+            request_label="request_budget",
+            resume_at=None,
+        )
+
 
 class _SubpageRequestPacer:
-    """全局 subpage 请求节拍器，避免长档期项目形成突发流量。"""
+    """全局 subpage 请求节拍器，含单次抖动与周期性短休眠，避免长档期项目形成突发流量。"""
 
-    def __init__(self, interval_s: float) -> None:
+    def __init__(
+        self,
+        interval_s: float,
+        *,
+        rest_every: int = 0,
+        rest_min_s: float = 0.0,
+        rest_max_s: float = 0.0,
+    ) -> None:
         self.interval_s = max(0.0, float(interval_s))
         self.jitter_s = self.interval_s * 0.25
+        self.rest_every = max(0, int(rest_every))
+        low, high = sorted((max(0.0, float(rest_min_s)), max(0.0, float(rest_max_s))))
+        self.rest_min_s = low
+        self.rest_max_s = high
+        self._request_count = 0
         self._next_at = 0.0
 
+    @property
+    def request_count(self) -> int:
+        return self._request_count
+
     async def wait_turn(self) -> None:
-        if self.interval_s <= 0:
-            return
-        loop = asyncio.get_running_loop()
-        wait_s = self._next_at - loop.time()
-        if wait_s > 0:
-            await asyncio.sleep(wait_s)
-        jitter = random.uniform(0.0, self.jitter_s)
-        self._next_at = loop.time() + self.interval_s + jitter
+        if (
+            self.rest_every > 0
+            and self._request_count > 0
+            and self._request_count % self.rest_every == 0
+        ):
+            rest_s = random.uniform(self.rest_min_s, self.rest_max_s)
+            if rest_s > 0:
+                logger.info(
+                    "damai detail batch rest requests=%s wait=%.1fs",
+                    self._request_count,
+                    rest_s,
+                )
+                await asyncio.sleep(rest_s)
+                self._next_at = 0.0
+        if self.interval_s > 0:
+            loop = asyncio.get_running_loop()
+            wait_s = self._next_at - loop.time()
+            if wait_s > 0:
+                await asyncio.sleep(wait_s)
+            jitter = random.uniform(0.0, self.jitter_s)
+            self._next_at = loop.time() + self.interval_s + jitter
+        self._request_count += 1
 
 SUBPAGE_BASE = "https://detail.damai.cn/subpage"
 ITEM_PAGE = "https://detail.damai.cn/item.htm"
@@ -1492,15 +1603,17 @@ async def fetch_subpage(
     )
     risk_url = " ".join(part for part in (response_url, resolved_location) if part)
     if is_bixi_punish(text, content_type, risk_url):
+        summary = summarize_bixi_payload(text, risk_url)
         logger.warning(
             "subpage bixi punish item=%s dataType=%s dataId=%s status=%s "
-            "content_type=%s chars=%s",
+            "content_type=%s chars=%s summary=%s",
             item_id,
             data_type or "-",
             data_id or "-",
             status,
             content_type or "-",
             len(text),
+            summary,
         )
         raise BixiPunishError(
             item_id=item_id,
@@ -1510,6 +1623,7 @@ async def fetch_subpage(
             content_type=content_type,
             response_url=response_location or response_url,
             body_chars=len(text),
+            detail_summary=summary,
         )
 
     def retryable_error(reason: str) -> PcDetailRetryableError:
@@ -1686,15 +1800,21 @@ async def _fetch_subpage_with_retry(
                 "大麦 PC 详情内容不匹配 "
                 f"item={item_id} label={request_label}"
             )
+            payload_keys = (
+                ",".join(sorted(str(k) for k in data.keys())[:8])
+                if isinstance(data, dict)
+                else "-"
+            )
             logger.warning(
                 "subpage semantic mismatch item=%s label=%s dataType=%s dataId=%s "
-                "attempt=%s/%s",
+                "attempt=%s/%s keys=%s",
                 item_id,
                 request_label,
                 data_type or "-",
                 data_id or "-",
                 attempt,
                 total,
+                payload_keys or "-",
             )
         if attempt < total:
             retry_in = max(0.0, retry_delay_s)
@@ -1803,6 +1923,7 @@ async def fetch_item_static(
         risk_url = " ".join(part for part in (response_url, resolved_location) if part)
         error: PcDetailRetryableError | None = None
         if is_bixi_punish(html, content_type, risk_url):
+            summary = summarize_bixi_payload(html, risk_url)
             error = BixiPunishError(
                 item_id=item_id,
                 data_type="item_static",
@@ -1810,13 +1931,15 @@ async def fetch_item_static(
                 content_type=content_type,
                 response_url=response_location or response_url,
                 body_chars=len(html),
+                detail_summary=summary,
             )
             logger.warning(
-                "item.htm bixi punish item=%s status=%s content_type=%s chars=%s",
+                "item.htm bixi punish item=%s status=%s content_type=%s chars=%s summary=%s",
                 item_id,
                 status,
                 content_type or "-",
                 len(html),
+                summary,
             )
         elif request_error is not None:
             error = PcDetailRetryableError(
@@ -2262,12 +2385,15 @@ async def _fetch_mobile_detail_with_retry(
     *,
     attempts: int = 3,
     retry_delay_s: float = 2.0,
+    proxy: str = "",
 ) -> dict[str, Any] | None:
     """固定 2 秒间隔重试移动端详情；失败由批处理跳过当前项目。"""
     total = max(1, int(attempts))
     last_error: Exception | None = None
     for attempt in range(1, total + 1):
         try:
+            if proxy:
+                return await fetch_mobile_item_detail(item_id, proxy=proxy)
             return await fetch_mobile_item_detail(item_id)
         except Exception as exc:  # noqa: BLE001
             last_error = exc
@@ -2303,6 +2429,7 @@ async def enrich_item_mobile_detail(
     *,
     request_attempts: int = 3,
     retry_delay_s: float = 2.0,
+    proxy: str = "",
 ) -> RawShowItem:
     """用官方大麦移动端 MTop 补全 PC 详情不可用的项目。"""
     item_id = str(item.source_id or "").strip()
@@ -2312,10 +2439,15 @@ async def enrich_item_mobile_detail(
     if not item_id:
         raise DetailCompletenessError("大麦移动端详情缺少可用项目编号")
 
+    retry_kwargs: dict[str, Any] = {
+        "attempts": request_attempts,
+        "retry_delay_s": retry_delay_s,
+    }
+    if proxy:
+        retry_kwargs["proxy"] = proxy
     payload = await _fetch_mobile_detail_with_retry(
         item_id,
-        attempts=request_attempts,
-        retry_delay_s=retry_delay_s,
+        **retry_kwargs,
     )
     if not payload:
         raise DetailCompletenessError(
@@ -2374,6 +2506,11 @@ async def enrich_items_detail(
     punish_retry_cooldown_min_s: float = 240.0,
     punish_retry_cooldown_max_s: float = 360.0,
     punish_max_cooldowns: int = 2,
+    batch_rest_every: int = 0,
+    batch_rest_min_s: float = 0.0,
+    batch_rest_max_s: float = 0.0,
+    max_requests: int = 0,
+    proxy: str = "",
     checkpoint_path: str | Path | None = None,
     on_item: Callable[[RawShowItem], Awaitable[None] | None] | None = None,
 ) -> list[RawShowItem]:
@@ -2384,7 +2521,12 @@ async def enrich_items_detail(
     out: list[RawShowItem] = []
     total = len(items)
     skipped = 0
-    pacer = _SubpageRequestPacer(delay_s)
+    pacer = _SubpageRequestPacer(
+        delay_s,
+        rest_every=batch_rest_every,
+        rest_min_s=batch_rest_min_s,
+        rest_max_s=batch_rest_max_s,
+    )
     circuit_breaker = _SubpageCircuitBreaker(
         cooldown_min_s=punish_cooldown_min_s,
         cooldown_max_s=punish_cooldown_max_s,
@@ -2394,6 +2536,21 @@ async def enrich_items_detail(
         checkpoint_path=checkpoint_path,
     )
     for idx, item in enumerate(items, 1):
+        if max_requests > 0 and idx > 1 and pacer.request_count >= max_requests:
+            circuit_breaker.set_batch_progress(idx, items)
+            circuit_breaker.save_batch_paused_progress(
+                completed_count=len(out),
+                request_count=pacer.request_count,
+                max_requests=max_requests,
+            )
+            logger.info(
+                "damai detail request budget reached completed=%s requests=%s/%s remaining=%s",
+                len(out),
+                pacer.request_count,
+                max_requests,
+                total - idx + 1,
+            )
+            break
         circuit_breaker.set_batch_progress(idx, items)
         logger.info("damai detail processing %s/%s id=%s", idx, total, item.source_id)
         try:
@@ -2409,6 +2566,9 @@ async def enrich_items_detail(
                 retry_delay_s=retry_delay_s,
                 max_retry_delay_s=max_retry_delay_s,
             )
+        except asyncio.CancelledError:
+            circuit_breaker.save_cancelled_progress(item_id=str(item.source_id or ""))
+            raise
         except PcDetailNoPriceError as no_price_error:
             fallback_reason = (
                 "pc_app_only"
@@ -2422,10 +2582,15 @@ async def enrich_items_detail(
                 fallback_reason,
             )
             try:
+                mobile_kwargs: dict[str, Any] = {
+                    "request_attempts": request_attempts,
+                    "retry_delay_s": retry_delay_s,
+                }
+                if proxy:
+                    mobile_kwargs["proxy"] = proxy
                 enriched = await enrich_item_mobile_detail(
                     item,
-                    request_attempts=request_attempts,
-                    retry_delay_s=retry_delay_s,
+                    **mobile_kwargs,
                 )
             except Exception as mobile_error:  # noqa: BLE001
                 pc_detail = getattr(no_price_error, "detail", None)
@@ -2488,8 +2653,30 @@ async def enrich_items_detail(
         circuit_breaker.mark_item_persisted(str(enriched.source_id or ""))
         if idx == 1 or idx == total or idx % 10 == 0:
             logger.info("damai detail progress %s/%s id=%s", idx, total, item.source_id)
+        if max_requests > 0 and pacer.request_count >= max_requests and idx < total:
+            circuit_breaker.set_batch_progress(idx + 1, items)
+            circuit_breaker.save_batch_paused_progress(
+                completed_count=len(out),
+                request_count=pacer.request_count,
+                max_requests=max_requests,
+            )
+            logger.info(
+                "damai detail request budget reached completed=%s requests=%s/%s remaining=%s",
+                len(out),
+                pacer.request_count,
+                max_requests,
+                total - idx,
+            )
+            break
         if delay_s > 0 and idx < total:
-            await asyncio.sleep(delay_s)
+            try:
+                await asyncio.sleep(delay_s)
+            except asyncio.CancelledError:
+                circuit_breaker.set_batch_progress(idx + 1, items)
+                circuit_breaker.save_cancelled_progress(
+                    item_id=str(items[idx].source_id or "")
+                )
+                raise
     logger.info(
         "damai detail batch done success=%s skipped=%s total=%s",
         len(out),

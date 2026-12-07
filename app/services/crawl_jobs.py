@@ -25,7 +25,7 @@ from typing import Any, Optional
 from app.core.clock import utc_now
 from app.core.config import AppConfig, load_config
 from app.models import CrawlJob, CrawlResult
-from app.services.crawl import run_crawl
+from app.services.crawl import _partial_result_sink, run_crawl
 from app.utils.logging import get_logger
 from app.utils.task_log_translation import translate_task_error, translate_task_log
 
@@ -207,6 +207,11 @@ class JobRecord:
                 "subcategory": getattr(self.job, "subcategory", ""),
                 "max_pages": self.job.max_pages,
                 "enrich_detail": bool(getattr(self.job, "enrich_detail", True)),
+                "mode": getattr(self.job, "mode", "full"),
+                "incremental_detail": bool(getattr(self.job, "incremental_detail", True)),
+                "detail_batch_limit": int(getattr(self.job, "detail_batch_limit", 0) or 0),
+                "detail_max_requests": getattr(self.job, "detail_max_requests", None),
+                "pace_profile": getattr(self.job, "pace_profile", ""),
             },
             "created_at": self.created_at.isoformat() + "Z",
             "started_at": (self.started_at.isoformat() + "Z") if self.started_at else None,
@@ -295,19 +300,44 @@ class CrawlJobManager:
 
             cfg = config or load_config()
             record = JobRecord(id=uuid.uuid4().hex, job=job)
-            cities = "、".join(job.cities) if job.cities else "-"
-            pages_label = "全部" if not job.max_pages or job.max_pages <= 0 else str(job.max_pages)
-            category_label = job.category or "全部分类"
-            subcategory_label = getattr(job, "subcategory", "") or ""
-            category_label = (
-                f"{category_label}/{subcategory_label}" if subcategory_label else category_label
-            )
-            detail_label = "开" if getattr(job, "enrich_detail", True) else "关"
-            record.append_log(
-                "INFO",
-                f"任务已提交：任务编号 {record.id[:8]}，城市 {cities}，"
-                f"分类 {category_label}，页数 {pages_label}，详情补全 {detail_label}",
-            )
+            mode = str(getattr(job, "mode", "full") or "full").strip().lower()
+            if mode == "resume_detail":
+                batch_limit = int(getattr(job, "detail_batch_limit", 0) or 0)
+                max_requests = getattr(job, "detail_max_requests", None)
+                limit_parts = []
+                if max_requests is not None and int(max_requests) > 0:
+                    limit_parts.append(f"请求配额 {int(max_requests)} 次")
+                elif max_requests == 0:
+                    limit_parts.append("请求配额 不限")
+                if batch_limit > 0:
+                    limit_parts.append(f"最多 {batch_limit} 个项目")
+                limit_text = " / ".join(limit_parts) if limit_parts else "按档位默认配额"
+                pace_val = str(getattr(job, "pace_profile", "") or "safe")
+                pace_labels = {
+                    "safe": "超稳防封控",
+                    "gentle": "稳妥",
+                    "standard": "标准",
+                }
+                pace_label = pace_labels.get(pace_val, pace_val)
+                record.append_log(
+                    "INFO",
+                    f"断点续采任务已提交：任务编号 {record.id[:8]}，大麦网待补详情续跑，"
+                    f"{limit_text}，采集节拍 {pace_label}",
+                )
+            else:
+                cities = "、".join(job.cities) if job.cities else "-"
+                pages_label = "全部" if not job.max_pages or job.max_pages <= 0 else str(job.max_pages)
+                category_label = job.category or "全部分类"
+                subcategory_label = getattr(job, "subcategory", "") or ""
+                category_label = (
+                    f"{category_label}/{subcategory_label}" if subcategory_label else category_label
+                )
+                detail_label = "开" if getattr(job, "enrich_detail", True) else "关"
+                record.append_log(
+                    "INFO",
+                    f"任务已提交：任务编号 {record.id[:8]}，城市 {cities}，"
+                    f"分类 {category_label}，页数 {pages_label}，详情补全 {detail_label}",
+                )
             self._jobs[record.id] = record
             self._active_id = record.id
             self._trim_completed_history()
@@ -370,6 +400,8 @@ class CrawlJobManager:
             if lg.level == logging.NOTSET or lg.level > logging.INFO:
                 lg.setLevel(logging.INFO)
         root.addHandler(handler)
+        partial_sink: list[CrawlResult] = []
+        sink_token = _partial_result_sink.set(partial_sink)
         try:
             result = await run_crawl(record.job, config)
             record.result = result
@@ -442,7 +474,23 @@ class CrawlJobManager:
         except asyncio.CancelledError:
             record.state = JobState.CANCELLED
             record.error = "任务已取消"
-            record.append_log("WARN", "任务已取消")
+            if partial_sink:
+                cancelled_result = partial_sink[-1]
+                record.result = cancelled_result
+                visible_count, hidden_count = _result_ledger_counts(cancelled_result)
+                stock_text = _stock_summary(cancelled_result)
+                stock_suffix = f"；{stock_text}" if stock_text else ""
+                if cancelled_result.raw_count > 0 or cancelled_result.show_count > 0:
+                    record.append_log(
+                        "WARN",
+                        f"任务已取消（已保留落库数据：入库 {cancelled_result.show_count} 条、"
+                        f"台账可见 {visible_count} 条、隐藏{_LEDGER_HIDDEN_LABEL} {hidden_count} 条 / "
+                        f"原始 {cancelled_result.raw_count} 条{stock_suffix}）",
+                    )
+                else:
+                    record.append_log("WARN", "任务已取消")
+            else:
+                record.append_log("WARN", "任务已取消")
             logger.info("crawl job cancelled id=%s", record.id)
             raise
         except Exception as exc:  # noqa: BLE001
@@ -451,6 +499,7 @@ class CrawlJobManager:
             record.append_log("ERROR", f"任务异常中断：{record.error}")
             logger.exception("crawl job failed id=%s: %s", record.id, exc)
         finally:
+            _partial_result_sink.reset(sink_token)
             root.removeHandler(handler)
             for lg, prev in touched:
                 lg.setLevel(prev)

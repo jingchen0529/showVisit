@@ -126,6 +126,8 @@ const filters = reactive({
   // 打开「今天确认过」时置为今天，用来看今天这轮重采碰到了哪些历史演出。
   confirmedFrom: '',
   confirmedTo: '',
+  // 仅看已落库列表但尚未完成详情补全的项目（detail_pending=true）
+  detailPendingOnly: false,
 })
 
 // 「今天确认过」开关：与采集日期区间取交集，不改变台账里数据的日期归属
@@ -135,6 +137,7 @@ const confirmedTodayActive = computed(
 
 // 打开开关前的采集日期区间，关掉时原样还回去
 let dateRangeBeforeConfirmed = null
+let dateRangeBeforePending = null
 
 function toggleConfirmedToday() {
   if (confirmedTodayActive.value) {
@@ -148,11 +151,46 @@ function toggleConfirmedToday() {
   } else {
     // 要看的是「今天确认过的所有演出」，包含前几天首采的老数据，
     // 所以同时把采集日期放开成不限；关掉开关再还原。
+    if (filters.detailPendingOnly) {
+      filters.detailPendingOnly = false
+      if (dateRangeBeforePending) {
+        filters.dateFrom = dateRangeBeforePending.from
+        filters.dateTo = dateRangeBeforePending.to
+        dateRangeBeforePending = null
+      }
+    }
     dateRangeBeforeConfirmed = { from: filters.dateFrom, to: filters.dateTo }
     filters.dateFrom = ''
     filters.dateTo = ''
     filters.confirmedFrom = todayString
     filters.confirmedTo = todayString
+  }
+  syncDraftFromFilters()
+  doSearch()
+}
+
+function toggleDetailPending() {
+  if (filters.detailPendingOnly) {
+    filters.detailPendingOnly = false
+    if (dateRangeBeforePending) {
+      filters.dateFrom = dateRangeBeforePending.from
+      filters.dateTo = dateRangeBeforePending.to
+      dateRangeBeforePending = null
+    }
+  } else {
+    if (confirmedTodayActive.value) {
+      filters.confirmedFrom = ''
+      filters.confirmedTo = ''
+      if (dateRangeBeforeConfirmed) {
+        filters.dateFrom = dateRangeBeforeConfirmed.from
+        filters.dateTo = dateRangeBeforeConfirmed.to
+        dateRangeBeforeConfirmed = null
+      }
+    }
+    dateRangeBeforePending = { from: filters.dateFrom, to: filters.dateTo }
+    filters.dateFrom = ''
+    filters.dateTo = ''
+    filters.detailPendingOnly = true
   }
   syncDraftFromFilters()
   doSearch()
@@ -194,6 +232,7 @@ function applyDateRange(from, to) {
   filters.dateTo = to
   // 用户自己重新选过采集日期，就别再拿开关打开前的旧区间覆盖他
   dateRangeBeforeConfirmed = null
+  dateRangeBeforePending = null
   syncDraftFromFilters()
   isDatePickerOpen.value = false
   doSearch()
@@ -780,6 +819,7 @@ function buildQueryParams() {
   if (filters.dateTo) p.date_to = filters.dateTo
   if (filters.confirmedFrom) p.confirmed_from = filters.confirmedFrom
   if (filters.confirmedTo) p.confirmed_to = filters.confirmedTo
+  if (filters.detailPendingOnly) p.detail_pending = true
   return p
 }
 
@@ -826,7 +866,9 @@ function resetFilters() {
   filters.dateTo = todayString
   filters.confirmedFrom = ''
   filters.confirmedTo = ''
+  filters.detailPendingOnly = false
   dateRangeBeforeConfirmed = null
+  dateRangeBeforePending = null
   syncDraftFromFilters()
   page.value = 1
   fetchShows()
@@ -1049,6 +1091,7 @@ async function executeClear(scope) {
     // 确认日期也要带上：否则「今天确认过」筛出 20 条，清除却按更宽的条件删
     if (filters.confirmedFrom) payload.confirmed_from = filters.confirmedFrom
     if (filters.confirmedTo) payload.confirmed_to = filters.confirmedTo
+    if (filters.detailPendingOnly) payload.detail_pending = true
   }
 
   try {
@@ -1084,6 +1127,7 @@ async function executeExport(scope) {
     if (filters.dateTo) p.date_to = filters.dateTo
     if (filters.confirmedFrom) p.confirmed_from = filters.confirmedFrom
     if (filters.confirmedTo) p.confirmed_to = filters.confirmedTo
+    if (filters.detailPendingOnly) p.detail_pending = true
   }
 
   const url = api.exportUrl('xlsx', p)
@@ -1375,6 +1419,19 @@ defineExpose({ refresh, fetchShows, loadFacets })
             <span>今天确认过</span>
           </button>
 
+          <!-- 待补详情筛选：快速查看列表已入库但详情尚未补全的项目 -->
+          <button
+            type="button"
+            class="h-8 px-2.5 rounded-xl border font-medium text-xs flex items-center gap-1.5 transition-all cursor-pointer shrink-0"
+            :class="filters.detailPendingOnly
+              ? 'border-amber-500 bg-amber-50 text-amber-700 font-semibold'
+              : 'border-slate-200 bg-white text-slate-700 hover:border-amber-400'"
+            title="只看已入库列表但详情尚未补全的项目（可在数据采集页一键续采）"
+            @click="toggleDetailPending"
+          >
+            <span>待补详情</span>
+          </button>
+
           <!-- 1. 城市 下拉选择 + 模糊搜索 -->
           <div class="shrink-0">
             <Popover v-model:open="isCityDropdownOpen">
@@ -1608,6 +1665,20 @@ defineExpose({ refresh, fetchShows, loadFacets })
                 <span v-else class="poster-empty text-slate-300">—</span>
               </template>
 
+              <!-- 原名称：若项目尚未完成详情补全，附加清晰「待补详情」徽标 -->
+              <template v-else-if="col.key === 'title'">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span>{{ cellValue(row, col.key, rowIndex + 1) }}</span>
+                  <span
+                    v-if="row.extras?.detail_pending"
+                    class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 shrink-0"
+                    title="仅采集了列表摘要，尚未补全完整场次与票档；可在「数据采集」页继续补全详情"
+                  >
+                    待补详情
+                  </span>
+                </div>
+              </template>
+
               <!-- 状态 Badge：演出状态 -->
               <template v-else-if="col.key === 'status'">
                 <span
@@ -1625,6 +1696,13 @@ defineExpose({ refresh, fetchShows, loadFacets })
                     }"
                   ></span>
                   <span>{{ row.perf_state }}</span>
+                </span>
+                <span
+                  v-else-if="row.extras?.detail_pending"
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200"
+                  title="列表项尚未补全具体场次时间，可在「数据采集」页续补详情"
+                >
+                  待补详情
                 </span>
                 <span v-else class="text-slate-300">-</span>
               </template>

@@ -357,6 +357,39 @@ function selectCity(city) {
 
 // 执行参数：采集页数上限 (空字符串 = 全量)
 const maxPagesInput = ref('10')
+// 大麦防风控参数：增量跳过（跳过 24h 内已完整老项目）、超稳低频节拍、按真实 HTTP 请求配额安全分批
+const incrementalDetail = ref(true)
+const paceProfile = ref('safe')
+const detailMaxRequestsInput = ref('45')
+
+// 大麦待补全详情断点概况（来自 GET /api/crawl/pending）
+const pendingDamai = ref({
+  pending_count: 0,
+  checkpoint_count: 0,
+  db_pending_count: 0,
+  state: '',
+  deferred: false,
+  resume_after: null,
+  updated_at: null,
+  last_block_summary: '',
+  cities: [],
+})
+const resumeMaxRequests = ref('45')
+const resumingPending = ref(false)
+
+const includesDamai = computed(() => selectedPlatforms.value.includes('damai'))
+const hasPendingDamai = computed(() => Number(pendingDamai.value?.pending_count || 0) > 0)
+const pendingCooldownLabel = computed(() => {
+  const raw = pendingDamai.value?.resume_after
+  if (!raw) return ''
+  try {
+    const d = new Date(raw)
+    if (Number.isNaN(d.getTime())) return String(raw)
+    return d.toLocaleTimeString('zh-CN', { hour12: false })
+  } catch {
+    return String(raw)
+  }
+})
 
 // 冰拓凭据检查状态
 const bingtuoStatus = ref({ hasCredentials: false, username: '' })
@@ -730,6 +763,17 @@ const computedSuccessRate = computed(() => {
   return ((succ / finished.length) * 100).toFixed(1)
 })
 
+async function refreshPending() {
+  try {
+    const data = await api.pendingCrawl()
+    if (data && data.damai) {
+      pendingDamai.value = data.damai
+    }
+  } catch {
+    // 兼容旧后端（未提供 /api/crawl/pending 时静默忽略）
+  }
+}
+
 async function refreshTotal() {
   try {
     const data = await api.getStats()
@@ -789,6 +833,7 @@ async function refreshJobs() {
       ['succeeded', 'partial', 'failed', 'cancelled'].includes(j.state)
     ) {
       refreshBingtuoBalance()
+      refreshPending()
     }
     if (isFirstLoad && j) {
       lastNotifiedJobIdState = `${j.id}:${j.state}`
@@ -829,7 +874,15 @@ async function startCrawl() {
       siteId: selectedShowstartSiteId.value,
       showstartDate: showstartDate.value,
       maxPages: maxPagesInput.value,
-      headed: true
+      headed: true,
+      ...(includesDamai.value
+        ? {
+            incrementalDetail: incrementalDetail.value,
+            detailBatchLimit: '',
+            detailMaxRequests: detailMaxRequestsInput.value,
+            paceProfile: paceProfile.value,
+          }
+        : {}),
     })
     const submittedJob = await api.startCrawl(payload)
     // 提交接口已返回新任务及首批日志，立即切换，不等待下一轮轮询。
@@ -847,10 +900,44 @@ async function startCrawl() {
           : ''
     toast.success(`已启动采集（${hint}${categoryHint} · 最多 ${payload.max_pages || '全部'} 页/城）`)
     await refreshJobs()
+    refreshPending()
   } catch (e) {
     submitError.value = e.message || '启动采集失败'
   } finally {
     starting.value = false
+  }
+}
+
+async function resumePendingDetail() {
+  if (resumingPending.value || isCrawling.value) return
+  resumingPending.value = true
+  submitError.value = ''
+  try {
+    const maxReq = resumeMaxRequests.value === '' ? 0 : Number(resumeMaxRequests.value)
+    const normalizedMaxReq = Number.isFinite(maxReq) && maxReq >= 0 ? maxReq : 45
+    const submittedJob = await api.resumePendingCrawl({
+      batch_limit: 0,
+      max_requests: normalizedMaxReq,
+      pace_profile: paceProfile.value || 'safe',
+      headed: true,
+    })
+    activateJobRecord(submittedJob)
+    liveJob.value = submittedJob
+    selectedJobId.value = submittedJob.id
+    jobs.value = [submittedJob, ...jobs.value.filter(job => job.id !== submittedJob.id)]
+    toast.success(
+      normalizedMaxReq > 0
+        ? `已启动大麦详情续采（本批安全请求配额 ${normalizedMaxReq} 次，100% 逐场精确）`
+        : '已启动大麦详情续采（本批请求配额不限，100% 逐场精确）'
+    )
+    await refreshJobs()
+    refreshPending()
+  } catch (e) {
+    const msg = e.message || '启动断点续采失败'
+    submitError.value = msg
+    toast.error(msg)
+  } finally {
+    resumingPending.value = false
   }
 }
 
@@ -861,6 +948,7 @@ async function stopCrawl() {
     await api.cancelCrawl(j.id)
     toast.warn('已成功发出停止采集指令')
     await refreshJobs()
+    refreshPending()
   } catch (e) {
     submitError.value = e.message || '取消失败'
   }
@@ -969,9 +1057,11 @@ onMounted(() => {
   loadShowstartOptions()
   refreshTotal()
   refreshJobs()
+  refreshPending()
   pollTimer = setInterval(() => {
     refreshTotal()
     refreshJobs()
+    refreshPending()
   }, 2500)
 })
 
@@ -1103,6 +1193,96 @@ defineExpose({
           </button>
 
         </div>
+      </div>
+    </div>
+
+    <!-- 1.5 大麦断点续采提示横幅（库内或断点存在未补全详情的大麦项目时自动浮现） -->
+    <div
+      v-if="hasPendingDamai"
+      class="w-full shrink-0 rounded-2xl border border-amber-200 bg-amber-50/90 px-5 py-4 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+    >
+      <div class="flex items-start gap-3.5 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/60 flex items-center justify-center shrink-0 mt-0.5">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="10" y1="15" x2="10" y2="9"/><line x1="14" y1="15" x2="14" y2="9"/></svg>
+        </div>
+        <div class="space-y-1 min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span
+              class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border"
+              :class="
+                pendingDamai.state === 'batch_paused'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : pendingDamai.state === 'suspended'
+                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                    : 'bg-amber-500/15 text-amber-800 border-amber-300/70'
+              "
+            >
+              {{
+                pendingDamai.state === 'batch_paused'
+                  ? '安全配额已停批'
+                  : pendingDamai.state === 'suspended'
+                    ? '上次触发风控'
+                    : '断点可续采'
+              }}
+            </span>
+            <span class="text-sm font-bold text-slate-900">
+              发现 {{ pendingDamai.pending_count }} 个待补全详情的大麦项目
+            </span>
+            <span
+              v-if="pendingDamai.deferred && pendingCooldownLabel"
+              class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-rose-100 text-rose-700 border border-rose-200"
+            >
+              风控冷却中 · 预计 {{ pendingCooldownLabel }} 解除
+            </span>
+            <span
+              v-else-if="pendingDamai.state === 'suspended' && pendingDamai.last_block_summary"
+              class="px-2 py-0.5 rounded-md text-[11px] font-mono bg-rose-50 text-rose-700 border border-rose-200"
+            >
+              {{ pendingDamai.last_block_summary }}
+            </span>
+            <span
+              v-if="pendingDamai.cities && pendingDamai.cities.length"
+              class="text-xs text-slate-500"
+            >
+              涉及城市：{{ pendingDamai.cities.slice(0, 6).join('、') }}{{ pendingDamai.cities.length > 6 ? ' 等' : '' }}
+            </span>
+          </div>
+          <p class="text-xs text-slate-600 leading-relaxed">
+            <template v-if="pendingDamai.state === 'suspended'">
+              前批已入库数据安全保留（可在「数据查询」点「待补详情」查看）。实测触发封控后短冷却不易恢复，建议静置 15~30 分钟或在「系统设置 → 网络代理出口」切换合规线路后再继续。
+            </template>
+            <template v-else-if="pendingDamai.state === 'batch_paused'">
+              前批项目已 100% 逐场精确落库并自动停批保断点。建议休整 3~5 分钟后点击右侧按安全请求配额继续下一批。
+            </template>
+            <template v-else>
+              这些项目的列表数据已安全入库（可在「数据查询」页点「待补详情」筛选，老项目点「今天确认过」查看）。点击右侧按钮可直接跳过列表，按超稳节拍分批续补剩余详情。
+            </template>
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div class="flex items-center gap-1 bg-white p-1 rounded-xl border border-amber-200/90 shadow-sm">
+          <Button
+            v-for="opt in [{ label: '35次', value: '35' }, { label: '45次', value: '45' }, { label: '60次', value: '60' }, { label: '不限', value: '' }]"
+            :key="'resume-' + opt.label"
+            type="button"
+            variant="ghost"
+            class="h-7 px-2.5 rounded-lg text-xs font-semibold cursor-pointer"
+            :class="resumeMaxRequests === opt.value ? 'bg-amber-600 text-white font-bold shadow-sm hover:bg-amber-600 hover:text-white' : 'text-slate-600 hover:text-slate-900 hover:bg-amber-50'"
+            @click="resumeMaxRequests = opt.value"
+          >
+            {{ opt.label }}
+          </Button>
+        </div>
+        <Button
+          type="button"
+          class="h-9 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          :disabled="isCrawling || resumingPending || pendingDamai.deferred"
+          @click="resumePendingDetail"
+        >
+          {{ resumingPending ? '正在启动续采…' : (pendingDamai.deferred ? '冷却中请稍候' : '继续补全下一批详情') }}
+        </Button>
       </div>
     </div>
 
@@ -1504,10 +1684,10 @@ defineExpose({
             </div>
 
             <!-- 参数配置区 -->
-            <div class="grid grid-cols-1 gap-3 mb-3">
+            <div class="grid grid-cols-1 gap-3 mb-4">
 
-              <!-- 左卡片: 采集页数上限 -->
-              <div class="bg-slate-50/80 rounded-xl py-2 px-3.5 border border-slate-200/60 flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
+              <!-- 采集页数上限 -->
+              <div class="bg-slate-50/80 rounded-xl py-2.5 px-4 border border-slate-200/70 flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
                 <span class="text-xs font-bold text-slate-700 shrink-0 flex items-center gap-1.5">
                   <span class="w-1.5 h-1.5 rounded-full" :style="{ backgroundColor: 'var(--primary)' }"></span>
                   页数上限
@@ -1521,18 +1701,18 @@ defineExpose({
                       min="1"
                       max="9999"
                       placeholder="全量"
-                      class="w-full bg-white border border-slate-200 text-slate-800 font-semibold text-xs rounded-lg px-2.5 py-1 outline-none focus:border-[var(--primary)] focus:bg-white transition-all pr-7 text-center shadow-2xs h-7.5"
+                      class="w-full bg-white border border-slate-200 text-slate-800 font-semibold !text-xs rounded-lg !px-2.5 !pr-7 text-center shadow-sm !h-8"
                     />
                     <span class="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-medium text-slate-400 pointer-events-none">页</span>
                   </div>
 
                   <!-- 快捷 preset 按钮 -->
-                  <div class="flex items-center gap-0.5 bg-slate-200/50 p-0.5 rounded-lg shrink-0 border border-slate-200/60">
+                  <div class="flex items-center gap-1 bg-slate-200/60 p-1 rounded-lg shrink-0 border border-slate-200/70">
                     <Button
                       type="button"
                       variant="ghost"
-                      class="h-6.5 px-2 rounded-md text-[11px] font-semibold transition-all cursor-pointer text-center"
-                      :class="maxPagesInput === '' ? 'text-white font-bold shadow-2xs' : 'text-slate-500 hover:text-slate-800'"
+                      class="h-7 px-2.5 rounded-md text-xs font-semibold transition-all cursor-pointer text-center"
+                      :class="maxPagesInput === '' ? 'text-white font-bold shadow-sm hover:opacity-95' : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'"
                       :style="maxPagesInput === '' ? { backgroundColor: 'var(--primary)' } : {}"
                       @click="maxPagesInput = ''"
                     >
@@ -1541,8 +1721,8 @@ defineExpose({
                     <Button
                       type="button"
                       variant="ghost"
-                      class="h-6.5 px-2 rounded-md text-[11px] font-semibold transition-all cursor-pointer text-center"
-                      :class="maxPagesInput === '3' ? 'text-white font-bold shadow-2xs' : 'text-slate-500 hover:text-slate-800'"
+                      class="h-7 px-2.5 rounded-md text-xs font-semibold transition-all cursor-pointer text-center"
+                      :class="maxPagesInput === '3' ? 'text-white font-bold shadow-sm hover:opacity-95' : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'"
                       :style="maxPagesInput === '3' ? { backgroundColor: 'var(--primary)' } : {}"
                       @click="maxPagesInput = '3'"
                     >
@@ -1551,8 +1731,8 @@ defineExpose({
                     <Button
                       type="button"
                       variant="ghost"
-                      class="h-6.5 px-2 rounded-md text-[11px] font-semibold transition-all cursor-pointer text-center"
-                      :class="maxPagesInput === '10' ? 'text-white font-bold shadow-2xs' : 'text-slate-500 hover:text-slate-800'"
+                      class="h-7 px-2.5 rounded-md text-xs font-semibold transition-all cursor-pointer text-center"
+                      :class="maxPagesInput === '10' ? 'text-white font-bold shadow-sm hover:opacity-95' : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'"
                       :style="maxPagesInput === '10' ? { backgroundColor: 'var(--primary)' } : {}"
                       @click="maxPagesInput = '10'"
                     >
@@ -1561,14 +1741,119 @@ defineExpose({
                     <Button
                       type="button"
                       variant="ghost"
-                      class="h-6.5 px-2 rounded-md text-[11px] font-semibold transition-all cursor-pointer text-center"
-                      :class="maxPagesInput === '50' ? 'text-white font-bold shadow-2xs' : 'text-slate-500 hover:text-slate-800'"
+                      class="h-7 px-2.5 rounded-md text-xs font-semibold transition-all cursor-pointer text-center"
+                      :class="maxPagesInput === '50' ? 'text-white font-bold shadow-sm hover:opacity-95' : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'"
                       :style="maxPagesInput === '50' ? { backgroundColor: 'var(--primary)' } : {}"
                       @click="maxPagesInput = '50'"
                     >
                       50页
                     </Button>
                   </div>
+                </div>
+              </div>
+
+              <!-- 大麦防风控与增量分批参数（含大麦平台时显示） -->
+              <div v-if="includesDamai" class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                <!-- 详情增量跳过策略 -->
+                <div class="bg-slate-50/80 rounded-xl py-2.5 px-4 border border-slate-200/70 flex items-center justify-between gap-3">
+                  <div class="flex flex-col min-w-0">
+                    <span class="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                      <span class="w-1.5 h-1.5 rounded-full shrink-0" :style="{ backgroundColor: 'var(--primary)' }"></span>
+                      <span>大麦详情策略</span>
+                    </span>
+                    <span class="text-[11px] text-slate-400 mt-0.5 truncate">跳过 24 小时内库内已完整且无变化的老项目</span>
+                  </div>
+                  <div class="flex items-center gap-1 bg-slate-200/60 p-1 rounded-lg shrink-0 border border-slate-200/70">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      class="h-7 px-2.5 rounded-md text-xs font-semibold cursor-pointer"
+                      :class="incrementalDetail ? 'text-white font-bold shadow-sm hover:opacity-95' : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'"
+                      :style="incrementalDetail ? { backgroundColor: 'var(--primary)' } : {}"
+                      @click="incrementalDetail = true"
+                    >
+                      增量跳过
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      class="h-7 px-2.5 rounded-md text-xs font-semibold cursor-pointer"
+                      :class="!incrementalDetail ? 'text-white font-bold shadow-sm hover:opacity-95' : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'"
+                      :style="!incrementalDetail ? { backgroundColor: 'var(--primary)' } : {}"
+                      @click="incrementalDetail = false"
+                    >
+                      全量刷新
+                    </Button>
+                  </div>
+                </div>
+
+                <!-- 采集节拍档位 -->
+                <div class="bg-slate-50/80 rounded-xl py-2.5 px-4 border border-slate-200/70 flex items-center justify-between gap-3">
+                  <div class="flex flex-col min-w-0">
+                    <span class="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                      <span class="w-1.5 h-1.5 rounded-full shrink-0" :style="{ backgroundColor: 'var(--primary)' }"></span>
+                      <span>大麦采集节拍</span>
+                    </span>
+                    <span class="text-[11px] text-slate-400 mt-0.5 truncate">超稳档 5.5s+/次、每 15 次休眠 60~90s，压低 5 分钟请求密度</span>
+                  </div>
+                  <div class="flex items-center gap-1 bg-slate-200/60 p-1 rounded-lg shrink-0 border border-slate-200/70">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      class="h-7 px-2.5 rounded-md text-xs font-semibold cursor-pointer"
+                      :class="paceProfile === 'safe' ? 'text-white font-bold shadow-sm hover:opacity-95' : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'"
+                      :style="paceProfile === 'safe' ? { backgroundColor: 'var(--primary)' } : {}"
+                      @click="paceProfile = 'safe'"
+                    >
+                      超稳慢采
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      class="h-7 px-2.5 rounded-md text-xs font-semibold cursor-pointer"
+                      :class="paceProfile === 'gentle' ? 'text-white font-bold shadow-sm hover:opacity-95' : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'"
+                      :style="paceProfile === 'gentle' ? { backgroundColor: 'var(--primary)' } : {}"
+                      @click="paceProfile = 'gentle'"
+                    >
+                      稳妥
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      class="h-7 px-2.5 rounded-md text-xs font-semibold cursor-pointer"
+                      :class="paceProfile === 'standard' ? 'text-white font-bold shadow-sm hover:opacity-95' : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'"
+                      :style="paceProfile === 'standard' ? { backgroundColor: 'var(--primary)' } : {}"
+                      @click="paceProfile = 'standard'"
+                    >
+                      标准
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 单批大麦请求配额（按真实 HTTP 子请求数控批，100% 逐场精确且绝不半截截断项目） -->
+              <div v-if="includesDamai" class="bg-slate-50/80 rounded-xl py-2.5 px-4 border border-slate-200/70 flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
+                <div class="flex flex-col min-w-0">
+                  <span class="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                    <span class="w-1.5 h-1.5 rounded-full shrink-0" :style="{ backgroundColor: 'var(--primary)' }"></span>
+                    <span>单批请求配额（100% 逐场精确）</span>
+                  </span>
+                  <span class="text-[11px] text-slate-400 mt-0.5">按实际接口请求数控批（达配额后完成当前项目即自动停批保断点，远离 ~80 次风控红线）</span>
+                </div>
+
+                <div class="flex items-center gap-1 bg-slate-200/60 p-1 rounded-lg shrink-0 border border-slate-200/70">
+                  <Button
+                    v-for="opt in [{ label: '35次（最稳）', value: '35' }, { label: '45次（推荐）', value: '45' }, { label: '60次', value: '60' }, { label: '不限', value: '' }]"
+                    :key="'req-' + opt.label"
+                    type="button"
+                    variant="ghost"
+                    class="h-7 px-2.5 rounded-md text-xs font-semibold transition-all cursor-pointer text-center"
+                    :class="detailMaxRequestsInput === opt.value ? 'text-white font-bold shadow-sm hover:opacity-95' : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'"
+                    :style="detailMaxRequestsInput === opt.value ? { backgroundColor: 'var(--primary)' } : {}"
+                    @click="detailMaxRequestsInput = opt.value"
+                  >
+                    {{ opt.label }}
+                  </Button>
                 </div>
               </div>
 
