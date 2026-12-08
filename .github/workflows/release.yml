@@ -4,7 +4,7 @@ name: Release
 #
 # 关键约束（见 BUILD.md / 项目记忆）：
 # - PyInstaller 不能跨平台、也不能跨架构，所以每个目标平台/架构都要在对应 runner 上原生打后端。
-#   macOS 因此只出 arm64(macos-14) 原生包，不用 universal 壳（Intel 见 matrix 注释）。
+#   macOS 因此只出 arm64(macos-15) 原生包，不用 universal 壳（Intel 见 matrix 注释）。
 # - Playwright 的有头 Chromium 和无头 headless_shell 是两个不同二进制，两个都必须打进包。
 on:
   push:
@@ -103,7 +103,7 @@ jobs:
           # 没有 darwin-aarch64 条目，latest.json 缺该平台，Mac 客户端 check()
           # 直接报错 —— v1.0.4/v1.0.5 的「检查更新失败」就是这个原因。
           - label: macos-aarch64
-            os: macos-14
+            os: macos-15
             rust_target: aarch64-apple-darwin
             bundles: app,dmg
           # Intel Mac（macos-13）暂时下掉：v1.0.1 时该 runner 排队 2.5 小时仍未分配，

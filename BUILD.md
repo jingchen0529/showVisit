@@ -17,7 +17,7 @@ git push origin v1.0.0
 | 产物 | runner | 安装包 |
 | --- | --- | --- |
 | windows-x86_64 | windows-latest | `.exe`（NSIS） |
-| macos-aarch64 | macos-14 | `.dmg` |
+| macos-aarch64 | macos-15 | `.dmg` |
 | linux-x86_64 | ubuntu-22.04 | `.deb` + `.AppImage` |
 
 产物统一命名成 `daxi-<tag>-<label>.<ext>`。

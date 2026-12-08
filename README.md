@@ -343,7 +343,7 @@ git tag v1.0.0 && git push origin v1.0.0
 | 产物 | runner | 安装包 |
 | --- | --- | --- |
 | windows-x86_64 | windows-latest | `.exe`（NSIS） |
-| macos-aarch64 | macos-14 | `.dmg` |
+| macos-aarch64 | macos-15 | `.dmg` |
 | macos-x86_64 | macos-13 | `.dmg` |
 | linux-x86_64 | ubuntu-22.04 | `.deb` + `.AppImage` |
 
