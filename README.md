@@ -4,6 +4,8 @@
 
 一个安装包装完即用，客户在界面上点「开始采集」，遇到验证码弹出真实浏览器窗口手动拖滑块，数据落本地 SQLite，可在界面查询、导出 CSV / Excel。
 
+现已增加国家大剧院、北京人艺、长安大戏院、吉祥大戏院、梅兰芳大剧院、中央歌剧院、中山公园音乐堂、保利票务、大眼睛票务和北京天桥艺术中心十个公开 HTTP 来源。来源代码、采集命令、完整性、重采补全、渠道去重及价格说明见 [十个公开票务来源](docs/public-ticket-sources.md)。`-s all` 现表示全部 13 个来源。
+
 ## 命名说明
 
 历史原因存在四个名字，含义如下（对外统一用 **ticket-lens**，对内统一用 **daxi**）：
@@ -83,7 +85,7 @@ daxi show-config                                    # 看当前生效配置
 daxi crawl -s damai -c 北京 -c 上海 -p 1 --headed -v  # 有头，方便手动过码
 daxi crawl -s maoyan -c 成都 -p 2 --backend sqlite
 daxi crawl -s showstart -c 北京 -p 1
-daxi crawl                                          # 按配置文件默认城市抓三个源
+daxi crawl -s all -c 北京                            # 按已启用配置抓全部13个源
 ```
 
 可选环境变量：

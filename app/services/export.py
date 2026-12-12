@@ -13,6 +13,7 @@ import re
 from datetime import datetime
 from typing import Any
 
+from app.core.source_catalog import PUBLIC_SOURCES
 from app.utils.holiday import holiday_label
 from app.utils.showstate import performance_status
 
@@ -102,10 +103,13 @@ def _fmt_price(val: Any) -> str:
 def _price(show: dict[str, Any]) -> str:
     """规范价格：汇总各票档的去重价格，升序拼成 `90|180|280`。
 
-    无票档时回退票价区间 min|max，再回退原始文案。
+    无票档时回退票价区间 min|max，再回退原始文案；
+    但具体场次缺少票档时保留为空，不沿用父项目或其他场次的汇总价格。
     """
+    sessions = show.get("sessions") or []
+    extras = show.get("extras") or {}
     prices: list[float] = []
-    for s in show.get("sessions") or []:
+    for s in sessions:
         for t in s.get("ticket_tiers") or []:
             p = t.get("price")
             if isinstance(p, (int, float)):
@@ -115,13 +119,24 @@ def _price(show: dict[str, Any]) -> str:
         return "|".join(_fmt_price(p) for p in uniq)
 
     price = show.get("price") or {}
+    raw_text = (price.get("raw") or "").strip()
+    if raw_text == "该渠道不支持购买" or extras.get("price_unavailable"):
+        return "该渠道不支持购买"
+
+    source = str(show.get("source") or "").strip().lower()
+    if not extras.get("price_edited") and (
+        extras.get("session_price_missing")
+        or (sessions and (source in PUBLIC_SOURCES or extras.get("has_explicit_sessions")))
+    ):
+        return ""
+
     lo, hi = price.get("min_price"), price.get("max_price")
     parts = [_fmt_price(p) for p in (lo, hi) if p is not None]
     # min==max 时只留一个
     parts = list(dict.fromkeys(parts))
     if parts:
         return "|".join(parts)
-    return (price.get("raw") or "").strip()
+    return raw_text
 
 
 def _flatten(show: dict[str, Any], seq: int) -> dict[str, Any]:

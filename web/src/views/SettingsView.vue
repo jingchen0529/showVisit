@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
+import { ALL_SOURCES, SOURCE_LABELS } from '@/utils/sourceCatalog'
 
 const props = defineProps({
   currentTheme: {
@@ -107,6 +108,25 @@ const syncPlatforms = [
     short: '秀动',
     hint: '拉取秀动当前可采集的城市列表',
   },
+  {
+    code: 'poly',
+    label: '保利票务',
+    short: '保利城市',
+    hint: '从保利票务拉取当前可选城市',
+  },
+  {
+    code: 'daeyes',
+    label: '大眼睛票务',
+    short: '大眼睛城市',
+    hint: '从大眼睛票务拉取当前可选城市',
+  },
+  ...ALL_SOURCES.filter(code => !['damai', 'maoyan', 'showstart', 'poly', 'daeyes'].includes(code))
+    .map(code => ({
+      code,
+      label: SOURCE_LABELS[code],
+      short: SOURCE_LABELS[code],
+      hint: '从这个剧院的官方售票入口核对可采集城市',
+    })),
 ]
 // 后端串行化了同步，前端也只允许一个在跑，避免按钮全部可点却排队
 const syncingPlatform = ref('')
@@ -918,7 +938,7 @@ defineExpose({ openUpdatePanel, onTabActive, handleCheckUpdate })
               城市数据同步 (City Sync)
             </h3>
             <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              从各平台官方接口拉取最新的可选城市，采集页的城市列表随即更新。只增补和更新，不会删除已有城市，也不影响你手动的启用设置。
+              从各平台的官方售票入口核对可选城市。采集页显示最新成功同步的范围，已设定的启用状态会保留。
             </p>
           </div>
 

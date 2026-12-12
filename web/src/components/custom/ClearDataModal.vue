@@ -23,6 +23,34 @@ const props = defineProps({
     type: Number,
     default: 0
   },
+  filteredEvents: {
+    type: Number,
+    default: null
+  },
+  filteredChannelRows: {
+    type: Number,
+    default: null
+  },
+  filteredRawItems: {
+    type: Number,
+    default: null
+  },
+  hasActiveFilter: {
+    type: Boolean,
+    default: true
+  },
+  hasPendingFilterChanges: {
+    type: Boolean,
+    default: false
+  },
+  previewLoading: {
+    type: Boolean,
+    default: false
+  },
+  previewError: {
+    type: String,
+    default: ''
+  },
   clearing: {
     type: Boolean,
     default: false
@@ -34,6 +62,40 @@ const emit = defineEmits(['update:open', 'clear'])
 const isOpen = computed({
   get: () => props.open,
   set: (val) => emit('update:open', val)
+})
+
+const effectiveEvents = computed(() =>
+  props.filteredEvents !== null && props.filteredEvents !== undefined
+    ? props.filteredEvents
+    : props.total
+)
+
+const effectiveChannelRows = computed(() =>
+  props.filteredChannelRows !== null && props.filteredChannelRows !== undefined
+    ? props.filteredChannelRows
+    : effectiveEvents.value
+)
+
+const hasCrossChannelExpansion = computed(
+  () => effectiveChannelRows.value > effectiveEvents.value
+)
+
+const canClearFiltered = computed(
+  () =>
+    !props.clearing &&
+    !props.previewLoading &&
+    !props.previewError &&
+    props.hasActiveFilter &&
+    effectiveChannelRows.value > 0
+)
+
+const filteredButtonLabel = computed(() => {
+  if (props.previewLoading) return '正在计算清除范围…'
+  if (!props.hasActiveFilter) return '清除筛选（无有效条件）'
+  if (hasCrossChannelExpansion.value) {
+    return `清除筛选 ${effectiveEvents.value} 场（${effectiveChannelRows.value} 条渠道）`
+  }
+  return `清除筛选 ${effectiveEvents.value} 场`
 })
 
 function handleClear(scope) {
@@ -55,14 +117,40 @@ function handleClear(scope) {
           <span>批量清除数据确认</span>
         </DialogTitle>
         <DialogDescription class="space-y-3 pt-2 text-sm leading-relaxed">
-          <div>
-            <template v-if="selectedCount > 0">
-              您当前勾选了 <strong class="text-pink-600 font-bold text-base">{{ selectedCount }}</strong> 条记录，符合筛选条件的记录共 <strong class="text-blue-600 font-bold text-base">{{ total }}</strong> 条。请选择要清除的数据范围：
-            </template>
-            <template v-else>
-              符合当前筛选条件的演出数据共 <strong class="text-blue-600 font-bold text-base">{{ total }}</strong> 条。请选择要清除的数据范围：
-            </template>
+          <div v-if="previewLoading" class="text-slate-600 dark:text-slate-300">
+            正在核对本次操作实际影响的演出场次与渠道记录数…
           </div>
+          <div v-else-if="previewError" class="p-3 bg-amber-50 dark:bg-amber-950/40 rounded-lg border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200 text-xs font-medium">
+            无法计算筛选清除范围：{{ previewError }}。为避免误删，已禁用「清除筛选」，请重新打开或检查筛选条件。
+          </div>
+          <div v-else class="space-y-1.5">
+            <div v-if="selectedCount > 0">
+              您当前勾选了 <strong class="text-pink-600 font-bold text-base">{{ selectedCount }}</strong> 条记录。
+            </div>
+            <template v-if="hasActiveFilter">
+              <div class="font-semibold text-slate-900 dark:text-slate-100">
+                确定清除筛选结果？
+              </div>
+              <div>
+                共 <strong class="text-blue-600 font-bold text-base">{{ effectiveEvents }}</strong> 场演出，涉及
+                <strong class="text-destructive font-bold text-base">{{ effectiveChannelRows }}</strong> 条渠道记录<template v-if="filteredRawItems !== null && filteredRawItems !== undefined">（连带删除 <strong>{{ filteredRawItems }}</strong> 条原始记录）</template>。
+              </div>
+              <div v-if="hasCrossChannelExpansion" class="text-destructive font-medium">
+                本次操作将同时删除对应渠道数据。
+              </div>
+            </template>
+            <div v-else class="text-slate-600 dark:text-slate-300">
+              当前未设置有效筛选条件；如需清空全库，请使用「清除全部」。
+            </div>
+          </div>
+
+          <div
+            v-if="hasPendingFilterChanges"
+            class="p-3 bg-amber-50 dark:bg-amber-950/40 rounded-lg border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200 text-xs font-medium"
+          >
+            筛选栏中存在尚未点击「筛选」生效的输入改动；本次「清除筛选」仅针对当前列表中已生效的筛选结果执行，不会扩大删除范围。
+          </div>
+
           <div class="p-3 bg-red-50 dark:bg-red-950/40 rounded-lg border border-red-200 dark:border-red-900 text-destructive text-xs font-medium">
             ⚠️ 清除操作会直接连带删除对应的数据库原始记录，此操作不可撤销！清除后需重新在「数据采集」页获取数据。
           </div>
@@ -86,10 +174,10 @@ function handleClear(scope) {
             variant="outline"
             size="default"
             class="border-destructive/40 text-destructive hover:bg-destructive/10 px-5 font-semibold"
-            :disabled="clearing"
+            :disabled="!canClearFiltered"
             @click="handleClear('filtered')"
           >
-            清除筛选 {{ total }} 条
+            {{ filteredButtonLabel }}
           </Button>
           <Button
             variant="destructive"

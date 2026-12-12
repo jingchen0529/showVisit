@@ -1,7 +1,7 @@
 """平台主数据 API：GET /api/meta 读取，POST /api/meta/sync/{platform} 同步。
 
 同步把 data/city_meta 那份打包时固化的快照变成客户可自助刷新的功能：
-三个平台都走纯 HTTP（见 app/services/meta_sync），同步过的行会带上 synced_at，
+支持同步的平台都走纯 HTTP（见 app/services/meta_sync），同步过的行会带上 synced_at，
 之后每次启动的 seed 不再覆盖它们，否则客户刚同步到的城市会被旧快照打回去。
 """
 
@@ -13,6 +13,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.core.cities import DYNAMIC_CITY_PLATFORMS
 from app.core.config import load_config
 from app.repositories.meta_repo import MetaRepository
 from app.services.meta_sync import SUPPORTED_PLATFORMS, sync_platform
@@ -21,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api")
 
-# 同步串行化：三个平台同时点会并发写同一个库，也便于前端用统一 loading 状态
+# 同步串行化：不同平台写同一个库，也便于前端用统一 loading 状态
 _sync_lock = asyncio.Lock()
 
 
@@ -41,10 +42,17 @@ def get_meta(platform: str | None = Query(None)) -> dict:
     known = {p["code"] for p in repo.platforms()}
     platforms = [platform] if platform else sorted(known)
     platforms = [p for p in platforms if p in known]
-    return {
-        code: {"cities": repo.cities(code), "categories": repo.categories(code)}
-        for code in platforms
-    }
+    result = {}
+    for code in platforms:
+        categories = repo.categories(code)
+        if code in DYNAMIC_CITY_PLATFORMS:
+            cities, stamp = repo.city_snapshot(code)
+            result[code] = {
+                "cities": cities, "categories": categories, "cities_synced_at": stamp,
+            }
+        else:
+            result[code] = {"cities": repo.cities(code), "categories": categories}
+    return result
 
 
 @router.post("/meta/sync/{platform}")

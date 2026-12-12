@@ -1,3 +1,5 @@
+import { ALL_SOURCES, resolveSources } from './sourceCatalog.js'
+
 function uniqueStrings(values) {
   const result = []
   const seen = new Set()
@@ -10,6 +12,10 @@ function uniqueStrings(values) {
   return result
 }
 
+export function parseKeywordInput(value) {
+  return uniqueStrings(String(value ?? '').split(/[,，;；\n]+/))
+}
+
 function metaCityNames(metaMap, source) {
   const cities = metaMap?.[source]?.cities
   if (!Array.isArray(cities)) return []
@@ -19,15 +25,13 @@ function metaCityNames(metaMap, source) {
 export function supportedCitiesForPlatform(platform, metaMap = {}) {
   const requested = Array.isArray(platform)
     ? platform
-    : platform === 'all'
-      ? ['damai', 'maoyan', 'showstart']
-      : [platform]
+    : resolveSources(platform)
   const sources = uniqueStrings(requested.map(value => String(value ?? '').toLowerCase()))
   const result = []
   const seen = new Set()
 
   for (const source of sources) {
-    if (!['damai', 'maoyan', 'showstart'].includes(source)) continue
+    if (!ALL_SOURCES.includes(source)) continue
     for (const city of metaCityNames(metaMap, source)) {
       if (seen.has(city)) continue
       seen.add(city)
@@ -35,6 +39,15 @@ export function supportedCitiesForPlatform(platform, metaMap = {}) {
     }
   }
   return result
+}
+
+export function reconcileSelectedCities(selected, available, { platformChanged = false } = {}) {
+  if (available.length === 1) return [available[0]]
+  if (selected.length === 0) return []
+  if (!platformChanged && selected.includes('全部') && available.length) return ['全部']
+  const allowed = new Set(available)
+  const matched = selected.filter(city => allowed.has(city))
+  return matched.length ? matched : allowed.has('北京') ? ['北京'] : []
 }
 
 function normalizedMaxPages(value) {
@@ -94,7 +107,7 @@ export function buildCrawlPayload({
     sources,
     cities: selectedCities,
     keywords: uniqueStrings(keywords),
-    category: sources.length === 1 ? String(category ?? '').trim() : '',
+    category: sources.length === 1 && ['damai', 'maoyan', 'showstart'].includes(sources[0]) ? String(category ?? '').trim() : '',
     // 大麦子类（搜索接口 sctl），仅单源大麦任务生效；对应后端 subcategory 字段
     subcategory: singleDamai ? String(subcategory ?? '').trim() : '',
     site_id: singleShowstart ? String(siteId ?? '').trim() : '',

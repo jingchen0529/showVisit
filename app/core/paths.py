@@ -183,6 +183,11 @@ def cookie_dir() -> Path:
     return d
 
 
+def captcha_probe_dir(*parts: str) -> Path:
+    """验证码诊断产物目录（遵循 DAXI_DATA_DIR / 用户数据目录，不硬编码相对 data/）。"""
+    return data_dir().joinpath("captcha_probe", *parts)
+
+
 # Playwright 浏览器环境变量：设了它，Playwright 就去这个目录找
 # chromium-xxxx/，而不是用户默认缓存目录。
 _PW_ENV = "PLAYWRIGHT_BROWSERS_PATH"

@@ -1,13 +1,15 @@
 """平台城市 / 分类元数据同步：从各平台线上接口拉取最新值并落库。
 
-三个平台都走纯 HTTP，不需要 Playwright、不会撞验证码：
+各平台的城市列表都走纯 HTTP，不需要 Playwright：
   - 大麦   `api-gw.damai.cn/cityList.html`（JSONP，无签名）→ hotCities / allCities
   - 猫眼   `show.maoyan.com/.../frontEnd.config.cities`（data 是二次编码的 JSON 串）
   - 秀动   `ShowstartClient.all_city()` + `list_params()`（已有签名客户端）
+  - 保利   `www.polyt.cn/platform-backend/dictionary/place/city/list`
+  - 大眼睛 `gateway.daeyes.com/api/1.0/project/searchCityList`（无签名）
+  - 独立剧院 从各自售票入口的项目城市或公开场馆信息确认范围
 
 分类只有秀动能真同步（`list_params()` 带 styles）。猫眼的 categoryId 与大麦的
-ctl/tn 分流都是仓库内的映射知识，线上拿不到，因此这两个平台的分类同步固定
-报告 `skipped`，沿用 platform_meta 的内置值——不假装同步成功。
+ctl/tn 分流沿用仓库内置值；保利和大眼睛只同步城市，分类也报告 `skipped`。
 
 写库口径（客户选定）：只增补和更新，从不删除。平台下架的城市保留在库里，
 避免某次接口限流/解析异常把客户已有的城市列表清空。
@@ -26,14 +28,18 @@ import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from app.core.clock import utc_now
-from app.core.cities import seed_platform_metadata
+from app.core.cities import DYNAMIC_CITY_PLATFORMS, THEATRE_CITY_PLATFORMS, seed_platform_metadata
+from app.core.platform_meta import CITIES
+from app.core.source_catalog import SOURCE_LABELS, SOURCE_URLS
 from app.crawlers.damai.detail import DAMAI_DESKTOP_UA
+from app.crawlers.public_http import city_key, parse_public_city_dictionary
 from app.crawlers.showstart.client import ShowstartClient
 
 logger = logging.getLogger(__name__)
@@ -45,10 +51,17 @@ _MAOYAN_CITY_URL = (
     "https://show.maoyan.com/maoyansh/myshow/ajax/config/"
     "maoyan-show-m-web.frontEnd.config.cities"
 )
+_POLY_CITY_URL = SOURCE_URLS["poly"] + "/platform-backend/dictionary/place/city/list"
+_DAEYES_CITY_URL = "https://gateway.daeyes.com/api/1.0/project/searchCityList"
 
 _JSONP_RE = re.compile(r"^\s*(?:jsonp\d*|callback)\s*\(")
-
-SUPPORTED_PLATFORMS = ("damai", "maoyan", "showstart")
+_CITY_CODE_RE = re.compile(r"[1-9][0-9]*")
+# The new sources do not supply pinyin. Reuse names already known by
+# the packaged city dictionary; a name with no known spelling remains blank.
+_KNOWN_PINYIN: dict[str, str] = {}
+for _platform, _name, _, _pinyin, _, _ in CITIES:
+    if _pinyin:
+        _KNOWN_PINYIN.setdefault(city_key(_name), _pinyin.lower())
 
 # 分类可同步的平台；其余平台沿用内置映射（见模块 docstring）
 _CATEGORY_SYNCABLE = {"showstart"}
@@ -211,11 +224,82 @@ async def _fetch_showstart() -> tuple[list[tuple], list[tuple]]:
     return cities, categories
 
 
+def _public_city_rows(platform: str, data: Any, name_field: str, id_field: str) -> list[tuple]:
+    """Validate a complete upstream snapshot and keep unambiguous city names."""
+    label = SOURCE_LABELS[platform]
+    skip = (
+        (lambda name, code: name == "其他" and code == "0")
+        if platform == "poly"
+        else None
+    )
+    entries, ambiguous = parse_public_city_dictionary(
+        data,
+        label=label,
+        name_field=name_field,
+        id_field=id_field,
+        skip_non_city=skip,
+    )
+    if ambiguous:
+        logger.warning("%s城市列表跳过同名不同编号的条目：%s", label, "、".join(sorted(ambiguous)))
+    rows = [
+        (platform, name, code, _KNOWN_PINYIN.get(name, ""), False, index)
+        for name, code, index in entries
+    ]
+    if not rows:
+        raise ValueError(f"{label}城市列表没有可用的城市")
+    return rows
+
+
+async def _fetch_poly() -> tuple[list[tuple], list[tuple]]:
+    headers = {
+        "Referer": SOURCE_URLS["poly"] + "/", "Channel": "plat_pc",
+        "Flagship-Store": "false", "Theater": "40",
+    }
+    async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
+        response = await client.get(_POLY_CITY_URL, headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+    if not isinstance(payload, dict) or payload.get("state") != "SUCCESS":
+        raise ValueError("保利票务城市接口返回失败")
+    return _public_city_rows("poly", payload.get("data"), "cityName", "regionCode"), []
+
+
+async def _fetch_daeyes() -> tuple[list[tuple], list[tuple]]:
+    headers = {"Origin": SOURCE_URLS["daeyes"], "Referer": SOURCE_URLS["daeyes"] + "/"}
+    async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
+        response = await client.post(_DAEYES_CITY_URL, json={}, headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+    if not isinstance(payload, dict) or payload.get("code") != 200:
+        raise ValueError("大眼睛票务城市接口返回失败")
+    return _public_city_rows("daeyes", payload.get("data"), "name", "cityId"), []
+
+
+async def _fetch_theatre_cities(platform: str) -> tuple[list[tuple], list[tuple]]:
+    """Use the venue's own storefront, without loading project details."""
+    from app.core.config import AppConfig
+    from app.crawlers.registry import get_crawler
+
+    crawler = get_crawler(platform, None, AppConfig())
+    async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, follow_redirects=True) as client:
+        cities = await crawler.list_project_cities(client)
+    if not cities:
+        raise ValueError(f"{SOURCE_LABELS[platform]}当前未返回可确认的城市")
+    return [
+        (platform, name, code, _KNOWN_PINYIN.get(name, ""), False, order)
+        for order, (name, code) in enumerate(cities)
+    ], []
+
+
 _FETCHERS = {
     "damai": _fetch_damai,
     "maoyan": _fetch_maoyan,
     "showstart": _fetch_showstart,
+    "poly": _fetch_poly,
+    "daeyes": _fetch_daeyes,
+    **{code: partial(_fetch_theatre_cities, code) for code in sorted(THEATRE_CITY_PLATFORMS)},
 }
+SUPPORTED_PLATFORMS = tuple(_FETCHERS)
 
 
 def _platform_id(conn: sqlite3.Connection, platform: str) -> int:
@@ -251,8 +335,12 @@ def _write_cities(
             "SELECT name FROM cities WHERE platform_id = ?", (pid,)
         )
     }
+    # The public endpoints provide no pinyin or hot flag. A known pinyin
+    # can fill a blank, but it should not replace an existing display value.
+    preserve_display_fields = platform in DYNAMIC_CITY_PLATFORMS
     payload = [
-        (pid, name, ext_id, pinyin, int(bool(is_hot)), sort, stamp)
+        (pid, name, ext_id, pinyin, int(bool(is_hot)), sort, stamp,
+         platform in THEATRE_CITY_PLATFORMS, preserve_display_fields, preserve_display_fields)
         for _, name, ext_id, pinyin, is_hot, sort in rows
     ]
     conn.executemany(
@@ -261,11 +349,11 @@ def _write_cities(
             (platform_id, name, external_id, pinyin, is_hot, sort_order, synced_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (platform_id, name) DO UPDATE SET
-            external_id = CASE WHEN excluded.external_id != ''
+            external_id = CASE WHEN excluded.external_id != '' OR ?
                 THEN excluded.external_id ELSE cities.external_id END,
-            pinyin = CASE WHEN excluded.pinyin != ''
+            pinyin = CASE WHEN excluded.pinyin != '' AND (NOT ? OR COALESCE(cities.pinyin, '') = '')
                 THEN excluded.pinyin ELSE cities.pinyin END,
-            is_hot = excluded.is_hot,
+            is_hot = CASE WHEN ? THEN cities.is_hot ELSE excluded.is_hot END,
             sort_order = excluded.sort_order,
             synced_at = excluded.synced_at
         """,
@@ -333,7 +421,7 @@ async def sync_platform(platform: str, db_path: Path) -> SyncOutcome:
     try:
         # 先确保表结构就绪。客户可能在库还是老结构（没有 synced_at 列）时就点
         # 同步——该列是 seed 的 _ensure_column 补的，不能指望调用方先读过
-        # /api/meta。seed 幂等，且 _SEED_GUARD 保证不会覆盖已同步的行。
+        # /api/meta。seed 不覆盖已有城市，也不覆盖已同步的分类。
         seed_platform_metadata(conn)
         with conn:
             if cities:
@@ -347,9 +435,12 @@ async def sync_platform(platform: str, db_path: Path) -> SyncOutcome:
 
     if platform not in _CATEGORY_SYNCABLE:
         outcome.categories_skipped = True
-        outcome.warnings.append(
-            "该平台的分类映射（categoryId / ctl-tn 分流）线上不提供，仍使用内置值"
-        )
+        if platform in DYNAMIC_CITY_PLATFORMS:
+            outcome.warnings.append("本次只同步城市，分类保持不变")
+        else:
+            outcome.warnings.append(
+                "该平台的分类映射（categoryId / ctl-tn 分流）线上不提供，仍使用内置值"
+            )
     outcome.synced_at = stamp
     logger.info(
         "meta sync done platform=%s cities=%s(+%s) categories=%s(+%s)",

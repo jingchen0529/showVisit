@@ -9,6 +9,16 @@ class SourcePlatform(str, Enum):
     DAMAI = "damai"
     MAOYAN = "maoyan"
     SHOWSTART = "showstart"
+    NCPA = "ncpa"
+    BJRY = "bjry"
+    CADXY = "cadxy"
+    BJJXXYS = "bjjxxys"
+    BJMLFDJY = "bjmlfdjy"
+    CHINAOPERA = "chinaopera"
+    FCCHBJ = "fcchbj"
+    POLY = "poly"
+    DAEYES = "daeyes"
+    TQPAC = "tqpac"
 
 
 class ShowStatus(str, Enum):

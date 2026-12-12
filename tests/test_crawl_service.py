@@ -13,6 +13,35 @@ from app.repositories.storage.base import Storage
 from app.services import crawl as crawl_service
 
 
+async def test_scoped_crawl_passes_native_city_names_and_skips_incompatible_sources(monkeypatch, tmp_path):
+    config = AppConfig()
+    config.storage.backend = "json"
+    config.storage.output_dir = str(tmp_path)
+    config.storage.run_subdir = False
+    job = CrawlJob(
+        sources=[SourcePlatform.POLY, SourcePlatform.DAEYES, SourcePlatform.NCPA],
+        cities=["上海", "绵阳"],
+        city_scopes={SourcePlatform.POLY: ["上海", "绵阳"], SourcePlatform.DAEYES: ["上海"], SourcePlatform.NCPA: []},
+        max_pages=1,
+    )
+    calls = {}
+
+    def get_crawler(source, session, config):
+        assert session is None
+        assert source is not SourcePlatform.NCPA
+        crawler = SimpleNamespace(crawl=AsyncMock(return_value=[]))
+        calls[source] = crawler.crawl
+        return crawler
+
+    monkeypatch.setattr(crawl_service, "get_crawler", get_crawler)
+    result = await crawl_service.run_crawl(job, config)
+
+    assert not result.errors
+    assert calls[SourcePlatform.POLY].await_args.kwargs["cities"] == ["上海", "绵阳"]
+    assert calls[SourcePlatform.DAEYES].await_args.kwargs["cities"] == ["上海"]
+    assert result.by_source == {"poly": 0, "daeyes": 0, "ncpa": 0}
+
+
 @pytest.mark.asyncio
 async def test_run_crawl_records_crawler_error(monkeypatch, tmp_path):
     config = AppConfig()
@@ -476,3 +505,34 @@ async def test_run_crawl_leaves_stock_unset_for_json_backend(monkeypatch, tmp_pa
     assert result.duplicate_count is None
     assert result.db_rows_before is None
     assert result.db_rows_after is None
+
+
+@pytest.mark.asyncio
+async def test_run_crawl_honors_config_enrich_detail_false_when_job_unset(monkeypatch, tmp_path):
+    """Spec 10：CrawlJob 未显式传 enrich_detail 时遵循 config.crawl.enrich_detail=False。"""
+    config = AppConfig()
+    config.crawl.enrich_detail = False
+    config.storage.backend = "json"
+    config.storage.output_dir = str(tmp_path)
+    config.storage.run_subdir = False
+    job = CrawlJob(sources=[SourcePlatform.DAEYES], cities=["北京"], max_pages=1)
+    assert job.enrich_detail is None
+
+    observed_enrich: list[bool] = []
+
+    class StubCrawler:
+        requires_browser = False
+
+        def __init__(self, cfg):
+            self.cfg = cfg
+
+        async def crawl(self, **_kwargs):
+            observed_enrich.append(self.cfg.crawl.enrich_detail)
+            return []
+
+    monkeypatch.setattr(crawl_service, "get_crawler_class", lambda _src: StubCrawler)
+    monkeypatch.setattr(crawl_service, "get_crawler", lambda _src, _sess, cfg: StubCrawler(cfg))
+
+    result = await crawl_service.run_crawl(job, config)
+    assert result.errors == []
+    assert observed_enrich == [False]

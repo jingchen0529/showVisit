@@ -2,8 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  buildFilteredClearPayload,
   buildSelectedDeletePayload,
   buildShowPatch,
+  cloneShowFilters,
+  filtersEqual,
+  hasActiveClearFilters,
 } from '../src/utils/showMutations.js'
 
 test('flattened edit values become the backend nested patch contract', () => {
@@ -142,4 +146,30 @@ test('selected deletion uses one exact row id and rejects blanks', () => {
     { scope: 'selected', ids: 'damai:202' },
   )
   assert.throws(() => buildSelectedDeletePayload({ id: '   ' }), /ID/)
+})
+
+test('draft search edits do not widen applied filtered clear payload', () => {
+  const draft = {
+    keyword: '春天',
+    source: 'all',
+    city: 'all',
+    category: 'all',
+    status: 'all',
+    dateFrom: '2026-12-13',
+    dateTo: '2026-12-13',
+    confirmedFrom: '',
+    confirmedTo: '',
+    detailPendingOnly: false,
+  }
+  const applied = cloneShowFilters(draft)
+  // 清空草稿搜索框但未点筛选
+  draft.keyword = ''
+  assert.equal(filtersEqual(draft, applied), false)
+  assert.equal(hasActiveClearFilters(applied), true)
+  assert.deepEqual(buildFilteredClearPayload(applied), {
+    scope: 'filtered',
+    keyword: '春天',
+    date_from: '2026-12-13',
+    date_to: '2026-12-13',
+  })
 })

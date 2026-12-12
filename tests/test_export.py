@@ -171,3 +171,20 @@ def test_xlsx_keeps_show_time_as_datetime():
         workbook.close()
 
     assert row[EXPECTED_HEADERS.index("演出时间")] == datetime(2026, 10, 1, 19, 30)
+
+
+def test_export_leaves_price_empty_when_public_session_has_no_ticket_tiers():
+    """Spec 3：无票档场次（含历史已落库但曾继承项目价的行）导出规范价格必须留空。"""
+    historical_row = {
+        "id": "daeyes:100:s:abcd",
+        "source": "daeyes",
+        "title": "《未开票场次》",
+        "start_time": "2026-12-21T19:30:00",
+        "status": "unknown",
+        "price": {"min_price": 80, "max_price": 280, "raw": "80|280"},
+        "sessions": [{"session_id": "s2", "start_time": "2026-12-21T19:30:00", "ticket_tiers": []}],
+        "extras": {"price_ladder": "80|280"},
+    }
+    rows = list(csv.reader(io.StringIO(to_csv([historical_row]).decode("utf-8-sig"))))
+    record = dict(zip(rows[0], rows[1], strict=True))
+    assert record["规范价格"] == ""

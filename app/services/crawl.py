@@ -13,6 +13,7 @@ from pathlib import Path
 from app.browser.session import BrowserSession, browser_session
 from app.core.clock import utc_now
 from app.core.config import AppConfig, resolve_damai_batch_policy
+from app.core.source_catalog import SOURCE_LABELS
 from app.crawlers.damai.detail import enrich_items_detail
 from app.crawlers.registry import get_crawler, get_crawler_class
 from app.models import CrawlJob, CrawlResult, RawShowItem, SourcePlatform
@@ -305,12 +306,13 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
         src: SourcePlatform,
         session: BrowserSession | None,
         run_config: AppConfig,
+        cities: list[str],
     ) -> None:
         try:
-            crawler = get_crawler(src, session, run_config)
-            # 任务级开关覆盖配置（桌面端可关详情加速）
-            if hasattr(job, "enrich_detail"):
+            # 任务显式指定时覆盖配置；None 表示遵循配置文件 crawl.enrich_detail
+            if getattr(job, "enrich_detail", None) is not None:
                 run_config.crawl.enrich_detail = bool(job.enrich_detail)
+            crawler = get_crawler(src, session, run_config)
 
             async def persist_discovered(items: list[RawShowItem]) -> None:
                 """列表一发现就进入 raw + shows；详情成功后再按同键覆盖。"""
@@ -334,7 +336,7 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
                 await _persist_item_for(src, item)
 
             crawl_kwargs = {
-                "cities": job.cities,
+                "cities": cities,
                 "keywords": job.keywords,
                 "max_pages": job.max_pages,
                 "category": job.category,
@@ -395,6 +397,11 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
             await _run_resume_damai_detail()
         else:
             for src in enabled_sources:
+                cities = job.cities if job.city_scopes is None else job.city_scopes.get(src, [])
+                if job.city_scopes is not None and not cities:
+                    result.by_source[src.value] = 0
+                    logger.info("%s没有匹配的所选城市，已跳过", SOURCE_LABELS[src.value])
+                    continue
                 # 平台专属 captcha 配置注入到 session
                 platform_captcha = config.captcha_for(src.value)
                 # 临时把合并后的 captcha 挂到 config 上，供 solver 读取
@@ -409,9 +416,9 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
                             run_config.captcha,
                             platform=src.value,
                         ) as session:
-                            await _crawl_source(src, session, run_config)
+                            await _crawl_source(src, session, run_config, cities)
                     else:
-                        await _crawl_source(src, None, run_config)
+                        await _crawl_source(src, None, run_config, cities)
                 except Exception as exc:  # noqa: BLE001
                     # 走到这里 = 浏览器会话建立失败（采集环境起不来）：把真实异常
                     # 摘要写进任务日志，完整堆栈经 logger.exception 落盘 server.log。

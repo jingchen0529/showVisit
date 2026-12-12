@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue'
+import { sourceLabel as labelForSource, ticketView, otherChannelOffers } from '@/utils/sourceCatalog'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -24,6 +25,10 @@ const props = defineProps({
     required: true
   },
   formatShowTime: {
+    type: Function,
+    required: true
+  },
+  formatCollectedTime: {
     type: Function,
     required: true
   },
@@ -64,11 +69,8 @@ const hasCoordinates = computed(() => {
     venue?.lng !== null && venue?.lng !== undefined
 })
 
-const sourceLabel = computed(() => ({
-  damai: '大麦网',
-  maoyan: '猫眼演出',
-  showstart: '秀动 ShowStart',
-}[props.detailRow?.source] || props.detailRow?.source || '未知来源'))
+const sourceLabel = computed(() => labelForSource(props.detailRow?.source) || '未知来源')
+const otherOffers = computed(() => otherChannelOffers(props.detailRow || {}))
 
 function handlePreview(url, title) {
   emit('openPreview', url, title)
@@ -251,6 +253,7 @@ function handleExternal(url) {
 
             <div v-if="ticketSessions.length" class="space-y-2 pt-2">
               <div class="text-sm text-slate-500">场次票档详情</div>
+              <p class="text-[11px] leading-relaxed text-slate-500">票面金额可能包含已售罄、学生或优惠票档；套票金额为整套价格。可售资格与最终结算价以原始售票页面为准。</p>
               <div v-for="session in ticketSessions" :key="session.session_id || session.start_time" class="rounded-lg border border-slate-200 dark:border-slate-700 p-3 space-y-2">
                 <div v-if="session.start_time" class="text-xs font-semibold text-slate-700 dark:text-slate-200">
                   {{ formatShowTime(session.start_time) }}
@@ -259,7 +262,12 @@ function handleExternal(url) {
                   <div class="font-medium text-slate-800 dark:text-slate-200">
                     {{ tier.name || '票档' }}<span v-if="tier.price !== null && tier.price !== undefined"> · {{ tier.price }} 元</span>
                   </div>
-                  <div v-if="tier.original_price !== null && tier.original_price !== undefined" class="text-slate-500">原价：{{ tier.original_price }} 元</div>
+                  <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+                    <span :class="tier.status === 'sold_out' ? 'text-slate-500' : tier.status === 'onsale' ? 'text-emerald-700' : ''">{{ ticketView(tier).statusLabel }}</span>
+                    <span>{{ ticketView(tier).kindLabel }}</span>
+                    <span v-if="ticketView(tier).countLabel">{{ ticketView(tier).countLabel }}</span>
+                  </div>
+                  <div v-if="tier.original_price !== null && tier.original_price !== undefined" class="text-slate-500">原票面金额：{{ tier.original_price }} 元</div>
                   <div v-if="tier.sale_start_time" class="text-slate-500">开售：{{ formatShowTime(tier.sale_start_time) }}</div>
                   <div v-if="tier.sale_end_time" class="text-slate-500">停售：{{ formatShowTime(tier.sale_end_time) }}</div>
                   <div v-if="tier.instruction" class="text-slate-500 whitespace-pre-wrap break-words">说明：{{ tier.instruction }}</div>
@@ -268,6 +276,33 @@ function handleExternal(url) {
             </div>
           </div>
         </div>
+
+        <section v-if="otherOffers.length" class="space-y-3 border-t pt-5">
+          <h3 class="text-sm font-semibold text-slate-800 dark:text-slate-200">同场其他渠道（{{ otherOffers.length }}）</h3>
+          <p class="text-xs text-slate-500">各渠道独立保留票价与售票状态，更新时间可能不同。</p>
+          <article v-for="offer in otherOffers" :key="offer.id || `${offer.source}-${offer.source_id}`" class="rounded-lg border border-slate-200 dark:border-slate-700 p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-sm font-semibold">{{ labelForSource(offer.source) }}</span>
+              <a v-if="offer.url" :href="offer.url" target="_blank" rel="noopener noreferrer" class="text-xs text-blue-600 hover:underline" @click.prevent="handleExternal(offer.url)">查看该渠道售票页 ↗</a>
+            </div>
+            <div v-if="offer.last_confirmed_at || offer.crawled_at" class="text-[11px] text-slate-500">最近确认：{{ formatCollectedTime(offer.last_confirmed_at || offer.crawled_at) }}</div>
+            <div v-for="(session, index) in offer.sessions || []" :key="session.session_id || session.id || index" class="space-y-2">
+              <div class="text-xs font-medium">{{ formatShowTime(session.start_time) || session.name || '场次时间待确认' }}</div>
+              <div v-for="(tier, index) in session.ticket_tiers || []" :key="tier.sku_id || tier.id || index" class="rounded-md bg-slate-50 dark:bg-slate-900 p-3 text-xs space-y-1.5">
+                <div class="flex flex-wrap justify-between gap-2 font-medium">
+                  <span>{{ tier.name || '票档' }}</span><span>{{ ticketView(tier).priceLabel }}</span>
+                </div>
+                <div class="flex flex-wrap gap-2 text-slate-500">
+                  <span>{{ ticketView(tier).statusLabel }}</span><span>{{ ticketView(tier).kindLabel }}</span>
+                  <span v-if="ticketView(tier).countLabel">{{ ticketView(tier).countLabel }}</span>
+                </div>
+                <p v-if="tier.instruction" class="text-slate-500 whitespace-pre-wrap break-words">{{ tier.instruction }}</p>
+              </div>
+              <p v-if="!session.ticket_tiers?.length" class="text-xs text-slate-500">该渠道尚未获取完整票档，请查看原始售票页。</p>
+            </div>
+            <p v-if="!offer.sessions?.length" class="text-xs text-slate-500">该渠道尚未获取场次票档。</p>
+          </article>
+        </section>
 
         <!-- 下半部分：项目全量属性卡片档案 -->
         <div class="mt-6 border-t pt-4 space-y-3">

@@ -331,7 +331,7 @@ jobs:
     name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-22.04
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
     steps:
@@ -382,7 +382,7 @@ jobs:
     name: Assemble latest.json
     needs: publish
     runs-on: ubuntu-22.04
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
     steps:
@@ -463,8 +463,9 @@ jobs:
           set -euxo pipefail
           gh release upload "$GITHUB_REF_NAME" latest.json --clobber --repo "$GITHUB_REPOSITORY"
 
-      # 把 latest.json + updater 产物上传到阿里云 OSS，客户端无需访问 GitHub 即可更新。
-      - name: Upload to Aliyun OSS
+      # 先把版本化更新包和 .sig 上传到阿里云 OSS，校验全部公网可访问后，
+      # 最后再覆盖 latest.json，避免中途上传失败导致客户端发现新版本却下载不到安装包。
+      - name: Upload updater assets to Aliyun OSS
         env:
           OSS_KEY_ID: ${{ secrets.OSS_KEY_ID }}
           OSS_KEY_SECRET: ${{ secrets.OSS_KEY_SECRET }}
@@ -476,40 +477,35 @@ jobs:
           wget -q https://gosspublic.alicdn.com/ossutil/1.7.15/ossutil64 -O ossutil
           chmod +x ossutil
 
-          # OSS 清单中的下载 URL 也指向 OSS；每次发版覆盖 latest.json。
-          ./ossutil cp latest-oss.json "oss://${OSS_BUCKET}/releases/latest.json" \
-            -e "$OSS_ENDPOINT" -i "$OSS_KEY_ID" -k "$OSS_KEY_SECRET" -f
-
-          # 上传收集阶段重命名后的 updater 产物及其 .sig。Windows 原始文件虽是
+          # 先上传收集阶段重命名后的 updater 产物及其 .sig。Windows 原始文件虽是
           # *-setup.exe，但此处 release asset 已统一为 *-windows-x86_64.exe。
+          uploaded=0
+          shopt -s nullglob
           for f in dl/*-macos-aarch64.app.tar.gz \
                    dl/*-macos-aarch64.app.tar.gz.sig \
                    dl/*-windows-x86_64.exe \
                    dl/*-windows-x86_64.exe.sig; do
-            [ -f "$f" ] || continue
             ./ossutil cp "$f" "oss://${OSS_BUCKET}/releases/$(basename "$f")" \
               -e "$OSS_ENDPOINT" -i "$OSS_KEY_ID" -k "$OSS_KEY_SECRET" -f
             echo "uploaded: $(basename "$f")"
+            uploaded=$((uploaded + 1))
           done
+          if [ "$uploaded" -lt 4 ]; then
+            echo "::error::OSS 更新包或签名文件缺失（已上传 ${uploaded}/4）"
+            exit 1
+          fi
 
-      # 不只相信 ossutil 的上传退出码：从客户端实际访问的公网 URL 回读清单，
-      # 并逐个检查清单中的更新包，避免 endpoint/bucket/地域再次配错后仍发布成功。
-      - name: Verify public updater feed
+      # 在发布 latest.json 之前，先校验所有平台安装包及其签名已可从公网 OSS 下载。
+      - name: Verify uploaded OSS updater assets
         env:
           OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
           OSS_ENDPOINT: oss-cn-beijing.aliyuncs.com
           RELEASE_VERSION: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          manifest_url="https://${OSS_BUCKET}.${OSS_ENDPOINT}/releases/latest.json"
-          curl --fail --silent --show-error --location \
-            --retry 5 --retry-all-errors --retry-delay 2 \
-            "$manifest_url" -o uploaded-latest.json
-          cmp latest-oss.json uploaded-latest.json
-
           EXPECTED_ORIGIN="https://${OSS_BUCKET}.${OSS_ENDPOINT}" node -e '
             const fs = require("fs");
-            const manifest = JSON.parse(fs.readFileSync("uploaded-latest.json", "utf8"));
+            const manifest = JSON.parse(fs.readFileSync("latest-oss.json", "utf8"));
             const expectedVersion = process.env.RELEASE_VERSION.replace(/^v/, "");
             if (manifest.version !== expectedVersion) {
               throw new Error(`清单版本 ${manifest.version} 与 ${expectedVersion} 不一致`);
@@ -517,12 +513,13 @@ jobs:
             for (const platform of ["darwin-aarch64", "windows-x86_64"]) {
               const entry = manifest.platforms?.[platform];
               if (!entry?.url || !entry?.signature) {
-                throw new Error(`latest.json 缺少 ${platform} 的 URL 或签名`);
+                throw new Error(`latest-oss.json 缺少 ${platform} 的 URL 或签名`);
               }
               if (!entry.url.startsWith(`${process.env.EXPECTED_ORIGIN}/releases/`)) {
                 throw new Error(`${platform} 的下载地址与发布 OSS 不一致: ${entry.url}`);
               }
               process.stdout.write(entry.url + "\n");
+              process.stdout.write(entry.url + ".sig\n");
             }
           ' > updater-urls.txt
 
@@ -530,3 +527,29 @@ jobs:
             curl --fail --silent --show-error --location --head \
               --retry 5 --retry-all-errors --retry-delay 2 "$url"
           done < updater-urls.txt
+
+      # 确认所有版本文件均可下载后，再原子切换 latest.json。
+      - name: Publish latest.json to Aliyun OSS
+        env:
+          OSS_KEY_ID: ${{ secrets.OSS_KEY_ID }}
+          OSS_KEY_SECRET: ${{ secrets.OSS_KEY_SECRET }}
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
+          OSS_ENDPOINT: oss-cn-beijing.aliyuncs.com
+        run: |
+          set -euxo pipefail
+          ./ossutil cp latest-oss.json "oss://${OSS_BUCKET}/releases/latest.json" \
+            -e "$OSS_ENDPOINT" -i "$OSS_KEY_ID" -k "$OSS_KEY_SECRET" -f
+
+      # 不只相信 ossutil 的上传退出码：从客户端实际访问的公网 URL 回读 latest.json，
+      # 校验清单内容与本地一致。
+      - name: Verify public updater feed
+        env:
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
+          OSS_ENDPOINT: oss-cn-beijing.aliyuncs.com
+        run: |
+          set -euo pipefail
+          manifest_url="https://${OSS_BUCKET}.${OSS_ENDPOINT}/releases/latest.json"
+          curl --fail --silent --show-error --location \
+            --retry 5 --retry-all-errors --retry-delay 2 \
+            "$manifest_url" -o uploaded-latest.json
+          cmp latest-oss.json uploaded-latest.json

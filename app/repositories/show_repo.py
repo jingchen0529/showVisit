@@ -36,6 +36,7 @@ class ShowQuery:
     confirmed_to: str | None = None
     # 是否仅筛选待补详情（True=仅待补详情，False=仅详情完整，None=不限）
     detail_pending: bool | None = None
+    dedupe: bool = True  # collapse verified same-session channels; raw rows remain stored
     limit: int = 50
     offset: int = 0
 
@@ -131,7 +132,10 @@ class ShowRepository:
         return conn
 
     def exists(self) -> bool:
-        return self._db_path.exists()
+        if not self._db_path.exists():
+            return False
+        with self._connect() as conn:
+            return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shows'").fetchone() is not None
 
     def stats(self) -> dict[str, int]:
         """统计数据：库内演出总数、今日新采集数、今日确认数。
@@ -145,7 +149,7 @@ class ShowRepository:
         - today_confirmed_shows 按 last_confirmed_at，今天被抓到确认过的行（含历史
           行的重采确认），反映今天实际采了多少活，不影响台账归属。
         """
-        if not self._db_path.exists():
+        if not self.exists():
             return {
                 "total_shows": 0,
                 "today_shows": 0,
@@ -262,8 +266,31 @@ class ShowRepository:
     def count(self, q: ShowQuery) -> int:
         where, params = self._build_where(q)
         with self._connect() as conn:
-            row = conn.execute(f"SELECT COUNT(*) AS n FROM shows{where}", params).fetchone()
+            count = f"COUNT(DISTINCT {self._group_expr()})" if q.dedupe else "COUNT(*)"
+            row = conn.execute(f"SELECT {count} AS n FROM shows{where}", params).fetchone()
             return int(row["n"])
+
+    @staticmethod
+    def _group_expr() -> str:
+        return "COALESCE(NULLIF(json_extract(payload, '$.extras.event_group_id'), ''), id)"
+
+    def _with_channels(self, conn: sqlite3.Connection, items: list[dict]) -> list[dict]:
+        group_ids = list({s.get("extras", {}).get("event_group_id") for s in items} - {None, ""})
+        groups: dict[str, list[dict]] = {}
+        for start in range(0, len(group_ids), 300):
+            chunk = group_ids[start:start + 300]
+            marks = ",".join("?" for _ in chunk)
+            for row in conn.execute(
+                f"SELECT payload,crawled_at,last_confirmed_at FROM shows WHERE {self._group_expr()} IN ({marks}) ORDER BY source,id", chunk
+            ):
+                show = self._with_time_columns(row)
+                key = show["extras"]["event_group_id"]
+                groups.setdefault(key, []).append({k: show.get(k) for k in
+                    ("id", "source", "source_id", "url", "title", "sessions", "price", "status", "crawled_at", "last_confirmed_at")})
+        for item in items:
+            offers = groups.get(item.get("extras", {}).get("event_group_id"), [])
+            item["channel_offers"] = offers if len(offers) > 1 else []
+        return items
 
     @staticmethod
     def _with_time_columns(row: sqlite3.Row) -> dict[str, Any]:
@@ -288,14 +315,26 @@ class ShowRepository:
         where, params = self._build_where(q)
         col = sort_by if sort_by in _SORTABLE else "start_time"
         order = "DESC" if descending else "ASC"
-        sql = (
-            f"SELECT payload, crawled_at, last_confirmed_at FROM shows{where} "
-            f"ORDER BY {col} {order} NULLS LAST LIMIT ? OFFSET ?"
-        )
+        if q.dedupe:
+            sql = (
+                "WITH ranked AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY "
+                f"{self._group_expr()} ORDER BY "
+                "CASE WHEN COALESCE(json_extract(payload,'$.extras.ticket_tier_count'),0)>0 "
+                "THEN 0 ELSE 1 END, "
+                "CASE WHEN source IN ('poly','daeyes') THEN 1 ELSE 0 END, "
+                "COALESCE(json_extract(payload,'$.extras.detail_complete'),0) DESC, source,id) AS rn "
+                f"FROM shows{where}) SELECT payload,crawled_at,last_confirmed_at FROM ranked WHERE rn=1 "
+                f"ORDER BY {col} {order} NULLS LAST, id LIMIT ? OFFSET ?"
+            )
+        else:
+            sql = (
+                f"SELECT payload, crawled_at, last_confirmed_at FROM shows{where} "
+                f"ORDER BY {col} {order} NULLS LAST, id LIMIT ? OFFSET ?"
+            )
         params = [*params, q.limit, q.offset]
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
-        return [self._with_time_columns(r) for r in rows]
+            return self._with_channels(conn, [self._with_time_columns(r) for r in rows])
 
     def iter_for_export(
         self, q: ShowQuery, ids: list[str] | None = None
@@ -315,8 +354,19 @@ class ShowRepository:
             with self._connect() as conn:
                 rows = conn.execute(sql, list(ids)).fetchall()
             by_id = {r["id"]: self._with_time_columns(r) for r in rows}
-            return [by_id[i] for i in ids if i in by_id]
+            selected = [by_id[i] for i in ids if i in by_id]
+            if q.dedupe:
+                unique = {}
+                for item in selected:
+                    key = item.get("extras", {}).get("event_group_id") or item["id"]
+                    unique.setdefault(key, item)
+                selected = list(unique.values())
+            with self._connect() as conn:
+                return self._with_channels(conn, selected)
 
+        if q.dedupe:
+            from dataclasses import replace
+            return self.list_shows(replace(q, limit=2_147_483_647, offset=0))
         where, params = self._build_where(q)
         sql = (
             f"SELECT payload, crawled_at, last_confirmed_at FROM shows{where} "
@@ -325,6 +375,102 @@ class ShowRepository:
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [self._with_time_columns(r) for r in rows]
+
+    def preview_clear(
+        self,
+        q: ShowQuery,
+        *,
+        scope: str,
+        ids: list[str] | None = None,
+    ) -> dict[str, int]:
+        """计算清除操作真实影响范围（去重场次数、渠道演出行数、连带原始记录数）。
+
+        与 delete_shows / clear_data 共用同一过滤条件和 raw_items 回收判定，
+        确保前端确认弹窗展示的删除范围与执行结果完全一致。
+        """
+        counts = {"events": 0, "channel_rows": 0, "raw_items": 0}
+        if not self.exists():
+            return counts
+        with self._connect() as conn:
+            group_expr = self._group_expr()
+            if scope == "all":
+                row = conn.execute(
+                    f"SELECT COUNT(DISTINCT {group_expr}) AS events, COUNT(*) AS rows FROM shows"
+                ).fetchone()
+                counts["events"] = int(row["events"]) if row else 0
+                counts["channel_rows"] = int(row["rows"]) if row else 0
+                try:
+                    raw_row = conn.execute("SELECT COUNT(*) AS n FROM raw_items").fetchone()
+                    counts["raw_items"] = int(raw_row["n"]) if raw_row else 0
+                except sqlite3.OperationalError:
+                    counts["raw_items"] = 0
+                return counts
+
+            if scope == "selected":
+                selected_ids = list(dict.fromkeys(i for i in (ids or []) if i))
+                if not selected_ids:
+                    return counts
+                matched_ids: set[str] = set()
+                matched_groups: set[str] = set()
+                pairs: set[tuple[str, str]] = set()
+                for start in range(0, len(selected_ids), _SQLITE_ID_CHUNK_SIZE):
+                    chunk = selected_ids[start : start + _SQLITE_ID_CHUNK_SIZE]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"SELECT id, source, source_id, {group_expr} AS grp "
+                        f"FROM shows WHERE id IN ({placeholders})",
+                        chunk,
+                    ).fetchall()
+                    for r in rows:
+                        matched_ids.add(str(r["id"]))
+                        matched_groups.add(str(r["grp"]))
+                        pairs.add((str(r["source"]), str(r["source_id"])))
+                counts["events"] = len(matched_groups)
+                counts["channel_rows"] = len(matched_ids)
+                for source, source_id in pairs:
+                    siblings = conn.execute(
+                        "SELECT id FROM shows WHERE source = ? AND source_id = ?",
+                        (source, source_id),
+                    ).fetchall()
+                    if any(str(s["id"]) not in matched_ids for s in siblings):
+                        continue
+                    try:
+                        raw_row = conn.execute(
+                            "SELECT COUNT(*) AS n FROM raw_items "
+                            "WHERE source = ? AND source_id = ?",
+                            (source, source_id),
+                        ).fetchone()
+                        counts["raw_items"] += int(raw_row["n"]) if raw_row else 0
+                    except sqlite3.OperationalError:
+                        pass
+                return counts
+
+            where, params = self._build_where(q)
+            rows = conn.execute(
+                f"SELECT id, source, source_id, {group_expr} AS grp FROM shows{where}",
+                params,
+            ).fetchall()
+            matched_ids = {str(r["id"]) for r in rows}
+            counts["events"] = len({str(r["grp"]) for r in rows})
+            counts["channel_rows"] = len(rows)
+            pairs = {(str(r["source"]), str(r["source_id"])) for r in rows}
+            for source, source_id in pairs:
+                siblings = conn.execute(
+                    "SELECT id FROM shows WHERE source = ? AND source_id = ?",
+                    (source, source_id),
+                ).fetchall()
+                if any(str(s["id"]) not in matched_ids for s in siblings):
+                    continue
+                try:
+                    raw_row = conn.execute(
+                        "SELECT COUNT(*) AS n FROM raw_items "
+                        "WHERE source = ? AND source_id = ?",
+                        (source, source_id),
+                    ).fetchone()
+                    counts["raw_items"] += int(raw_row["n"]) if raw_row else 0
+                except sqlite3.OperationalError:
+                    pass
+            return counts
 
     def delete_shows(
         self, q: ShowQuery, ids: list[str] | None = None
@@ -415,6 +561,12 @@ class ShowRepository:
                     merged[key] = value
 
             show = Show.model_validate(merged)
+            if "price" in patch:
+                show.extras["price_edited"] = True
+                show.extras["session_price_missing"] = False
+            from app.pipeline.dedupe import event_group_id, available_single_prices
+            show.extras["event_group_id"] = event_group_id(show)
+            show.extras.update(available_single_prices(show))
             payload = show.model_dump(mode="json")
             conn.execute(
                 """
@@ -484,7 +636,7 @@ class ShowRepository:
                 "SELECT payload, crawled_at, last_confirmed_at FROM shows WHERE id = ?",
                 (show_id,),
             ).fetchone()
-        return self._with_time_columns(row) if row else None
+            return self._with_channels(conn, [self._with_time_columns(row)])[0] if row else None
 
     def _get_db_conn_rw(self) -> sqlite3.Connection:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -521,7 +673,8 @@ class ShowRepository:
                     out[field] = []
 
             # 预设平台：大麦、猫眼、秀动即使暂时无数据也可筛选。
-            for s in ("damai", "maoyan", "showstart"):
+            from app.core.source_catalog import SOURCE_LABELS
+            for s in SOURCE_LABELS:
                 if s not in out["source"]:
                     out["source"].append(s)
 

@@ -19,7 +19,9 @@ from typing import Literal, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from app.crawlers.public_http import city_key
 from app.models import CrawlJob, SourcePlatform
+from app.repositories.meta_repo import MetaRepository
 from app.services.crawl_jobs import get_job_manager
 from app.services.damai_backfill import checkpoint_path_for, summarize_pending_damai
 
@@ -31,6 +33,7 @@ class CrawlRequest(BaseModel):
 
     sources: list[str] = Field(default_factory=lambda: ["damai", "maoyan", "showstart"])
     cities: Optional[list[str]] = None
+    scope_to_platform_cities: bool = False
     keywords: Optional[list[str]] = None
     # 单平台分类；大麦对应 ctl，猫眼对应 categoryId，秀动对应 showStyle；空值表示全部分类。
     category: str = Field(default="", max_length=50)
@@ -69,22 +72,11 @@ class ResumePendingRequest(BaseModel):
 
 
 def _parse_sources(sources: list[str]) -> list[SourcePlatform]:
-    out: list[SourcePlatform] = []
-    for s in sources:
-        key = s.strip().lower()
-        if key in ("all", ""):
-            return [SourcePlatform.DAMAI, SourcePlatform.MAOYAN, SourcePlatform.SHOWSTART]
-        if key in ("damai", "大麦"):
-            out.append(SourcePlatform.DAMAI)
-        elif key in ("maoyan", "猫眼"):
-            out.append(SourcePlatform.MAOYAN)
-        elif key in ("showstart", "秀动"):
-            out.append(SourcePlatform.SHOWSTART)
-        else:
-            raise HTTPException(status_code=400, detail=f"未知数据源: {s}")
-    if not out:
-        return [SourcePlatform.DAMAI, SourcePlatform.MAOYAN, SourcePlatform.SHOWSTART]
-    return out
+    from app.core.source_catalog import parse_sources
+    try:
+        return parse_sources(sources)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"未知数据源: {sources}") from exc
 
 
 def _category_for_sources(sources: list[SourcePlatform], category: str) -> str:
@@ -101,6 +93,30 @@ def _subcategory_for_sources(sources: list[SourcePlatform], subcategory: str) ->
     )
 
 
+def _platform_city_scopes(
+    repo: MetaRepository, sources: list[SourcePlatform], cities: list[str],
+) -> dict[SourcePlatform, list[str]]:
+    scopes = {}
+    for source in sources:
+        available = [row["name"] for row in repo.cities(source.value)]
+        if any(city.strip().lower() in {"全部", "全国", "all"} for city in cities):
+            scopes[source] = available
+            continue
+        accepted = set(available)
+        aliases: dict[str, list[str]] = {}
+        for name in available:
+            aliases.setdefault(city_key(name), []).append(name)
+        matches = []
+        for city in cities:
+            name = city.strip()
+            if name in accepted:
+                matches.append(name)
+            elif len(candidates := aliases.get(city_key(name), [])) == 1:
+                matches.append(candidates[0])
+        scopes[source] = list(dict.fromkeys(matches))
+    return scopes
+
+
 @router.post("")
 async def start_crawl(req: CrawlRequest) -> dict:
     """提交一次采集任务。已有任务在跑时返回 409。"""
@@ -109,6 +125,11 @@ async def start_crawl(req: CrawlRequest) -> dict:
     cfg = load_config()
     sources = _parse_sources(req.sources)
     cities = req.cities if req.cities else list(cfg.crawl.cities)
+    city_scopes = None
+    if req.scope_to_platform_cities:
+        city_scopes = _platform_city_scopes(MetaRepository(Path(cfg.storage.db_path)), sources, cities)
+        if not any(city_scopes.values()):
+            raise HTTPException(status_code=400, detail="所选平台没有匹配的城市，请重新选择")
     keywords = req.keywords if req.keywords is not None else list(cfg.crawl.keywords)
     # 多平台任务不共享分类体系；仅单平台任务接受分类筛选。
     category = _category_for_sources(sources, req.category)
@@ -125,6 +146,7 @@ async def start_crawl(req: CrawlRequest) -> dict:
     job = CrawlJob(
         sources=sources,
         cities=cities,
+        city_scopes=city_scopes,
         keywords=keywords,
         category=category,
         # 子类目前仅大麦有（sctl）；与 site_id/time_range 一样只在单源任务时随 job 传递

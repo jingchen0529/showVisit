@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class PriceRange(BaseModel):
@@ -30,3 +30,7 @@ class TicketTier(BaseModel):
     sale_end_time: datetime | None = None
     instruction: str = ""  # 购票说明，如「限1人入场使用」
     raw: str = ""
+
+    # Ticket quantity is an admission/package size, never remaining inventory.
+    ticket_count: int | None = Field(default=None, ge=1)
+    price_kind: str = "unknown"

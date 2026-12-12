@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
 import sqlite3
+from pathlib import Path
 
+import httpx
 import pytest
 
 from app.core.cities import seed_platform_metadata
@@ -285,3 +288,115 @@ async def test_sync_does_not_blank_existing_fields(db, monkeypatch):
 async def test_unknown_platform_rejected(db):
     with pytest.raises(ValueError, match="不支持同步的平台"):
         await meta_sync.sync_platform("nosuch", db)
+
+
+def _mock_transport(monkeypatch, handler):
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        meta_sync.httpx, "AsyncClient",
+        lambda **kwargs: client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+
+
+async def test_theatre_sync_reads_official_venue_filter_without_inventing_a_city_code(db, monkeypatch):
+    from app.repositories.meta_repo import MetaRepository
+
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "UPDATE cities SET external_id = '110100' "
+            "WHERE platform_id = (SELECT id FROM platforms WHERE code = 'ncpa')",
+        )
+
+    def venue_filter(request):
+        assert str(request.url) == "https://m.chncpa.org/search/type.html"
+        return httpx.Response(
+            200, text='<div id="productVenueNav"><a type="2">北京艺术中心</a></div>',
+        )
+
+    _mock_transport(monkeypatch, venue_filter)
+    result = await meta_sync.sync_platform("ncpa", db)
+    cities, stamp = MetaRepository(db).city_snapshot("ncpa")
+    assert result.cities_fetched == 1
+    assert stamp == result.synced_at
+    assert [(c["name"], c["external_id"]) for c in cities] == [("北京", "")]
+
+
+async def test_poly_sync_uses_public_city_dictionary(db, monkeypatch):
+    def dictionary(request):
+        assert request.method == "GET"
+        assert str(request.url) == "https://www.polyt.cn/platform-backend/dictionary/place/city/list"
+        assert request.headers["Channel"] == "plat_pc"
+        return httpx.Response(200, json={
+            "state": "SUCCESS", "code": "200", "data": [
+                {"cityName": "北京市", "regionCode": 110100},
+                {"cityName": "上海市", "regionCode": 310100},
+                {"cityName": "省直辖县级行政区划", "regionCode": 419000},
+                {"cityName": "省直辖县级行政区划", "regionCode": 469000},
+                {"cityName": "上海", "regionCode": "310100"},
+                {"cityName": "其他", "regionCode": 0},
+                {"cityName": "中国香港特别行政区", "regionCode": 810100},
+            ],
+        })
+
+    _mock_transport(monkeypatch, dictionary)
+    result = await meta_sync.sync_platform("poly", db)
+
+    assert (result.cities_fetched, result.cities_added, result.cities_updated) == (3, 2, 1)
+    assert result.categories_skipped
+    query = ("SELECT c.name, c.external_id, c.pinyin FROM cities c "
+             "JOIN platforms p ON p.id = c.platform_id WHERE p.code = ? ORDER BY c.sort_order")
+    rows = _rows(db, query, "poly")
+    assert rows[:2] == [
+        ("北京", "110100", "beijing"),
+        ("上海", "310100", "shanghai"),
+    ]
+    assert [(name, external_id) for name, external_id, _ in rows[2:]] == [("香港", "810100")]
+    assert _rows(db, query, "daeyes") == [("北京", "110100", "beijing")]
+
+
+async def test_daeyes_sync_uses_unsigned_city_endpoint_and_keeps_numeric_id(db, monkeypatch):
+    fixture = Path(__file__).parent / "fixtures/public_sources/daeyes/cities.json"
+    payload = json.loads(fixture.read_text(encoding="utf-8"))
+
+    def cities(request):
+        assert request.method == "POST"
+        assert str(request.url) == "https://gateway.daeyes.com/api/1.0/project/searchCityList"
+        assert request.headers["Origin"] == "https://show.daeyes.com"
+        assert json.loads(request.content) == {}
+        return httpx.Response(200, json=payload)
+
+    _mock_transport(monkeypatch, cities)
+    result = await meta_sync.sync_platform("daeyes", db)
+
+    assert result.cities_fetched == len(payload["data"])
+    assert result.cities_added == result.cities_fetched - 1
+    assert result.cities_updated == 1
+    assert result.categories_skipped
+    assert _rows(
+        db,
+        "SELECT c.external_id, c.pinyin FROM cities c JOIN platforms p ON p.id = c.platform_id "
+        "WHERE p.code = 'daeyes' AND c.name = '上海'",
+    ) == [("310100", "shanghai")]
+
+
+@pytest.mark.parametrize(("platform", "payload"), [
+    ("poly", {"state": "ERROR", "data": [{"cityName": "上海", "regionCode": 310100}]}),
+    ("poly", {"state": "SUCCESS", "data": [{"cityName": "上海", "regionCode": True}]}),
+    ("poly", {"state": "SUCCESS", "data": [{"cityName": "上海", "regionCode": " 310100 "}]}),
+    ("poly", {"state": "SUCCESS", "data": [
+        {"cityName": "上海", "regionCode": 310100},
+        {"cityName": "上海市", "regionCode": 310101},
+    ]}),
+    ("daeyes", {"code": 500, "data": [{"name": "上海", "cityId": "310100"}]}),
+    ("daeyes", {"code": 200, "data": [{"name": "中国", "cityId": "310100"}]}),
+    ("daeyes", {"code": 200, "data": [{"name": ["上海"], "cityId": "310100"}]}),
+    ("daeyes", {"code": 200, "data": [
+        {"name": "上海", "cityId": "310100"}, {"name": "杭州", "cityId": None},
+    ]}),
+    ("daeyes", {"code": 200, "data": []}),
+])
+async def test_invalid_public_city_snapshot_writes_nothing(db, monkeypatch, platform, payload):
+    _mock_transport(monkeypatch, lambda req: httpx.Response(200, json=payload))
+    with pytest.raises(ValueError, match="城市"):
+        await meta_sync.sync_platform(platform, db)
+    assert _rows(db, "SELECT COUNT(*) FROM cities WHERE synced_at != ''") == [(0,)]

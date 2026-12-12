@@ -206,7 +206,11 @@ class JobRecord:
                 "category": self.job.category,
                 "subcategory": getattr(self.job, "subcategory", ""),
                 "max_pages": self.job.max_pages,
-                "enrich_detail": bool(getattr(self.job, "enrich_detail", True)),
+                "enrich_detail": (
+                    True
+                    if getattr(self.job, "enrich_detail", None) is None
+                    else bool(self.job.enrich_detail)
+                ),
                 "mode": getattr(self.job, "mode", "full"),
                 "incremental_detail": bool(getattr(self.job, "incremental_detail", True)),
                 "detail_batch_limit": int(getattr(self.job, "detail_batch_limit", 0) or 0),
@@ -223,6 +227,10 @@ class JobRecord:
         }
         if include_logs:
             payload["logs"] = list(self.logs)
+        if self.job.city_scopes is not None:
+            payload["job"]["city_scopes"] = {
+                source.value: cities for source, cities in self.job.city_scopes.items()
+            }
         return payload
 
     def _result_summary(self) -> Optional[dict[str, Any]]:
@@ -332,7 +340,12 @@ class CrawlJobManager:
                 category_label = (
                     f"{category_label}/{subcategory_label}" if subcategory_label else category_label
                 )
-                detail_label = "开" if getattr(job, "enrich_detail", True) else "关"
+                effective_enrich = (
+                    bool(job.enrich_detail)
+                    if getattr(job, "enrich_detail", None) is not None
+                    else bool(getattr(getattr(cfg, "crawl", None), "enrich_detail", True))
+                )
+                detail_label = "开" if effective_enrich else "关"
                 record.append_log(
                     "INFO",
                     f"任务已提交：任务编号 {record.id[:8]}，城市 {cities}，"
@@ -341,9 +354,49 @@ class CrawlJobManager:
             self._jobs[record.id] = record
             self._active_id = record.id
             self._trim_completed_history()
-            record._task = asyncio.create_task(self._run(record, cfg))
+            task = asyncio.create_task(self._run(record, cfg))
+            record._task = task
+            task.add_done_callback(
+                lambda done_task, rec=record: self._finalize_task(rec, done_task)
+            )
             logger.info("crawl job submitted id=%s", record.id)
             return record
+
+    def _mark_cancelled(self, record: JobRecord) -> None:
+        if record.state in (JobState.PENDING, JobState.RUNNING):
+            record.state = JobState.CANCELLED
+            record.error = "任务已取消"
+            if not any(
+                (row.get("text") or "").startswith("任务已取消")
+                for row in record.logs
+            ):
+                record.append_log("WARN", "任务已取消")
+        if record.finished_at is None:
+            record.finished_at = utc_now()
+        if self._active_id == record.id:
+            self._active_id = None
+        self._trim_completed_history()
+
+    def _finalize_task(self, record: JobRecord, task: asyncio.Task[Any]) -> None:
+        """统一收尾：覆盖任务在进入 _run 协程体前即被取消或异常退出的情形。"""
+        if record.state in (JobState.PENDING, JobState.RUNNING):
+            if task.cancelled():
+                self._mark_cancelled(record)
+                logger.info("crawl job cancelled before start id=%s", record.id)
+                return
+            exc = task.exception()
+            if exc is not None:
+                record.state = JobState.FAILED
+                record.error = translate_task_error(str(exc))
+                record.append_log("ERROR", f"任务异常中断：{record.error}")
+            else:
+                record.state = JobState.FAILED
+                record.error = "任务异常结束"
+        if record.finished_at is None:
+            record.finished_at = utc_now()
+        if self._active_id == record.id:
+            self._active_id = None
+        self._trim_completed_history()
 
     async def cancel(self, job_id: str) -> bool:
         """取消一个进行中的任务。返回是否确实发起了取消。"""
@@ -353,8 +406,19 @@ class CrawlJobManager:
         if record.state not in (JobState.PENDING, JobState.RUNNING):
             return False
         record.append_log("WARN", "收到取消请求，正在停止采集…")
-        if record._task is not None:
-            record._task.cancel()
+        task = record._task
+        if task is None:
+            self._mark_cancelled(record)
+            return True
+        was_pending = record.state is JobState.PENDING
+        if not task.done():
+            task.cancel()
+            if was_pending:
+                # 尚未进入 _run 协程体的任务取消后会立刻结束，无需等待浏览器清理，
+                # 立即回收状态可防止后续提交被悬空的 PENDING 任务锁死。
+                await asyncio.gather(task, return_exceptions=True)
+        if task.done():
+            self._finalize_task(record, task)
         return True
 
     async def shutdown(self) -> None:
@@ -362,21 +426,13 @@ class CrawlJobManager:
         record = self.active
         if record is None or record._task is None:
             return
-
         task = record._task
+
         if not task.done():
             record.append_log("WARN", "应用正在更新或退出，当前采集任务已停止")
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-
-        # create_task 后若任务尚未获得过执行机会，协程自己的 finally 不会运行。
-        if record.state in (JobState.PENDING, JobState.RUNNING):
-            record.state = JobState.CANCELLED
-            record.error = "任务已取消"
-            record.finished_at = utc_now()
-        if self._active_id == record.id:
-            self._active_id = None
-        self._trim_completed_history()
+        self._finalize_task(record, task)
 
     async def _run(self, record: JobRecord, config: AppConfig) -> None:
         record.state = JobState.RUNNING

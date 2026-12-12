@@ -6,7 +6,15 @@ import { open as shellOpen } from '@tauri-apps/plugin-shell'
 import { parseDate } from '@internationalized/date'
 import { CalendarDays, ChevronDown } from 'lucide-vue-next'
 import { api, IN_TAURI } from '../api'
-import { buildSelectedDeletePayload, buildShowPatch } from '@/utils/showMutations'
+import {
+  buildFilterCriteria,
+  buildFilteredClearPayload,
+  buildSelectedDeletePayload,
+  buildShowPatch,
+  cloneShowFilters,
+  filtersEqual,
+  hasActiveClearFilters,
+} from '@/utils/showMutations'
 
 // 引入 shadcn-ui 核心组件
 import { Button } from '@/components/ui/button'
@@ -56,8 +64,13 @@ import ShowEditModal from '@/components/custom/ShowEditModal.vue'
 import SingleDeleteModal from '@/components/custom/SingleDeleteModal.vue'
 import ImagePreviewModal from '@/components/custom/ImagePreviewModal.vue'
 
-// 平台中文映射（对应后端枚举）
-const SOURCE_LABELS = { damai: '大麦网', maoyan: '猫眼', showstart: '秀动' }
+import {
+  ALL_SOURCES,
+  SOURCE_LABELS,
+  PRICE_UNAVAILABLE_TEXT,
+  PRICE_PENDING_TEXT,
+  formatPriceLadder,
+} from '@/utils/sourceCatalog'
 
 // 状态筛选 = 演出状态（与表格「状态」列同口径，按演出时间与今天比较），
 // 固定四态，后端 /shows 以 perf_state 参数过滤。
@@ -111,7 +124,7 @@ function presetRange(preset) {
   return { from: localDateString(from), to: localDateString(today) }
 }
 
-// 1. 筛选条件（仅保留后端真实支持的维度）
+// 1. 筛选条件（正在编辑的草稿态；仅在点击「筛选」/选择即时筛选项时提交为 appliedFilters）
 const filters = reactive({
   keyword: '',
   source: 'all',
@@ -129,6 +142,12 @@ const filters = reactive({
   // 仅看已落库列表但尚未完成详情补全的项目（detail_pending=true）
   detailPendingOnly: false,
 })
+
+// 已生效的筛选条件快照：列表查询、翻页、导出筛选与清除筛选均严格绑定此快照，
+// 避免修改搜索框却未点「筛选」时误扩大删除或导出范围。
+const appliedFilters = ref(cloneShowFilters(filters))
+const hasPendingFilterChanges = computed(() => !filtersEqual(filters, appliedFilters.value))
+const hasActiveAppliedFilter = computed(() => hasActiveClearFilters(appliedFilters.value))
 
 // 「今天确认过」开关：与采集日期区间取交集，不改变台账里数据的日期归属
 const confirmedTodayActive = computed(
@@ -364,12 +383,14 @@ function formatSingleChip(val, index = 0) {
 }
 
 function parsePriceChips(priceVal) {
-  const UNAVAILABLE = '该渠道不支持购买'
-  if (String(priceVal || '').trim() === UNAVAILABLE) return [{ text: UNAVAILABLE, raw: true }]
+  const trimmed = String(priceVal || '').trim()
+  if (trimmed === PRICE_UNAVAILABLE_TEXT) return [{ text: PRICE_UNAVAILABLE_TEXT, raw: true }]
+  if (trimmed === PRICE_PENDING_TEXT) return [{ text: PRICE_PENDING_TEXT, raw: true }]
   if (!priceVal) return [{ text: '暂无票价数据', raw: true }]
 
-  let str = String(priceVal).trim()
-  if (str === UNAVAILABLE) return [{ text: UNAVAILABLE, raw: true }]
+  let str = trimmed
+  if (str === PRICE_UNAVAILABLE_TEXT) return [{ text: PRICE_UNAVAILABLE_TEXT, raw: true }]
+  if (str === PRICE_PENDING_TEXT) return [{ text: PRICE_PENDING_TEXT, raw: true }]
   if (!str || str === '[object Object]' || str === 'Object' || str === 'null' || str === 'undefined') {
     return [{ text: '暂无票价数据', raw: true }]
   }
@@ -735,6 +756,7 @@ function resetDefaultColumns() {
 // 3. 真实数据 & 分页状态
 const rows = ref([])
 const total = ref(0)
+const channelTotal = ref(0)
 const loading = ref(false)
 const errorMsg = ref('')
 const page = ref(1)
@@ -757,9 +779,9 @@ const citySelectDropdownRef = ref(null)
 const isCityDropdownOpen = ref(false)
 const cityFuzzySearch = ref('')
 
-// 平台下拉列表（默认固定包含大麦网、猫眼与秀动，即使数据库暂无数据也全量呈现）
+// 所有已接入来源都可筛选，即使数据库尚无数据。
 const platformOptions = computed(() => {
-  const defaults = ['damai', 'maoyan', 'showstart']
+  const defaults = ALL_SOURCES
   const dbSources = facetOptions.value.source || []
   const set = new Set([...defaults, ...dbSources])
   return Array.from(set)
@@ -803,38 +825,33 @@ function handleClickOutside(e) {
 
 const totalPages = computed(() => Math.ceil(total.value / pageSize.value) || 1)
 
-function buildQueryParams() {
-  const p = {
+function buildQueryParams(sourceFilters = appliedFilters.value) {
+  return {
     limit: pageSize.value,
     offset: (page.value - 1) * pageSize.value,
     sort_by: 'start_time',
-    descending: true
+    descending: true,
+    ...buildFilterCriteria(sourceFilters),
   }
-  if (filters.keyword.trim()) p.keyword = filters.keyword.trim()
-  if (filters.source && filters.source !== 'all') p.source = filters.source
-  if (filters.city && filters.city !== 'all' && filters.city !== '全部') p.city = filters.city
-  if (filters.category && filters.category !== 'all') p.category = filters.category
-  if (filters.status && filters.status !== 'all') p.perf_state = filters.status
-  if (filters.dateFrom) p.date_from = filters.dateFrom
-  if (filters.dateTo) p.date_to = filters.dateTo
-  if (filters.confirmedFrom) p.confirmed_from = filters.confirmedFrom
-  if (filters.confirmedTo) p.confirmed_to = filters.confirmedTo
-  if (filters.detailPendingOnly) p.detail_pending = true
-  return p
 }
 
 async function fetchShows({ preserveOnError = false, throwOnError = false } = {}) {
   loading.value = true
   errorMsg.value = ''
   try {
-    const data = await api.listShows(buildQueryParams())
+    const data = await api.listShows(buildQueryParams(appliedFilters.value))
     rows.value = data.items || []
     total.value = data.total || 0
+    channelTotal.value =
+      data.channel_total !== undefined && data.channel_total !== null
+        ? data.channel_total
+        : total.value
   } catch (e) {
     errorMsg.value = e.message || '查询失败，请确认后端已启动'
     if (!preserveOnError) {
       rows.value = []
       total.value = 0
+      channelTotal.value = 0
     }
     if (throwOnError) throw e
   } finally {
@@ -851,6 +868,8 @@ async function loadFacets() {
 }
 
 function doSearch() {
+  appliedFilters.value = cloneShowFilters(filters)
+  selectedRowIds.value = []
   page.value = 1
   fetchShows()
 }
@@ -870,6 +889,8 @@ function resetFilters() {
   dateRangeBeforeConfirmed = null
   dateRangeBeforePending = null
   syncDraftFromFilters()
+  appliedFilters.value = cloneShowFilters(filters)
+  selectedRowIds.value = []
   page.value = 1
   fetchShows()
 }
@@ -972,46 +993,7 @@ function parseRowTime(t) {
   return isNaN(d.getTime()) ? null : d
 }
 
-function fmtPriceNum(p) {
-  if (typeof p !== 'number' || Number.isNaN(p)) return ''
-  return Number.isInteger(p) ? String(p) : String(p)
-}
-
-/**
- * 全部票档价格：80|180|280（升序去重）。
- * 优先 sessions.ticket_tiers；其次 price.raw 已是 ladder；再回退 min|max。
- */
-function formatPriceLadder(row) {
-  const UNAVAILABLE = '该渠道不支持购买'
-  const price = row.price || {}
-  const rawDirect = String(price.raw || '').trim()
-  if (rawDirect === UNAVAILABLE || row.extras?.price_unavailable) return UNAVAILABLE
-  const rawExtra = String(row.extras?.price_raw || '').trim()
-  if (rawExtra === UNAVAILABLE) return UNAVAILABLE
-  const nums = []
-  for (const s of row.sessions || []) {
-    for (const t of s.ticket_tiers || []) {
-      if (typeof t.price === 'number' && !Number.isNaN(t.price)) {
-        nums.push(t.price)
-      }
-    }
-  }
-  if (nums.length > 0) {
-    const uniq = [...new Set(nums)].sort((a, b) => a - b)
-    return uniq.map(fmtPriceNum).join('|')
-  }
-  const raw = String(price.raw || row.extras?.price_ladder || '').trim()
-  if (raw === UNAVAILABLE) return UNAVAILABLE
-  if (raw.includes('|')) {
-    return raw
-  }
-  if (price.min_price != null && price.max_price != null) {
-    if (price.min_price === price.max_price) return fmtPriceNum(price.min_price)
-    return `${fmtPriceNum(price.min_price)}|${fmtPriceNum(price.max_price)}`
-  }
-  if (price.min_price != null) return fmtPriceNum(price.min_price)
-  return raw
-}
+// formatPriceLadder 已抽离至 @/utils/sourceCatalog，保证表格/详情与单元测试同口径。
 
 function formatTime(t) {
   if (!t) return ''
@@ -1068,39 +1050,73 @@ function handleExportClick() {
   showExportModal.value = true
 }
 
-// 清除数据 Modal 控制
+// 清除数据 Modal 控制（绑定打开弹窗时已生效筛选条件 + 后端精确预览）
 const showClearModal = ref(false)
 const clearing = ref(false)
+const clearPreviewLoading = ref(false)
+const clearPreviewError = ref('')
+const clearPreview = ref({ events: null, channel_rows: null, raw_items: null })
+const confirmedClearPayload = ref(null)
+let clearPreviewSeq = 0
+
+async function openClearModal() {
+  const snapshot = cloneShowFilters(appliedFilters.value)
+  showClearModal.value = true
+  clearPreviewError.value = ''
+  clearPreview.value = { events: null, channel_rows: null, raw_items: null }
+  confirmedClearPayload.value = null
+
+  if (!hasActiveClearFilters(snapshot)) {
+    clearPreviewLoading.value = false
+    clearPreview.value = { events: 0, channel_rows: 0, raw_items: 0 }
+    return
+  }
+
+  const payload = buildFilteredClearPayload(snapshot)
+  confirmedClearPayload.value = payload
+  clearPreviewLoading.value = true
+  const seq = ++clearPreviewSeq
+  try {
+    const res = await api.previewClearData(payload)
+    if (seq !== clearPreviewSeq) return
+    clearPreview.value = {
+      events: Number(res?.events ?? 0),
+      channel_rows: Number(res?.channel_rows ?? 0),
+      raw_items: Number(res?.raw_items ?? 0),
+    }
+  } catch (e) {
+    if (seq !== clearPreviewSeq) return
+    clearPreviewError.value = e?.message || String(e)
+  } finally {
+    if (seq === clearPreviewSeq) clearPreviewLoading.value = false
+  }
+}
 
 async function executeClear(scope) {
   showClearModal.value = false
   clearing.value = true
 
-  // 与导出一致：selected 走勾选 ids，filtered 走当前筛选，all 整库清空
-  const payload = { scope }
+  // selected 走勾选 ids；filtered 严格使用打开确认弹窗时经后端预览锁定的条件快照；all 整库清空
+  let payload = { scope }
   if (scope === 'selected') {
-    payload.ids = selectedRowIds.value.join(',')
+    payload = { scope: 'selected', ids: selectedRowIds.value.join(',') }
   } else if (scope === 'filtered') {
-    if (filters.keyword.trim()) payload.keyword = filters.keyword.trim()
-    if (filters.source !== 'all') payload.source = filters.source
-    if (filters.city !== 'all') payload.city = filters.city
-    if (filters.category !== 'all') payload.category = filters.category
-    if (filters.status !== 'all') payload.perf_state = filters.status
-    if (filters.dateFrom) payload.date_from = filters.dateFrom
-    if (filters.dateTo) payload.date_to = filters.dateTo
-    // 确认日期也要带上：否则「今天确认过」筛出 20 条，清除却按更宽的条件删
-    if (filters.confirmedFrom) payload.confirmed_from = filters.confirmedFrom
-    if (filters.confirmedTo) payload.confirmed_to = filters.confirmedTo
-    if (filters.detailPendingOnly) payload.detail_pending = true
+    if (!confirmedClearPayload.value) {
+      clearing.value = false
+      triggerToast('清除失败：缺少已确认的筛选条件快照', 'error')
+      return
+    }
+    payload = { ...confirmedClearPayload.value }
   }
 
   try {
     const res = await api.clearData(payload)
     const d = res?.deleted || {}
     const n = (d.shows || 0)
-    triggerToast(`已清除 ${n} 条演出数据`)
+    triggerToast(`已清除 ${n} 条演出记录`)
     // 清空后刷新列表与筛选项
     selectedRowIds.value = []
+    confirmedClearPayload.value = null
     await fetchShows()
     await loadFacets()
   } catch (e) {
@@ -1113,22 +1129,10 @@ async function executeClear(scope) {
 async function executeExport(scope) {
   showExportModal.value = false
   const selectedCount = selectedRowIds.value.length
-  const p = {}
-
-  if (scope === 'selected' && selectedCount > 0) {
-    p.ids = selectedRowIds.value.join(',')
-  } else {
-    if (filters.keyword.trim()) p.keyword = filters.keyword.trim()
-    if (filters.source !== 'all') p.source = filters.source
-    if (filters.city !== 'all') p.city = filters.city
-    if (filters.category !== 'all') p.category = filters.category
-    if (filters.status !== 'all') p.perf_state = filters.status
-    if (filters.dateFrom) p.date_from = filters.dateFrom
-    if (filters.dateTo) p.date_to = filters.dateTo
-    if (filters.confirmedFrom) p.confirmed_from = filters.confirmedFrom
-    if (filters.confirmedTo) p.confirmed_to = filters.confirmedTo
-    if (filters.detailPendingOnly) p.detail_pending = true
-  }
+  const p =
+    scope === 'selected' && selectedCount > 0
+      ? { ids: selectedRowIds.value.join(',') }
+      : buildFilterCriteria(appliedFilters.value)
 
   const url = api.exportUrl('xlsx', p)
   const scopeText = scope === 'selected' && selectedCount > 0
@@ -1426,7 +1430,7 @@ defineExpose({ refresh, fetchShows, loadFacets })
             :class="filters.detailPendingOnly
               ? 'border-amber-500 bg-amber-50 text-amber-700 font-semibold'
               : 'border-slate-200 bg-white text-slate-700 hover:border-amber-400'"
-            title="只看已入库列表但详情尚未补全的项目（可在数据采集页一键续采）"
+            title="只看详情尚未补全的项目；大麦可续采，其他来源可重新采集补全"
             @click="toggleDetailPending"
           >
             <span>待补详情</span>
@@ -1573,7 +1577,7 @@ defineExpose({ refresh, fetchShows, loadFacets })
             type="button" 
             class="h-8 px-3 rounded-xl border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 font-medium text-xs flex items-center gap-1.5 transition-all cursor-pointer shrink-0"
             :disabled="clearing"
-            @click="showClearModal = true"
+            @click="openClearModal"
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
             <span>清除数据</span>
@@ -1814,6 +1818,13 @@ defineExpose({ refresh, fetchShows, loadFacets })
       v-model:open="showClearModal"
       :selected-count="selectedRowIds.length"
       :total="total"
+      :filtered-events="clearPreview.events"
+      :filtered-channel-rows="clearPreview.channel_rows"
+      :filtered-raw-items="clearPreview.raw_items"
+      :has-active-filter="hasActiveAppliedFilter"
+      :has-pending-filter-changes="hasPendingFilterChanges"
+      :preview-loading="clearPreviewLoading"
+      :preview-error="clearPreviewError"
       :clearing="clearing"
       @clear="executeClear"
     />
@@ -1823,6 +1834,7 @@ defineExpose({ refresh, fetchShows, loadFacets })
       :detail-row="detailRow"
       :clean-poster-url="cleanPosterUrl"
       :format-show-time="formatShowTime"
+      :format-collected-time="formatUtcToLocal"
       :parse-price-chips="parsePriceChips"
       :format-price-ladder="formatPriceLadder"
       :status-badge-class="statusBadgeClass"

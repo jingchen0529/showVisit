@@ -1,0 +1,11 @@
+{
+  "captured_at": "2026-12-09",
+  "site": "https://piao.bjry.com/",
+  "api_host": "https://client.maitix.com",
+  "endpoints": [
+    "/api/pro/customizableProjects",
+    "/api/pro/queryProjectDetail"
+  ],
+  "opera_detail_site": "https://www.chinaopera.org.cn/",
+  "authentication": "none; public response snapshots"
+}

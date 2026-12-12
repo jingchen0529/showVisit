@@ -20,6 +20,8 @@ class CrawlJob(BaseModel):
         ]
     )
     cities: list[str] = Field(default_factory=lambda: ["北京"])
+    # 桌面端按各平台城市主数据分派。同一任务中，空列表表示该来源没有匹配城市。
+    city_scopes: dict[SourcePlatform, list[str]] | None = None
     keywords: list[str] = Field(default_factory=list)
     # 单平台分类；大麦映射 ctl，猫眼映射 categoryId，秀动映射 showStyle；空字符串 = 全部分类。
     # 多平台任务不共享分类体系，必须为空。
@@ -32,8 +34,8 @@ class CrawlJob(BaseModel):
     time_range: str = ""
     # 每个城市/关键词页数上限；0 = 不限制（跟列表 totalPage 采完）
     max_pages: int = 0
-    # 列表拿到链接后是否再拉详情（场次/票档/场馆）
-    enrich_detail: bool = True
+    # 列表拿到链接后是否再拉详情（场次/票档/场馆）；None 表示遵循配置文件 crawl.enrich_detail
+    enrich_detail: bool | None = None
     # 任务模式：full=列表+详情（默认）| resume_detail=仅续跑大麦断点与库内待补详情
     mode: str = "full"
     # 增量详情跳过：True 时跳过库内近期已完整且列表摘要未变的大麦项目

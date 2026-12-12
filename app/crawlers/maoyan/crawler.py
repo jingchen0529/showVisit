@@ -18,7 +18,8 @@ import json
 import logging
 import random
 import re
-from typing import Any, Sequence
+from pathlib import Path
+from typing import Any, Mapping, Sequence
 from urllib.parse import quote, urlencode
 
 from playwright.async_api import Error as PlaywrightError
@@ -38,6 +39,7 @@ from app.crawlers.maoyan.detail import (
     parse_maoyan_detail,
 )
 from app.models import RawShowItem, SourcePlatform
+from app.repositories.meta_repo import MetaRepository
 from app.utils.identity import stable_fallback_source_id
 from app.utils.text import clean_text
 
@@ -103,17 +105,19 @@ async ({ url, body }) => {
 
 
 def maoyan_supported_cities() -> list[str]:
-    """Return the exact city names accepted by the Maoyan API adapter."""
+    """Return the built-in fallback cities for the legacy sources API."""
     return list(_MAOYAN_CITY_IDS)
 
 
-def _get_city_id(city: str) -> int:
+def _get_city_id(city: str, extra_ids: Mapping[str, int] | None = None) -> int:
     """将城市名映射为猫眼 cityId。"""
     normalized = clean_text(city)
-    try:
-        return _MAOYAN_CITY_IDS[normalized]
-    except KeyError as exc:
-        raise ValueError(f"unknown maoyan city: {normalized or city}") from exc
+    city_id = _MAOYAN_CITY_IDS.get(normalized)
+    if city_id is None and extra_ids is not None:
+        city_id = extra_ids.get(normalized)
+    if city_id is None:
+        raise ValueError(f"unknown maoyan city: {normalized or city}")
+    return city_id
 
 
 class MaoyanCrawler(BaseCrawler):
@@ -121,6 +125,16 @@ class MaoyanCrawler(BaseCrawler):
 
     def build_captcha_solver(self) -> CaptchaSolver:
         return MaoyanCaptchaSolver(self.config)
+
+    def _load_extra_city_ids(self) -> dict[str, int]:
+        repo = MetaRepository(Path(self.config.storage.db_path))
+        ids: dict[str, int] = {}
+        for row in repo.cities(self.source.value):
+            name = clean_text(row["name"])
+            raw_id = str(row["external_id"] or "").strip()
+            if name and re.fullmatch(r"[0-9]+", raw_id) and (city_id := int(raw_id)) > 0:
+                ids[name] = city_id
+        return ids
 
     async def crawl(
         self,
@@ -139,9 +153,11 @@ class MaoyanCrawler(BaseCrawler):
             normalized = clean_text(str(keyword)).casefold()
             if normalized and normalized not in normalized_keywords:
                 normalized_keywords.append(normalized)
-        city_list = [clean_text(str(city)) for city in cities]
-        for city in city_list:
-            _get_city_id(city)
+        city_names = [clean_text(str(city)) for city in cities]
+        extra_ids = None
+        if any(city not in _MAOYAN_CITY_IDS for city in city_names):
+            extra_ids = await asyncio.to_thread(self._load_extra_city_ids)
+        city_list = [(city, _get_city_id(city, extra_ids)) for city in city_names]
         page_callback_invoked = False
 
         async def persist_page(page_items: list[RawShowItem]) -> None:
@@ -167,7 +183,7 @@ class MaoyanCrawler(BaseCrawler):
 
         async with self.session.page() as page:
             await self._ensure_channel_page(page)
-            for city in city_list:
+            for city, city_id in city_list:
                 page_callback_invoked = False
                 pages_label = "全部" if max_pages <= 0 else str(max_pages)
                 self.log.info(
@@ -183,6 +199,7 @@ class MaoyanCrawler(BaseCrawler):
                     "",
                     max_pages,
                     category,
+                    city_id=city_id,
                     keywords=normalized_keywords,
                     on_items_discovered=persist_page,
                 )
@@ -203,11 +220,13 @@ class MaoyanCrawler(BaseCrawler):
         max_pages: int,
         category: str = "",
         *,
+        city_id: int | None = None,
         keywords: Sequence[str] | None = None,
         on_items_discovered: ItemsCallback | None = None,
     ) -> list[RawShowItem]:
         collected: list[RawShowItem] = []
-        city_id = _get_city_id(city)
+        if city_id is None:
+            city_id = _get_city_id(city)
         category_id = self._category_id(category)
         self.log.info(
             "maoyan channel crawl: city=%s cityId=%s category=%r categoryId=%s keyword=%r",

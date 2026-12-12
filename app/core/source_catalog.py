@@ -1,0 +1,34 @@
+"""Stable source identities shared by configuration, API and CLI."""
+
+from app.models.enums import SourcePlatform
+
+SOURCE_LABELS = {
+    "damai": "大麦", "maoyan": "猫眼", "showstart": "秀动",
+    "ncpa": "国家大剧院", "bjry": "北京人民艺术剧院",
+    "cadxy": "长安大戏院", "bjjxxys": "吉祥大戏院",
+    "bjmlfdjy": "梅兰芳大剧院", "chinaopera": "中央歌剧院",
+    "fcchbj": "中山公园音乐堂", "poly": "保利票务",
+    "daeyes": "大眼睛票务", "tqpac": "北京天桥艺术中心",
+}
+PUBLIC_SOURCES = frozenset(SOURCE_LABELS) - {"damai", "maoyan", "showstart"}
+SOURCE_URLS = {
+    "ncpa": "https://www.chncpa.org", "bjry": "https://piao.bjry.com",
+    "cadxy": "https://www.cadxy.cn", "bjjxxys": "https://bjjxxys.maitix.com",
+    "bjmlfdjy": "https://www.bjmlfdjy.cn", "chinaopera": "https://www.chinaopera.org.cn",
+    "fcchbj": "https://fcchbj.polyt.cn", "poly": "https://www.polyt.cn",
+    "daeyes": "https://show.daeyes.com", "tqpac": "https://www.tqpac.com",
+}
+
+
+def parse_sources(values: list[str]) -> list[SourcePlatform]:
+    names = {name: key for key, name in SOURCE_LABELS.items()}
+    names.update({"人艺": "bjry", "天桥艺术中心": "tqpac", "保利": "poly"})
+    keys = [str(v).strip().lower() for v in values if str(v).strip()]
+    if not keys or "all" in keys or "全部" in keys:
+        return list(SourcePlatform)
+    result = []
+    for key in keys:
+        source = SourcePlatform(names.get(key, key))
+        if source not in result:
+            result.append(source)
+    return result

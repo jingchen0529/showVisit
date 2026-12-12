@@ -102,3 +102,76 @@ export function buildSelectedDeletePayload(rowOrId) {
   if (!id) throw new Error('缺少要删除的演出 ID')
   return { scope: 'selected', ids: id }
 }
+
+const FILTER_KEYS = [
+  'keyword',
+  'source',
+  'city',
+  'category',
+  'status',
+  'dateFrom',
+  'dateTo',
+  'confirmedFrom',
+  'confirmedTo',
+  'detailPendingOnly',
+]
+
+export function cloneShowFilters(filters = {}) {
+  return {
+    keyword: String(filters.keyword ?? ''),
+    source: String(filters.source ?? 'all') || 'all',
+    city: String(filters.city ?? 'all') || 'all',
+    category: String(filters.category ?? 'all') || 'all',
+    status: String(filters.status ?? 'all') || 'all',
+    dateFrom: String(filters.dateFrom ?? ''),
+    dateTo: String(filters.dateTo ?? ''),
+    confirmedFrom: String(filters.confirmedFrom ?? ''),
+    confirmedTo: String(filters.confirmedTo ?? ''),
+    detailPendingOnly: Boolean(filters.detailPendingOnly),
+  }
+}
+
+export function filtersEqual(a = {}, b = {}) {
+  const left = cloneShowFilters(a)
+  const right = cloneShowFilters(b)
+  return FILTER_KEYS.every((key) => {
+    if (key === 'keyword') return left.keyword.trim() === right.keyword.trim()
+    return left[key] === right[key]
+  })
+}
+
+export function buildFilterCriteria(filters = {}) {
+  const normalized = cloneShowFilters(filters)
+  const criteria = {}
+  if (normalized.keyword.trim()) criteria.keyword = normalized.keyword.trim()
+  if (normalized.source && normalized.source !== 'all') criteria.source = normalized.source
+  if (normalized.city && normalized.city !== 'all' && normalized.city !== '全部') {
+    criteria.city = normalized.city
+  }
+  if (normalized.category && normalized.category !== 'all') criteria.category = normalized.category
+  if (normalized.status && normalized.status !== 'all') criteria.perf_state = normalized.status
+  if (normalized.dateFrom) criteria.date_from = normalized.dateFrom
+  if (normalized.dateTo) criteria.date_to = normalized.dateTo
+  if (normalized.confirmedFrom) criteria.confirmed_from = normalized.confirmedFrom
+  if (normalized.confirmedTo) criteria.confirmed_to = normalized.confirmedTo
+  if (normalized.detailPendingOnly) criteria.detail_pending = true
+  return criteria
+}
+
+export function hasActiveClearFilters(filters = {}) {
+  const criteria = buildFilterCriteria(filters)
+  for (const key of ['city', 'keyword']) {
+    const val = criteria[key]
+    if (typeof val === 'string' && !val.replace(/[%_]/g, '')) {
+      delete criteria[key]
+    }
+  }
+  return Object.keys(criteria).length > 0
+}
+
+export function buildFilteredClearPayload(appliedFilters = {}) {
+  return {
+    scope: 'filtered',
+    ...buildFilterCriteria(appliedFilters),
+  }
+}

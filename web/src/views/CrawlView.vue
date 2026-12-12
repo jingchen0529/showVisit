@@ -7,7 +7,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
 import { translateLogText } from '@/utils/logTranslator'
-import { buildCrawlPayload, supportedCitiesForPlatform } from '@/utils/crawlCapabilities'
+import { buildCrawlPayload, supportedCitiesForPlatform, parseKeywordInput, reconcileSelectedCities } from '@/utils/crawlCapabilities'
+import { ALL_SOURCES, SOURCE_LABELS, resolveSources, needsShowstartMetadata, sourceLabel } from '@/utils/sourceCatalog'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import {
   Dialog,
@@ -18,22 +19,86 @@ import {
 } from '@/components/ui/dialog'
 
 // 1. 目标平台
-const selectedPlatforms = ref(['damai', 'maoyan', 'showstart'])
 const selectedPlatformTab = ref('all')
+const selectedPlatforms = computed(() => resolveSources(selectedPlatformTab.value))
+const platformChoices = [
+  { value: 'all', label: '全部平台' },
+  ...ALL_SOURCES.map(value => ({ value, label: SOURCE_LABELS[value] })),
+]
 
 // 平台主数据：城市（hot/letter）与分类，来自后端 /api/meta（SQLite 主表）
 const platformMeta = ref(null)
+const platformMetaLoading = ref(true)
+const cityCatalogErrors = ref({})
+const cityCatalogLoading = ref([])
+const dynamicCitySources = computed(() =>
+  ALL_SOURCES.filter(source => Object.hasOwn(platformMeta.value?.[source] || {}, 'cities_synced_at'))
+)
+const activeDynamicCitySources = computed(() =>
+  dynamicCitySources.value.filter(source => selectedPlatforms.value.includes(source))
+)
+const selectedCitiesSynced = computed(() =>
+  Boolean(platformMeta.value?.[selectedPlatformTab.value]?.cities_synced_at)
+)
+const activeCityCatalogErrors = computed(() =>
+  activeDynamicCitySources.value.filter(source => cityCatalogErrors.value[source])
+)
+const isLoadingActiveCities = computed(() =>
+  activeDynamicCitySources.value.some(source => cityCatalogLoading.value.includes(source))
+)
+let cityRefresh = null
 
 async function loadPlatformMeta() {
+  platformMetaLoading.value = true
   try {
     platformMeta.value = await api.getMeta()
+    return true
   } catch (e) {
     toast.error('获取平台城市与分类失败：' + (e.message || e))
+    return false
+  } finally {
+    platformMetaLoading.value = false
+  }
+}
+
+async function syncMissingCityCatalogs(sources = dynamicCitySources.value) {
+  if (cityRefresh) return cityRefresh
+  const pending = sources.filter(source => !platformMeta.value?.[source]?.cities_synced_at)
+  if (!pending.length) return
+  cityCatalogLoading.value = pending
+  cityRefresh = (async () => {
+    // The sync API serializes writes for all platforms.
+    for (const source of pending) {
+      try {
+        await api.syncMeta(source)
+        const updated = await api.getMeta(source)
+        platformMeta.value = { ...platformMeta.value, ...updated }
+        delete cityCatalogErrors.value[source]
+      } catch (error) {
+        cityCatalogErrors.value[source] = error.message || '同步失败'
+      } finally {
+        cityCatalogLoading.value = cityCatalogLoading.value.filter(code => code !== source)
+      }
+    }
+  })()
+  try {
+    await cityRefresh
+  } finally {
+    cityRefresh = null
+  }
+}
+
+async function refreshPlatformCities() {
+  if (await loadPlatformMeta()) {
+    for (const source of dynamicCitySources.value) {
+      if (platformMeta.value[source]?.cities_synced_at) delete cityCatalogErrors.value[source]
+    }
+    await syncMissingCityCatalogs()
   }
 }
 
 onMounted(() => {
-  loadPlatformMeta()
+  refreshPlatformCities()
 })
 
 const DAMAI_PRIMARY_CATEGORIES = [
@@ -149,23 +214,17 @@ const showstartSites = computed(() => {
 })
 
 function setPlatformTab(tab) {
-  if (tab === 'all') {
-    selectedPlatformTab.value = tab
-    selectedPlatforms.value = ['damai', 'maoyan', 'showstart']
-  } else if (tab === 'damai') {
-    selectedPlatformTab.value = tab
-    selectedPlatforms.value = ['damai']
-  } else if (tab === 'maoyan') {
-    selectedPlatformTab.value = tab
-    selectedPlatforms.value = ['maoyan']
-  } else if (tab === 'showstart') {
-    selectedPlatformTab.value = tab
-    selectedPlatforms.value = ['showstart']
-  } else {
-    selectedPlatformTab.value = tab
-    selectedPlatforms.value = ['damai']
+  if (selectedPlatformTab.value === tab) return
+  const previousCities = selectedCities.value
+  selectedPlatformTab.value = tab
+  if (platformMeta.value) {
+    selectedCities.value = reconcileSelectedCities(previousCities, availableCities.value, { platformChanged: true })
   }
-  if (tab !== 'damai') loadShowstartOptions()
+  searchCityQuery.value = ''
+  submitError.value = ''
+  if (hasCityChoices.value) scrollToLetter('ALL')
+  else activeLetter.value = 'ALL'
+  if (needsShowstartMetadata(tab)) loadShowstartOptions()
 }
 
 let lastNotifiedJobIdState = ''
@@ -187,14 +246,11 @@ let programmaticScrollTimer = null
 // 剧场/音乐现场展开/收起状态（默认收起为单行，与图 3 保持一致）
 const isTheaterExpanded = ref(false)
 
-// 摊平全平台完整城市列表（数据来自 /api/meta）
-const allFlatCities = computed(() =>
-  supportedCitiesForPlatform('all', platformMeta.value || {})
-)
-
 const availableCities = computed(() =>
-  supportedCitiesForPlatform(selectedPlatformTab.value, platformMeta.value || {})
+  supportedCitiesForPlatform(selectedPlatforms.value, platformMeta.value || {})
 )
+const hasCityChoices = computed(() => availableCities.value.length > 1)
+const singleCity = computed(() => availableCities.value.length === 1 ? availableCities.value[0] : '')
 
 const availableCitySet = computed(() => new Set(availableCities.value))
 
@@ -214,18 +270,13 @@ watch([selectedCities, showstartOptions], () => {
 }, { flush: 'sync' })
 
 watch(availableCities, (cities) => {
-  if (selectedCities.value.includes('全部')) return
-  const allowed = new Set(cities)
-  selectedCities.value = selectedCities.value.filter(city => allowed.has(city))
+  if (platformMeta.value) selectedCities.value = reconcileSelectedCities(selectedCities.value, cities)
 }, { flush: 'sync' })
 
-// 当前平台对应的主数据城市数组（'all' 为三平台合并）
+// 当前平台对应的主数据城市数组（'all' 为各平台城市并集）
 const activeMetaCities = computed(() => {
   const meta = platformMeta.value || {}
-  const platforms =
-    selectedPlatformTab.value === 'all'
-      ? ['damai', 'maoyan', 'showstart']
-      : [selectedPlatformTab.value]
+  const platforms = selectedPlatforms.value
   const out = []
   for (const p of platforms) for (const c of meta[p]?.cities || []) out.push(c)
   return out
@@ -272,18 +323,18 @@ const displayedAlphabetLetters = computed(() =>
 
 function scrollToLetter(letter) {
   activeLetter.value = letter
-  isProgrammaticScroll = true
-  if (programmaticScrollTimer) clearTimeout(programmaticScrollTimer)
-  programmaticScrollTimer = setTimeout(() => {
-    isProgrammaticScroll = false
-  }, 700)
-
   nextTick(() => {
     if (!cityScrollAreaRef.value) return
     const scrollEl = cityScrollAreaRef.value.$el || cityScrollAreaRef.value
     const viewport = scrollEl.querySelector?.('[data-radix-scroll-area-viewport]') || scrollEl
 
     if (!viewport) return
+
+    isProgrammaticScroll = true
+    clearTimeout(programmaticScrollTimer)
+    programmaticScrollTimer = setTimeout(() => {
+      isProgrammaticScroll = false
+    }, 700)
 
     if (letter === 'ALL') {
       viewport.scrollTo({ top: 0, behavior: 'smooth' })
@@ -330,25 +381,16 @@ function handleCityAreaScroll(e) {
   }
 }
 
-onMounted(() => {
-  nextTick(() => {
-    if (!cityScrollAreaRef.value) return
-    const scrollEl = cityScrollAreaRef.value.$el || cityScrollAreaRef.value
-    const viewport = scrollEl.querySelector?.('[data-radix-scroll-area-viewport]') || scrollEl
-    if (viewport) {
-      viewport.addEventListener('scroll', handleCityAreaScroll, { passive: true })
-    }
-  })
-})
+watch(cityScrollAreaRef, (area, _, onCleanup) => {
+  if (!area) return
+  const scrollEl = area.$el || area
+  const viewport = scrollEl.querySelector?.('[data-radix-scroll-area-viewport]') || scrollEl
+  viewport.addEventListener('scroll', handleCityAreaScroll, { passive: true })
+  onCleanup(() => viewport.removeEventListener('scroll', handleCityAreaScroll))
+}, { flush: 'post' })
 
 onUnmounted(() => {
-  if (cityScrollAreaRef.value) {
-    const scrollEl = cityScrollAreaRef.value.$el || cityScrollAreaRef.value
-    const viewport = scrollEl.querySelector?.('[data-radix-scroll-area-viewport]') || scrollEl
-    if (viewport) {
-      viewport.removeEventListener('scroll', handleCityAreaScroll)
-    }
-  }
+  clearTimeout(programmaticScrollTimer)
 })
 
 function selectCity(city) {
@@ -357,6 +399,7 @@ function selectCity(city) {
 
 // 执行参数：采集页数上限 (空字符串 = 全量)
 const maxPagesInput = ref('10')
+const keywordInput = ref('')
 // 大麦防风控参数：增量跳过（跳过 24h 内已完整老项目）、超稳低频节拍、按真实 HTTP 请求配额安全分批
 const incrementalDetail = ref(true)
 const paceProfile = ref('safe')
@@ -440,7 +483,7 @@ const isCrawling = computed(() =>
 
 function sourcesLabel(sources) {
   return (sources || [])
-    .map(s => (s === 'damai' ? '大麦网' : s === 'maoyan' ? '猫眼' : s === 'showstart' ? '秀动' : s))
+    .map(sourceLabel)
     .join('/') || '大麦网'
 }
 
@@ -845,6 +888,7 @@ async function refreshJobs() {
 }
 
 async function startCrawl() {
+  if (starting.value || isLoadingActiveCities.value) return
   if (selectedCities.value.length === 0) {
     submitError.value = '请至少选择一个城市'
     return
@@ -863,6 +907,7 @@ async function startCrawl() {
     const payload = buildCrawlPayload({
       platforms: selectedPlatforms.value,
       cities: citiesToSubmit,
+      keywords: parseKeywordInput(keywordInput.value),
       category: selectedPlatformTab.value === 'damai'
         ? damaiCategoryValue.value
         : selectedPlatformTab.value === 'maoyan'
@@ -884,13 +929,13 @@ async function startCrawl() {
           }
         : {}),
     })
-    const submittedJob = await api.startCrawl(payload)
+    const submittedJob = await api.startCrawl({ ...payload, scope_to_platform_cities: true })
     // 提交接口已返回新任务及首批日志，立即切换，不等待下一轮轮询。
     activateJobRecord(submittedJob)
     liveJob.value = submittedJob
     selectedJobId.value = submittedJob.id
     jobs.value = [submittedJob, ...jobs.value.filter(job => job.id !== submittedJob.id)]
-    const hint = isAllSelected.value ? '全国全量' : `${citiesToSubmit.length} 城`
+    const hint = isAllSelected.value ? '全部城市' : `${citiesToSubmit.length} 城`
     const categoryHint = selectedPlatformTab.value === 'damai'
       ? ` · 大麦${[damaiCategoryValue.value, damaiSubcategoryValue.value].filter(Boolean).join('/') || '全部分类'}`
       : selectedPlatformTab.value === 'maoyan'
@@ -1054,7 +1099,7 @@ async function cancelCurrentCrawlFromModal() {
 
 onMounted(() => {
   checkBingtuoCredentials()
-  loadShowstartOptions()
+  if (needsShowstartMetadata(selectedPlatformTab.value)) loadShowstartOptions()
   refreshTotal()
   refreshJobs()
   refreshPending()
@@ -1075,6 +1120,7 @@ defineExpose({
   checkBingtuo,
   checkBingtuoCredentials,
   refreshBingtuoBalance,
+  refreshPlatformCities,
 })
 </script>
 
@@ -1105,7 +1151,7 @@ defineExpose({
             {{ isCrawling ? '演艺数据实时采集任务执行中' : '数据采集系统正处于就绪状态' }}
           </h1>
           <p class="text-xs md:text-sm text-white/85 mt-2 leading-relaxed font-normal">
-            本模块支持按平台、城市、分类和页数采集大麦网、猫眼与秀动演出数据，并在运行日志中展示实际进度和错误。
+            支持大麦、猫眼、秀动及 10 个剧院与票务来源，按城市、关键词和页数采集，在运行日志中查看进度与结果。
           </p>
         </div>
 
@@ -1304,39 +1350,19 @@ defineExpose({
           <!-- Step 1: 选择目标演艺平台 (Platform) -->
           <div class="step-group mb-6">
             <div class="text-xs font-bold text-slate-700 mb-3">1. 选择目标演艺平台 (Platform)</div>
-            <div class="segmented-control bg-slate-100/80 p-1.5 rounded-xl flex items-center gap-1.5 border border-slate-200/60">
+            <div class="flex flex-wrap items-center gap-2" aria-label="采集平台">
               <Button
-                variant="ghost"
-                class="seg-btn flex-1 h-auto py-2 px-3 rounded-lg text-xs font-medium transition-all text-center cursor-pointer"
-                :class="selectedPlatformTab === 'all' ? 'bg-white text-slate-900 font-bold shadow-xs' : 'text-slate-500 hover:text-slate-800'"
-                @click="setPlatformTab('all')"
+                v-for="choice in platformChoices"
+                :key="choice.value"
+                type="button"
+                variant="outline"
+                class="h-auto min-h-9 py-2 px-3 rounded-lg text-xs font-medium whitespace-normal text-left"
+                :class="selectedPlatformTab === choice.value ? 'border-[var(--primary)] bg-[var(--primary-light)] font-semibold' : 'border-slate-200 text-slate-600'"
+                :style="selectedPlatformTab === choice.value ? { color: 'var(--primary)' } : {}"
+                :aria-pressed="selectedPlatformTab === choice.value"
+                @click="setPlatformTab(choice.value)"
               >
-                全部平台 (All Platforms)
-              </Button>
-              <Button
-                variant="ghost"
-                class="seg-btn flex-1 h-auto py-2 px-3 rounded-lg text-xs font-medium transition-all text-center cursor-pointer"
-                :class="selectedPlatformTab === 'damai' ? 'bg-white font-bold shadow-xs' : 'text-slate-500 hover:text-slate-800'"
-                :style="selectedPlatformTab === 'damai' ? { color: 'var(--primary)' } : {}"
-                @click="setPlatformTab('damai')"
-              >
-                大麦网 (Damai)
-              </Button>
-              <Button
-                variant="ghost"
-                class="seg-btn flex-1 h-auto py-2 px-3 rounded-lg text-xs font-medium transition-all text-center cursor-pointer"
-                :class="selectedPlatformTab === 'maoyan' ? 'bg-white text-slate-900 font-bold shadow-xs' : 'text-slate-400'"
-                @click="setPlatformTab('maoyan')"
-              >
-                猫眼演出
-              </Button>
-              <Button
-                variant="ghost"
-                class="seg-btn flex-1 h-auto py-2 px-3 rounded-lg text-xs font-medium transition-all text-center cursor-pointer"
-                :class="selectedPlatformTab === 'showstart' ? 'bg-white text-slate-900 font-bold shadow-xs' : 'text-slate-400'"
-                @click="setPlatformTab('showstart')"
-              >
-                秀动ShowStart
+                {{ choice.label }}
               </Button>
             </div>
 
@@ -1510,15 +1536,23 @@ defineExpose({
           </div>
 
           <!-- Step 2: 选择目标地域城市 (Target Cities) -->
-          <div class="step-group mb-5">
-            <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
-              <div class="flex items-center gap-2">
-                <span class="text-xs font-bold text-slate-700">2. 选择目标地域城市</span>
-                <span class="text-[11px] text-slate-400 font-normal">当前平台支持 {{ availableCities.length }} 市</span>
+          <div class="step-group mb-5" role="group" aria-label="采集城市">
+            <div class="flex flex-wrap items-center justify-between gap-2" :class="{ 'mb-3': hasCityChoices }">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-xs font-bold text-slate-700">{{ hasCityChoices ? '2. 选择目标地域城市' : '2. 采集城市' }}</span>
+                <span v-if="platformMetaLoading || isLoadingActiveCities" role="status" class="text-[11px] text-slate-500">正在同步城市列表…</span>
+                <span v-else-if="!platformMeta" role="status" class="text-[11px] text-slate-500">城市列表加载失败</span>
+                <span v-else-if="singleCity" class="inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-700">
+                  {{ singleCity }} <span class="text-[11px] font-normal text-slate-500">已选</span>
+                </span>
+                <span v-else-if="hasCityChoices" class="text-[11px] text-slate-400 font-normal">
+                  当前可选 {{ availableCities.length }} 个城市<span v-if="selectedCitiesSynced"> · 来源已同步</span>
+                </span>
+                <span v-else class="text-[11px] text-slate-500">暂无可选城市</span>
               </div>
 
               <!-- 搜索与全选快速控制 -->
-              <div class="flex items-center gap-2.5">
+              <div v-if="hasCityChoices" class="flex items-center gap-2.5">
                 <div class="relative w-44">
                   <Input
                     type="text"
@@ -1533,9 +1567,10 @@ defineExpose({
                   variant="ghost"
                   class="h-8 px-2.5 text-xs font-medium text-slate-500 hover:text-[var(--primary)] cursor-pointer"
                   :class="{ 'font-bold text-[var(--primary)]': isAllSelected }"
+                  :disabled="!availableCities.length || isLoadingActiveCities"
                   @click="selectedCities = ['全部']"
                 >
-                  全国全量
+                  全部城市
                 </Button>
 
                 <Button
@@ -1548,8 +1583,13 @@ defineExpose({
               </div>
             </div>
 
+            <div v-if="activeCityCatalogErrors.length" role="status" class="my-3 flex items-center gap-2 text-xs text-slate-600">
+              <span>{{ activeCityCatalogErrors.map(sourceLabel).join('、') }}城市同步失败，当前显示本地城市。</span>
+              <Button type="button" variant="link" class="h-auto p-0 text-xs" @click="syncMissingCityCatalogs(activeCityCatalogErrors)">重试</Button>
+            </div>
+
             <!-- 当前已选概况 -->
-            <div class="flex items-center gap-2 mb-3 text-xs">
+            <div v-if="hasCityChoices" class="flex items-center gap-2 mb-3 text-xs">
               <span class="text-slate-400 font-medium shrink-0">当前已选：</span>
               <span v-if="isAllSelected" class="px-2.5 py-0.5 rounded text-[11px] font-bold" :style="{ backgroundColor: 'var(--primary-light)', color: 'var(--primary)' }">🌐 当前平台全部城市 ({{ availableCities.length }} 市)</span>
               <span v-else-if="selectedCities.length === 0" class="text-slate-400 italic">未选择</span>
@@ -1561,7 +1601,7 @@ defineExpose({
             </div>
 
             <!-- 按字母查找 快速索引定位条 (Alphabet Navigation Index) -->
-            <div class="flex items-center gap-1.5 overflow-x-auto py-1.5 mb-3 text-[11px] font-medium custom-dark-scrollbar border-b border-slate-100">
+            <div v-if="hasCityChoices" class="flex items-center gap-1.5 overflow-x-auto py-1.5 mb-3 text-[11px] font-medium custom-dark-scrollbar border-b border-slate-100">
               <span class="text-slate-400 font-bold shrink-0 mr-1">按字母查找:</span>
               <Button
                 type="button"
@@ -1574,6 +1614,7 @@ defineExpose({
                 全部
               </Button>
               <Button
+                v-if="filteredHotCities.length"
                 type="button"
                 variant="ghost"
                 class="h-auto px-2 py-0.5 rounded text-[11px] font-bold transition-all cursor-pointer shrink-0"
@@ -1599,6 +1640,7 @@ defineExpose({
 
             <!-- 固定高度的独立滚动视口，字母索引只滚动这里，不带动整个页面 -->
             <ScrollArea
+              v-if="hasCityChoices"
               ref="cityScrollAreaRef"
               class="h-[360px] rounded-xl border border-slate-200/60 bg-slate-50/70"
             >
@@ -1663,7 +1705,7 @@ defineExpose({
 
                 <!-- 搜索无匹配时的提示 -->
                 <div v-if="filteredHotCities.length === 0 && groupedAlphabetCategories.length === 0" class="py-6 text-center text-xs text-slate-400">
-                  未找到匹配“{{ searchCityQuery }}”的城市
+                  {{ isLoadingActiveCities ? '正在加载城市…' : searchCityQuery ? `未找到匹配“${searchCityQuery}”的城市` : '暂无可选城市' }}
                 </div>
               </div>
             </ScrollArea>
@@ -1686,6 +1728,11 @@ defineExpose({
             <!-- 参数配置区 -->
             <div class="grid grid-cols-1 gap-3 mb-4">
 
+              <div class="space-y-1.5">
+                <label for="crawl-keywords" class="text-xs font-bold text-slate-700">关键词（可选）</label>
+                <Input id="crawl-keywords" v-model="keywordInput" placeholder="如：晋剧，欢乐颂；留空采集全部" class="h-9 text-xs" />
+                <p class="text-[11px] text-slate-500">多个关键词用逗号分隔，匹配任意一个；同一来源的重复结果会合并。</p>
+              </div>
               <!-- 采集页数上限 -->
               <div class="bg-slate-50/80 rounded-xl py-2.5 px-4 border border-slate-200/70 flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
                 <span class="text-xs font-bold text-slate-700 shrink-0 flex items-center gap-1.5">
@@ -1868,7 +1915,7 @@ defineExpose({
                   backgroundColor: 'var(--primary)',
                   boxShadow: '0 6px 18px -4px var(--primary-shadow, rgba(235, 79, 154, 0.35))'
                 }"
-                :disabled="starting"
+                :disabled="starting || isLoadingActiveCities"
                 @click="onEngineButton"
               >
                 <template v-if="starting">

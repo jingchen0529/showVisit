@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   buildCrawlPayload,
+  reconcileSelectedCities,
   supportedCitiesForPlatform,
 } from '../src/utils/crawlCapabilities.js'
 
@@ -174,4 +175,40 @@ test('damai anti-risk controls are passed when damai is included and omitted oth
     }),
     /单批详情上限/,
   )
+})
+
+test('new public source cities are available without Showstart metadata', () => {
+  const meta = { ncpa: { cities: [{ name: '北京' }] }, poly: { cities: [{ name: '上海' }, { name: '北京' }] } }
+  assert.deepEqual(supportedCitiesForPlatform('ncpa', meta), ['北京'])
+  assert.deepEqual(supportedCitiesForPlatform('poly', meta), ['上海', '北京'])
+  assert.deepEqual(supportedCitiesForPlatform('all', meta), ['北京', '上海'])
+})
+
+test('switching platforms keeps shared cities and falls back to Beijing for an incompatible city', () => {
+  assert.deepEqual(reconcileSelectedCities(['上海'], ['北京', '上海']), ['上海'])
+  assert.deepEqual(reconcileSelectedCities(['成都'], ['北京', '上海']), ['北京'])
+  assert.deepEqual(reconcileSelectedCities(['全部'], ['北京', '上海']), ['全部'])
+  assert.deepEqual(reconcileSelectedCities(['全部'], ['北京', '上海'], { platformChanged: true }), ['北京'])
+  assert.deepEqual(reconcileSelectedCities([], ['北京', '上海']), [])
+  assert.deepEqual(reconcileSelectedCities(['成都'], []), [])
+})
+
+test('automatically selects the only available city', () => {
+  assert.deepEqual(reconcileSelectedCities([], ['北京']), ['北京'])
+  assert.deepEqual(reconcileSelectedCities(['全部'], ['北京']), ['北京'])
+  assert.deepEqual(reconcileSelectedCities(['成都'], ['上海'], { platformChanged: true }), ['上海'])
+})
+
+test('new source payload ignores legacy category and Showstart-only filters', () => {
+  const payload = buildCrawlPayload({ platforms: ['ncpa'], cities: ['北京'], category: '话剧', siteId: 'old-site', showstartDate: '2026-12-09', maxPages: '' })
+  assert.equal(payload.category, '')
+  assert.equal(payload.site_id, '')
+  assert.equal(payload.time_range, '')
+  assert.deepEqual(payload.sources, ['ncpa'])
+})
+
+test('keyword entry splits Chinese and western separators without duplicates', async () => {
+  const { parseKeywordInput } = await import('../src/utils/crawlCapabilities.js')
+  assert.deepEqual(parseKeywordInput(' 晋剧，欢乐颂,晋剧\n永定门里 '), ['晋剧', '欢乐颂', '永定门里'])
+  assert.deepEqual(parseKeywordInput(''), [])
 })

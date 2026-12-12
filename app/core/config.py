@@ -290,6 +290,17 @@ class SourcesConfig(BaseModel):
         )
     )
 
+    ncpa: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://www.chncpa.org"))
+    bjry: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://piao.bjry.com"))
+    cadxy: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://www.cadxy.cn"))
+    bjjxxys: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://bjjxxys.maitix.com"))
+    bjmlfdjy: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://www.bjmlfdjy.cn"))
+    chinaopera: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://www.chinaopera.org.cn"))
+    fcchbj: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://fcchbj.polyt.cn"))
+    poly: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://www.polyt.cn"))
+    daeyes: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://show.daeyes.com"))
+    tqpac: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://www.tqpac.com"))
+
 
 class StorageConfig(BaseModel):
     backend: str = "json"  # json | sqlite

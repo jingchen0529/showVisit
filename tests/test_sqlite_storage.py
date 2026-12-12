@@ -1072,3 +1072,91 @@ def test_count_preexisting_rows_ignores_this_runs_own_checkpoints(tmp_path):
     storage.save_checkpoint([raw], enriched)
 
     assert storage.count_preexisting_rows(enriched) == 0
+
+
+def test_recrawl_missing_session_date_does_not_delete_historical_session(tmp_path):
+    """Spec 1：第一次采到完整两场，第二次第二场缺日期（即使误标完整）也不得删除历史场次 999。"""
+    storage = SqliteStorage(tmp_path)
+    first = RawShowItem(
+        source=SourcePlatform.DAEYES,
+        source_id="10385",
+        title="双场保护测试",
+        sessions_raw=[
+            {
+                "id": "100",
+                "name": "第一场",
+                "start_time": "2026-12-20 19:30:00",
+                "status": "onsale",
+                "ticket_tiers": [{"sku_id": "a", "name": "80元", "price": 80}],
+            },
+            {
+                "id": "999",
+                "name": "第二场",
+                "start_time": "2026-12-21 19:30:00",
+                "status": "onsale",
+                "ticket_tiers": [{"sku_id": "b", "name": "180元", "price": 180}],
+            },
+        ],
+        raw_payload={
+            "detail": {
+                "detail_complete": True,
+                "ticket_sessions_requested": 2,
+                "ticket_sessions_fetched": 2,
+                "ticket_sessions_failed": [],
+            }
+        },
+    )
+    first_shows = normalize_items([first])
+    assert len(first_shows) == 2
+    storage.save_checkpoint([first], first_shows)
+
+    second = first.model_copy(deep=True)
+    second.sessions_raw[1]["start_time"] = ""
+    # 即使上游或采集器误将 detail_complete 标为 True，规范化与入库也必须拦截降级。
+    second_shows = normalize_items([second])
+    assert len(second_shows) == 1
+    assert second_shows[0].extras["detail_complete"] is False
+    assert second_shows[0].extras["detail_pending"] is True
+
+    storage.save_checkpoint([second], second_shows)
+
+    repo = ShowRepository(storage.db_path)
+    persisted = repo.list_shows(ShowQuery(dedupe=False))
+    session_ids = sorted(row["sessions"][0]["session_id"] for row in persisted)
+    assert session_ids == ["100", "999"]
+
+
+def test_same_time_unnamed_sessions_survive_normalize_and_sqlite_storage(tmp_path):
+    """Spec 8：无平台场次 ID 且时间名称完全相同的 100 元和 500 元场次入库不得互相覆盖。"""
+    storage = SqliteStorage(tmp_path)
+    raw = RawShowItem(
+        source=SourcePlatform.DAMAI,
+        source_id="same-time-two",
+        title="同时间双场演出",
+        venue_name="测试剧场",
+        sessions_raw=[
+            {
+                "name": "同名场次",
+                "start_time": "2030-03-01 19:30",
+                "ticket_tiers": [{"sku_id": "cheap", "name": "普通区", "price": 100}],
+            },
+            {
+                "name": "同名场次",
+                "start_time": "2030-03-01 19:30",
+                "ticket_tiers": [{"sku_id": "vip", "name": "VIP区", "price": 500}],
+            },
+        ],
+        raw_payload={"detail": {"detail_complete": True}},
+    )
+    shows = normalize_items([raw])
+    assert len(shows) == 2
+    assert len({s.id for s in shows}) == 2
+
+    storage.save_checkpoint([raw], shows)
+    storage.save_checkpoint([raw], shows)
+
+    repo = ShowRepository(storage.db_path)
+    persisted = repo.list_shows(ShowQuery(dedupe=False))
+    assert len(persisted) == 2
+    prices = sorted(row["price"]["min_price"] for row in persisted)
+    assert prices == [100.0, 500.0]

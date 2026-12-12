@@ -21,6 +21,8 @@ from app.models import (
     Venue,
 )
 from app.utils.identity import has_explicit_year, stable_fallback_source_id
+from app.core.source_catalog import PUBLIC_SOURCES
+from app.pipeline.dedupe import event_group_id, available_single_prices
 from app.utils.text import clean_poster_url, clean_text, split_artists
 from app.utils.timeparse import parse_chinese_datetime, parse_price_range
 
@@ -28,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 
 _STATUS_MAP: list[tuple[tuple[str, ...], ShowStatus]] = [
-    (("售罄", "已售罄", "sold out", "soldout"), ShowStatus.SOLD_OUT),
+    (("售罄", "已售罄", "sold out", "soldout", "sold_out"), ShowStatus.SOLD_OUT),
     # 「停售」必须排在「售」之前匹配，否则会被「在售」规则先吃掉
     (("停售", "已停售", "off sale", "off_sale", "offsale"), ShowStatus.OFF_SALE),
     (("预售", "即将开售", "未开售", "pending", "presale"), ShowStatus.PRESALE),
@@ -40,12 +42,26 @@ _STATUS_MAP: list[tuple[tuple[str, ...], ShowStatus]] = [
 
 
 def _opt_float(value: object) -> float | None:
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
         return None
     try:
-        return float(value)  # type: ignore[arg-type]
+        parsed = float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return None
+    return parsed if parsed == parsed and abs(parsed) != float("inf") else None
+
+
+def _opt_positive_int(value: object) -> int | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if parsed != parsed or abs(parsed) == float("inf") or not parsed.is_integer():
+        return None
+    ival = int(parsed)
+    return ival if ival >= 1 else None
 
 
 def _parse_session_start(raw_session: dict) -> datetime | None:
@@ -200,6 +216,18 @@ def _session_identity(show: Show, session: ShowSession) -> str:
     return _sha256_hex(parts)[:16]
 
 
+def _is_already_split_show(show: Show, project_id: str, identity: str) -> bool:
+    """判断单场次 Show 是否已带有本次场次拆分生成的稳定 ID（含防撞后缀）。"""
+    if len(show.sessions) != 1:
+        return False
+    return bool(
+        re.fullmatch(
+            rf"{re.escape(project_id)}:s:{re.escape(identity)}(?::[2-9]\d*)?",
+            show.id,
+        )
+    )
+
+
 def _session_collision_key(session: ShowSession) -> str:
     return json.dumps(
         session.model_dump(mode="json"),
@@ -246,25 +274,33 @@ def normalize_one(raw: RawShowItem) -> Show | None:
         for t in s.get("ticket_tiers") or s.get("skus") or []:
             if not isinstance(t, dict):
                 continue
-            tp = t.get("price")
-            try:
-                price_val = float(tp) if tp is not None and tp != "" else None
-            except (TypeError, ValueError):
+            price_val = _opt_float(t.get("price"))
+            if price_val is not None and price_val < 0:
                 price_val = None
-            tiers.append(
-                TicketTier(
-                    sku_id=str(t.get("sku_id") or t.get("skuId") or ""),
-                    name=clean_text(str(t.get("name") or t.get("priceName") or "")),
-                    price=price_val,
-                    original_price=_opt_float(t.get("original_price")),
-                    status=str(t.get("status") or ""),
-                    salable=bool(t.get("salable")),
-                    sale_start_time=parse_chinese_datetime(str(t.get("sale_start_time") or "")),
-                    sale_end_time=parse_chinese_datetime(str(t.get("sale_end_time") or "")),
-                    instruction=clean_text(str(t.get("instruction") or "")),
-                    raw=clean_text(str(t.get("raw") or t.get("name") or "")),
+            try:
+                tiers.append(
+                    TicketTier(
+                        sku_id=str(t.get("sku_id") or t.get("skuId") or ""),
+                        name=clean_text(str(t.get("name") or t.get("priceName") or "")),
+                        price=price_val,
+                        ticket_count=_opt_positive_int(t.get("ticket_count")),
+                        price_kind=str(t.get("price_kind") or "unknown"),
+                        original_price=_opt_float(t.get("original_price")),
+                        status=str(t.get("status") or ""),
+                        salable=bool(t.get("salable")),
+                        sale_start_time=parse_chinese_datetime(str(t.get("sale_start_time") or "")),
+                        sale_end_time=parse_chinese_datetime(str(t.get("sale_end_time") or "")),
+                        instruction=clean_text(str(t.get("instruction") or "")),
+                        raw=clean_text(str(t.get("raw") or t.get("name") or "")),
+                    )
                 )
-            )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "skip malformed ticket tier source=%s source_id=%s err=%s",
+                    raw.source.value,
+                    source_id,
+                    exc,
+                )
         sessions.append(
             ShowSession(
                 session_id=str(s.get("id") or s.get("session_id") or s.get("sessionId") or ""),
@@ -316,17 +352,27 @@ def normalize_one(raw: RawShowItem) -> Show | None:
         if timed:
             start = min(timed)
 
-    # 汇总全部票档价格 → 80|180|280
+    # 汇总全部票档价格 → 80|180|280；项目级参考价单独留存，拆分场次时禁止串用。
     tier_prices: list[float] = []
     for s in sessions:
         for t in s.ticket_tiers:
             if t.price is not None:
                 tier_prices.append(float(t.price))
+    project_ref_price = build_price_range(tier_prices=[], price_raw=raw.price_raw)
     price = build_price_range(tier_prices=tier_prices, price_raw=raw.price_raw)
 
     detail_complete = bool(detail_blob.get("detail_complete", bool(raw.sessions_raw)))
     if raw.source.value == "showstart":
         detail_complete = bool(detail_blob) and detail_complete
+    requested_sessions = int(detail_blob.get("ticket_sessions_requested") or 0)
+    failed_sessions = detail_blob.get("ticket_sessions_failed") or []
+    if detail_complete:
+        if failed_sessions:
+            detail_complete = False
+        elif requested_sessions > len(sessions):
+            detail_complete = False
+        elif sessions and any(s.start_time is None for s in sessions):
+            detail_complete = False
 
     show = Show(
         id=Show.make_id(raw.source, source_id),
@@ -357,13 +403,17 @@ def normalize_one(raw: RawShowItem) -> Show | None:
             "start_time_raw": raw.start_time_raw,
             "price_raw": price.raw or raw.price_raw,
             "price_ladder": price.raw if "|" in (price.raw or "") else "",
+            "project_price_raw": raw.price_raw,
+            "project_min_price": project_ref_price.min_price,
+            "project_max_price": project_ref_price.max_price,
+            "has_explicit_sessions": bool(raw.sessions_raw),
             "price_unavailable": bool(detail_blob.get("price_unavailable")),
             "price_unavailable_reason": clean_text(str(detail_blob.get("price_unavailable_reason") or "")),
             "from_api": raw.raw_payload.get("from_api"),
             "detail_enriched": bool(detail_blob),
             "detail_complete": detail_complete,
             "detail_pending": bool(
-                raw.source.value in {"damai", "showstart"}
+                raw.source.value in ({"damai", "showstart"} | PUBLIC_SOURCES)
                 and not detail_complete
             ),
             "calendar_date_count": int(detail_blob.get("calendar_date_count") or 0),
@@ -434,6 +484,7 @@ def split_show_by_sessions(show: Show) -> list[Show]:
       按该场次重算，其余字段沿用父记录。
     """
     valid_sessions = [s for s in show.sessions if has_valid_show_date(s.start_time)]
+    dropped_invalid_sessions = len(show.sessions) - len(valid_sessions)
     valid_sessions.sort(
         key=lambda session: (
             session.start_time,
@@ -442,6 +493,25 @@ def split_show_by_sessions(show: Show) -> list[Show]:
         )
     )
     project_id = Show.make_id(show.source, show.source_id)
+    already_split = (
+        len(show.sessions) == 1
+        and len(valid_sessions) == 1
+        and _is_already_split_show(
+            show, project_id, _session_identity(show, valid_sessions[0])
+        )
+    )
+    extras_dict = show.extras if isinstance(show.extras, dict) else {}
+    requested_sessions = int(extras_dict.get("ticket_sessions_requested") or 0)
+    failed_sessions = extras_dict.get("ticket_sessions_failed") or []
+    snapshot_incomplete = (
+        not already_split
+        and (
+            dropped_invalid_sessions > 0
+            or bool(failed_sessions)
+            or (requested_sessions > 0 and len(valid_sessions) < requested_sessions)
+        )
+    )
+    tracks_detail_pending = show.source.value in ({"damai", "showstart"} | PUBLIC_SOURCES)
 
     if not valid_sessions:
         # 全部场次都无有效日期：保留一条兜底，并清掉不可靠的主时间
@@ -449,7 +519,13 @@ def split_show_by_sessions(show: Show) -> list[Show]:
         base.id = f"{project_id}:1"
         base.start_time = None
         if isinstance(base.extras, dict):
-            base.extras = {**base.extras, "session_count": len(base.sessions)}
+            next_extras = {**base.extras, "session_count": len(base.sessions)}
+            if snapshot_incomplete or dropped_invalid_sessions > 0:
+                next_extras["detail_complete"] = False
+                next_extras["dropped_invalid_sessions"] = dropped_invalid_sessions
+                if tracks_detail_pending:
+                    next_extras["detail_pending"] = True
+            base.extras = next_extras
         return [base]
 
     identities = [_session_identity(show, session) for session in valid_sessions]
@@ -459,39 +535,81 @@ def split_show_by_sessions(show: Show) -> list[Show]:
     out: list[Show] = []
     for sess, identity in zip(valid_sessions, identities, strict=True):
         part = show.model_copy(deep=True)
-        identity_occurrences[identity] += 1
-        collision_index = identity_occurrences[identity]
-        suffix = (
-            f":{collision_index}"
-            if identity_counts[identity] > 1 and collision_index > 1
-            else ""
-        )
-        part.id = f"{project_id}:s:{identity}{suffix}"
+        if already_split:
+            part.id = show.id
+        else:
+            identity_occurrences[identity] += 1
+            collision_index = identity_occurrences[identity]
+            suffix = (
+                f":{collision_index}"
+                if identity_counts[identity] > 1 and collision_index > 1
+                else ""
+            )
+            part.id = f"{project_id}:s:{identity}{suffix}"
         part.sessions = [sess.model_copy(deep=True)]
         part.start_time = sess.start_time
-        # 单场次详情有时只在演出级提供结束时间；再次拆分已规范化的 Show 时
-        # 不能用场次里的空值把它清掉。多场次则只信各场次自身的结束时间，
-        # 避免把项目级结束时间复制到每一场。
+        # 新公开源的项目结束字段可能仅表示末场开始时间；仅信场次自身结束时间。
+        # 旧三源保留单场项目级结束时间的兼容兜底，重复拆分时也不清掉该值。
         part.end_time = (
             sess.end_time
-            if sess.end_time is not None or len(show.sessions) > 1
+            if show.source.value in PUBLIC_SOURCES or sess.end_time is not None or len(show.sessions) > 1
             else show.end_time
         )
-        # 状态：场次状态优先，未知则沿用演出级状态
-        if sess.status != ShowStatus.UNKNOWN:
+        # 状态与价格：多场次或公开来源场次严格使用本场次证据，绝不继承父项目
+        # 或其他场次的在售状态与汇总价格；项目参考价独立保存在 extras.project_*。
+        strict_session_scope = (
+            show.source.value in PUBLIC_SOURCES
+            or len(show.sessions) > 1
+            or bool(extras_dict.get("has_explicit_sessions"))
+        )
+        if strict_session_scope:
             part.status = sess.status
-        # 价格：优先按该场次票档重算，无票档则沿用父记录价格
+        elif sess.status != ShowStatus.UNKNOWN:
+            part.status = sess.status
+
+        price_unavailable = (
+            bool(extras_dict.get("price_unavailable"))
+            or (show.price.raw or "").strip() == PRICE_UNAVAILABLE_TEXT
+            or str(extras_dict.get("price_raw") or "").strip() == PRICE_UNAVAILABLE_TEXT
+        )
         tier_prices = [float(t.price) for t in sess.ticket_tiers if t.price is not None]
+        session_price_missing = False
         if tier_prices:
             part.price = build_price_range(
                 tier_prices=tier_prices, price_raw=show.price.raw
             )
+        elif price_unavailable:
+            part.price = PriceRange(raw=PRICE_UNAVAILABLE_TEXT)
+        elif strict_session_scope and not (
+            already_split and bool(extras_dict.get("price_edited"))
+        ):
+            part.price = PriceRange()
+            session_price_missing = True
+
         if isinstance(part.extras, dict):
-            part.extras = {
+            next_extras = {
                 **part.extras,
                 "session_count": 1,
                 "ticket_tier_count": len(sess.ticket_tiers),
+                "session_price_missing": session_price_missing,
             }
+            if tier_prices:
+                next_extras["price_raw"] = part.price.raw
+                next_extras["price_ladder"] = (
+                    part.price.raw if "|" in (part.price.raw or "") else ""
+                )
+            elif session_price_missing:
+                next_extras["price_raw"] = ""
+                next_extras["price_ladder"] = ""
+            if snapshot_incomplete:
+                next_extras["detail_complete"] = False
+                if dropped_invalid_sessions > 0:
+                    next_extras["dropped_invalid_sessions"] = dropped_invalid_sessions
+                if tracks_detail_pending:
+                    next_extras["detail_pending"] = True
+            part.extras = next_extras
+        part.extras.update(available_single_prices(part))
+        part.extras["event_group_id"] = event_group_id(part)
         out.append(part)
     return out
 

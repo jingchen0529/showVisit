@@ -49,6 +49,33 @@ def test_active_empty():
         assert r.json() == {"active": None}
 
 
+async def test_desktop_job_matches_each_platform_city_catalog(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.core.config import AppConfig
+    from app.routers import crawl
+
+    config = AppConfig()
+    config.storage.db_path = str(tmp_path / "meta.sqlite3")
+    cities = {
+        "poly": ["北京", "成都市", "绵阳"],
+        "daeyes": ["北京", "成都"],
+        "ncpa": ["北京"],
+    }
+    repo = SimpleNamespace(cities=lambda source: [{"name": name} for name in cities[source]])
+    monkeypatch.setattr(crawl, "MetaRepository", lambda _: repo, raising=False)
+    monkeypatch.setattr("app.core.config.load_config", lambda: config)
+    manager = SimpleNamespace(submit=AsyncMock(return_value=SimpleNamespace(to_dict=lambda: {})))
+    monkeypatch.setattr(crawl, "get_job_manager", lambda: manager)
+
+    await crawl.start_crawl(crawl.CrawlRequest(
+        sources=["poly", "daeyes", "ncpa"], cities=["成都", "绵阳"], scope_to_platform_cities=True,
+    ))
+    job = manager.submit.await_args.args[0]
+    assert job.city_scopes == {"poly": ["成都市", "绵阳"], "daeyes": ["成都"], "ncpa": []}
+
+
 def test_get_missing_job_404():
     with TestClient(app) as client:
         r = client.get("/api/crawl/does-not-exist")
@@ -67,11 +94,7 @@ def test_showstart_aliases_and_all_sources():
 
     assert _parse_sources(["showstart"]) == [SourcePlatform.SHOWSTART]
     assert _parse_sources(["秀动"]) == [SourcePlatform.SHOWSTART]
-    assert _parse_sources(["all"]) == [
-        SourcePlatform.DAMAI,
-        SourcePlatform.MAOYAN,
-        SourcePlatform.SHOWSTART,
-    ]
+    assert _parse_sources(["all"]) == list(SourcePlatform)
 
 
 def test_max_pages_zero_and_null_mean_all(monkeypatch):
@@ -524,6 +547,31 @@ async def test_cancel(monkeypatch):
     assert ok is True
     await asyncio.sleep(0.05)
     assert rec.state.value == "cancelled"
+    assert mgr.active is None
+
+
+@pytest.mark.asyncio
+async def test_immediate_cancel_before_task_starts_releases_manager_for_next_job(monkeypatch):
+    """Spec 9：提交任务后立即取消（尚未进入协程体）不得卡在 PENDING 锁死后续提交。"""
+    import app.services.crawl_jobs as cj
+
+    monkeypatch.setattr(cj, "run_crawl", _fake_run_ok)
+    mgr = cj.CrawlJobManager()
+    job = CrawlJob(sources=[SourcePlatform.DAMAI], cities=["北京"], max_pages=1)
+
+    first = await mgr.submit(job, config=object())
+    assert first.state is cj.JobState.PENDING
+
+    ok = await mgr.cancel(first.id)
+    assert ok is True
+    assert first.state is cj.JobState.CANCELLED
+    assert first.finished_at is not None
+    assert mgr.active is None
+    assert mgr.has_active_crawl is False
+
+    second = await mgr.submit(job, config=object())
+    await asyncio.wait_for(second._task, timeout=2)
+    assert second.state is cj.JobState.SUCCEEDED
     assert mgr.active is None
 
 

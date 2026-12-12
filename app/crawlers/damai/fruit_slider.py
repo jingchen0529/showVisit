@@ -2122,6 +2122,23 @@ async def attach_validation_listener(
             if closed:
                 return
             code = decode_newslidevalidate_code(text)
+            # 诊断（DAXI_CAPTCHA_PROBE=1）：被拒时落盘 validate 响应体原文，
+            # 用于判断 300 是位置错还是风控指纹拒绝（响应体常带 reason/desc）。
+            if (
+                os.environ.get("DAXI_CAPTCHA_PROBE") == "1"
+                and code not in (0, None)
+            ):
+                try:
+                    from app.core import paths as core_paths
+
+                    diag_dir = core_paths.captcha_probe_dir("bingtop_live")
+                    diag_dir.mkdir(parents=True, exist_ok=True)
+                    (
+                        diag_dir
+                        / f"validate_resp_{tracker.request_seq}_{int(time.time())}.txt"
+                    ).write_text(text[:4000], encoding="utf-8", errors="replace")
+                except Exception:  # noqa: BLE001
+                    logger.debug("dump validate response failed", exc_info=True)
             tracker.events.append(
                 ValidationEvent(
                     request_seq=request_seq,
@@ -2300,6 +2317,45 @@ async def solve_by_provider_offset(
 
     if provider is None:
         return False
+
+    # 诊断（DAXI_CAPTCHA_PROBE=1）：求解开始前抓一份浏览器环境指纹快照 +
+    # 整页截图，用于核对风控识别面（webdriver/WebGL 渲染器/plugins 等）。
+    if os.environ.get("DAXI_CAPTCHA_PROBE") == "1":
+        try:
+            from app.core import paths as core_paths
+
+            diag_dir = core_paths.captcha_probe_dir("bingtop_live")
+            diag_dir.mkdir(parents=True, exist_ok=True)
+            stamp = int(time.time())
+            fp = await page.evaluate(
+                """() => {
+                    const fp = {
+                        webdriver: navigator.webdriver,
+                        ua: navigator.userAgent,
+                        plugins: navigator.plugins ? navigator.plugins.length : -1,
+                        languages: navigator.languages,
+                        chrome: !!window.chrome,
+                        hardwareConcurrency: navigator.hardwareConcurrency || null,
+                    };
+                    try {
+                        const c = document.createElement('canvas');
+                        const gl = c.getContext('webgl');
+                        const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
+                        if (dbg) {
+                            fp.glVendor = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL);
+                            fp.glRenderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
+                        }
+                    } catch (e) { fp.glErr = String(e); }
+                    return fp;
+                }"""
+            )
+            (diag_dir / f"fingerprint_{stamp}.json").write_text(
+                json.dumps(fp, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            await page.screenshot(path=str(diag_dir / f"viewport_{stamp}.png"))
+            logger.info("captcha probe fingerprint saved: %s", fp)
+        except Exception:  # noqa: BLE001
+            logger.debug("captcha probe fingerprint failed", exc_info=True)
 
     fruit_type = int(getattr(provider, "fruit_type", 0) or 0)
     dual_required = fruit_type in (1357, 1358) or fruit_type in getattr(
@@ -2717,9 +2773,10 @@ async def solve_by_provider_offset(
             )
             if os.environ.get("DAXI_CAPTCHA_PROBE") == "1":
                 try:
+                    from app.core import paths as core_paths
                     from app.crawlers.damai.fruit_probe import write_probe_artifacts
 
-                    out_dir = Path("data/captcha_probe/bingtop_live")
+                    out_dir = core_paths.captcha_probe_dir("bingtop_live")
                     canvas_after: bytes | None = None
                     try:
                         canvas_after = await _canvas_png_bytes(page)
@@ -3140,7 +3197,9 @@ async def _solve_fruit_slider_local(
             # 否则每碰到一次水果验证码就往用户数据目录默写图片/JSON，永不清理。
             if os.environ.get("DAXI_CAPTCHA_PROBE") == "1":
                 try:
-                    dbg = Path("data/captcha_probe/fruit_live")
+                    from app.core import paths as core_paths
+
+                    dbg = core_paths.captcha_probe_dir("fruit_live")
                     dbg.mkdir(parents=True, exist_ok=True)
                     (dbg / f"curve_round{round_i}.json").write_text(
                         json.dumps(

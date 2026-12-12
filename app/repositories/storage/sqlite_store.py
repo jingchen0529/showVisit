@@ -11,7 +11,11 @@ import orjson
 
 from app.core.cities import seed_platform_metadata
 from app.models import CrawlResult, RawShowItem, Show
-from app.pipeline.normalize import split_show_by_sessions
+from app.pipeline.normalize import (
+    _parse_session_start,
+    has_valid_show_date,
+    split_show_by_sessions,
+)
 from app.repositories.storage.base import Storage, cleanup_staged, stage_bytes
 from app.utils.show_visibility import LEDGER_HIDDEN_CATEGORIES
 
@@ -132,33 +136,76 @@ class SqliteStorage(Storage):
         sessions = data.get("sessions_raw") if isinstance(data, dict) else []
         sessions = sessions if isinstance(sessions, list) else []
         tier_count = 0
+        valid_sessions = 0
         for session in sessions:
-            tiers = session.get("ticket_tiers") if isinstance(session, dict) else []
+            if not isinstance(session, dict):
+                continue
+            if has_valid_show_date(_parse_session_start(session)):
+                valid_sessions += 1
+            tiers = session.get("ticket_tiers")
             tier_count += len(tiers) if isinstance(tiers, list) else 0
         detail = (data.get("raw_payload") or {}).get("detail") if isinstance(data, dict) else {}
         detail = detail if isinstance(detail, dict) else {}
+        requested = int(detail.get("ticket_sessions_requested") or 0)
+        failed = detail.get("ticket_sessions_failed") or []
         complete = bool(detail.get("detail_complete", bool(sessions)))
-        return (len(sessions), complete, tier_count)
+        if complete:
+            if failed:
+                complete = False
+            elif valid_sessions < len(sessions):
+                complete = False
+            elif requested > 0 and valid_sessions < requested:
+                complete = False
+        return (valid_sessions, complete, tier_count)
 
     @staticmethod
     def _show_payload_quality(payloads: list[str]) -> tuple[int, bool, bool, int]:
+        if not payloads:
+            return (0, False, False, 0)
         enriched = False
-        complete = False
+        complete_flags: list[bool] = []
+        has_failures = False
+        dropped_invalid = 0
+        max_requested = 0
+        valid_dated_rows = 0
         tier_count = 0
         for payload in payloads:
             try:
                 data = orjson.loads(payload)
             except (orjson.JSONDecodeError, TypeError):
+                complete_flags.append(False)
                 continue
             extras = data.get("extras") if isinstance(data, dict) else {}
             extras = extras if isinstance(extras, dict) else {}
             enriched = enriched or bool(extras.get("detail_enriched"))
-            complete = complete or bool(extras.get("detail_complete"))
+            row_complete = bool(extras.get("detail_complete"))
+            if extras.get("ticket_sessions_failed"):
+                has_failures = True
+            dropped_invalid += int(extras.get("dropped_invalid_sessions") or 0)
+            max_requested = max(max_requested, int(extras.get("ticket_sessions_requested") or 0))
             sessions = data.get("sessions") if isinstance(data, dict) else []
-            for session in sessions if isinstance(sessions, list) else []:
-                tiers = session.get("ticket_tiers") if isinstance(session, dict) else []
-                tier_count += len(tiers) if isinstance(tiers, list) else 0
-        return (len(payloads), enriched, complete, tier_count)
+            if isinstance(sessions, list) and sessions:
+                if any(
+                    isinstance(session, dict)
+                    and has_valid_show_date(_parse_session_start(session))
+                    for session in sessions
+                ):
+                    valid_dated_rows += 1
+                else:
+                    row_complete = False
+                for session in sessions:
+                    tiers = session.get("ticket_tiers") if isinstance(session, dict) else []
+                    tier_count += len(tiers) if isinstance(tiers, list) else 0
+            complete_flags.append(row_complete)
+        complete = (
+            bool(complete_flags)
+            and all(complete_flags)
+            and not has_failures
+            and dropped_invalid == 0
+            and (max_requested == 0 or len(payloads) >= max_requested)
+        )
+        effective_count = valid_dated_rows if valid_dated_rows > 0 else len(payloads)
+        return (effective_count, enriched, complete, tier_count)
 
     def _prepare_raw_db(
         self,
@@ -205,9 +252,12 @@ class SqliteStorage(Storage):
             key = (item.source.value, item.source_id)
             old_payload = existing_raw.get(key)
             if old_payload:
-                old_count, _old_complete, old_tiers = self._raw_session_quality(old_payload)
+                old_count, old_complete, old_tiers = self._raw_session_quality(old_payload)
                 new_payload = item.model_dump(mode="json")
                 new_count, new_complete, new_tiers = self._raw_session_quality(new_payload)
+                if old_complete and not new_complete:
+                    protected_keys.add(key)
+                    continue
                 if old_count > 0 and new_count == 0:
                     logger.warning(
                         "keep existing raw detail source=%s source_id=%s old_sessions=%s "
@@ -296,6 +346,7 @@ class SqliteStorage(Storage):
         dict[str, str],
         dict[tuple[str, str], list[str]],
         set[tuple[str, str]],
+        set[tuple[str, str]],
     ]:
         # 存储边界再兜底一次：调用方即使传入尚未拆分的聚合 Show，也必须按
         # sessions 展开，不能把“接口返回一次”误当成“一条展示记录”。
@@ -334,17 +385,22 @@ class SqliteStorage(Storage):
                     ).append(str(payload))
 
         protected_keys: set[tuple[str, str]] = set()
+        complete_incoming_keys: set[tuple[str, str]] = set()
         for key, incoming in incoming_by_key.items():
+            new_quality = self._show_payload_quality(
+                [orjson.dumps(show.model_dump(mode="json")).decode() for show in incoming]
+            )
+            new_count, new_enriched, new_complete, new_tiers = new_quality
+            if new_complete:
+                complete_incoming_keys.add(key)
             existing_payloads = existing_by_key.get(key) or []
             if not existing_payloads:
                 continue
             old_quality = self._show_payload_quality(existing_payloads)
-            new_quality = self._show_payload_quality(
-                [orjson.dumps(show.model_dump(mode="json")).decode() for show in incoming]
-            )
             old_count, old_enriched, old_complete, old_tiers = old_quality
-            new_count, new_enriched, new_complete, new_tiers = new_quality
-            if old_enriched and not new_enriched:
+            if old_complete and not new_complete:
+                protected_keys.add(key)
+            elif old_enriched and not new_enriched:
                 protected_keys.add(key)
             elif old_count > new_count and not new_complete:
                 protected_keys.add(key)
@@ -358,7 +414,13 @@ class SqliteStorage(Storage):
                 source,
                 source_id,
             )
-        return shows, existing_by_id, existing_by_key, protected_keys
+        return (
+            shows,
+            existing_by_id,
+            existing_by_key,
+            protected_keys,
+            complete_incoming_keys,
+        )
 
     @staticmethod
     def _show_content_key(payload: str) -> dict[str, Any]:
@@ -394,6 +456,7 @@ class SqliteStorage(Storage):
         existing_by_id: dict[str, str],
         existing_by_key: dict[tuple[str, str], list[str]],
         blocked_keys: set[tuple[str, str]],
+        complete_keys: set[tuple[str, str]] | None = None,
     ) -> list[Show]:
         accepted_shows: list[Show] = []
         actual_shows: list[Show] = []
@@ -460,10 +523,10 @@ class SqliteStorage(Storage):
             )
         if skipped_unchanged:
             logger.info("sqlite save_shows skipped %s unchanged rows", skipped_unchanged)
-        # 一条演出会按场次拆成稳定 ID 的多行。重采时若场次变少，纯 upsert
-        # 会让已消失场次的拆分行残留成孤儿：只删除本批不再出现的
-        # 拆分行，仍存在的行保留（ON CONFLICT 不覆盖 crawled_at，保住首次采集
-        # 时间；否则重采会把历史数据全部归到今天，按采集日期查询/导出失真）。
+        # 一条演出会按场次拆成稳定 ID 的多行。只有确认本批新快照完整时，
+        # 才清理已消失场次的拆分行；不完整快照只能替换列表兜底行，绝不能删掉
+        # 历史已保存的真实场次行（ON CONFLICT 不覆盖 crawled_at，保住首采时间）。
+        confirmed_complete = complete_keys or set()
         ids_by_key: dict[tuple[str, str], list[str]] = {}
         for s in accepted_shows:
             if s.source_id:
@@ -471,12 +534,31 @@ class SqliteStorage(Storage):
         for (source, source_id), ids in ids_by_key.items():
             if not ids:
                 continue
-            placeholders = ",".join("?" for _ in ids)
-            conn.execute(
-                f"DELETE FROM shows WHERE source = ? AND source_id = ? "
-                f"AND id NOT IN ({placeholders})",
-                (source, source_id, *ids),
-            )
+            if (source, source_id) in confirmed_complete:
+                placeholders = ",".join("?" for _ in ids)
+                conn.execute(
+                    f"DELETE FROM shows WHERE source = ? AND source_id = ? "
+                    f"AND id NOT IN ({placeholders})",
+                    (source, source_id, *ids),
+                )
+            else:
+                project_id = f"{source}:{source_id}"
+                has_real_session = any(
+                    row_id.startswith(f"{project_id}:s:") for row_id in ids
+                )
+                if has_real_session:
+                    fallback_ids = [
+                        fid
+                        for fid in (project_id, f"{project_id}:1")
+                        if fid not in ids
+                    ]
+                    if fallback_ids:
+                        placeholders = ",".join("?" for _ in fallback_ids)
+                        conn.execute(
+                            f"DELETE FROM shows WHERE source = ? AND source_id = ? "
+                            f"AND id IN ({placeholders})",
+                            (source, source_id, *fallback_ids),
+                        )
         conn.executemany(
             """
             INSERT INTO shows (
@@ -560,7 +642,7 @@ class SqliteStorage(Storage):
         temp_path: Path | None = None
         try:
             self._conn.execute("BEGIN IMMEDIATE")
-            prepared, existing_by_id, existing_by_key, protected = (
+            prepared, existing_by_id, existing_by_key, protected, complete_keys = (
                 self._prepare_shows_db(self._conn, shows)
             )
             actual = self._apply_shows_db(
@@ -569,6 +651,7 @@ class SqliteStorage(Storage):
                 existing_by_id,
                 existing_by_key,
                 protected,
+                complete_keys,
             )
             temp_path = stage_bytes(json_path, self._shows_json(actual))
             self._conn.commit()
@@ -601,6 +684,7 @@ class SqliteStorage(Storage):
                 existing_shows_by_id,
                 existing_shows_by_key,
                 protected_shows,
+                complete_show_keys,
             ) = self._prepare_shows_db(self._conn, shows)
             protected_keys = protected_raw | protected_shows
             actual_raw = self._apply_raw_db(
@@ -615,6 +699,7 @@ class SqliteStorage(Storage):
                 existing_shows_by_id,
                 existing_shows_by_key,
                 protected_keys,
+                complete_show_keys,
             )
             raw_payload = self._raw_json(actual_raw)
             show_payload = self._shows_json(actual_shows)

@@ -1939,3 +1939,12 @@ CATEGORIES: list[tuple[str, str, str, str, str, int]] = [
     ('showstart', '独立', '26', 'showStyle', '', 20),
     ('showstart', '放克', '28', 'showStyle', '', 21),
 ]
+
+# Public theatre APIs added in December 2026. Beijing is the verified seed;
+# adapters supporting other cities resolve their live dictionary at request time.
+from app.core.source_catalog import PUBLIC_SOURCES, SOURCE_LABELS
+for _source in SOURCE_LABELS:
+    if _source in PUBLIC_SOURCES:
+        PLATFORMS.append((_source, SOURCE_LABELS[_source]))
+        _city_id = "" if _source in {"ncpa", "tqpac"} else "110100"
+        CITIES.append((_source, "北京", _city_id, "beijing", True, 0))

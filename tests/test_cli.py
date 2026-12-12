@@ -42,3 +42,40 @@ def test_serve_defaults_to_frontend_backend_port(monkeypatch):
     assert result.exit_code == 0, result.stdout
     assert captured["port"] == 8756
 
+
+def test_cli_crawl_respects_config_enrich_detail_false(monkeypatch, tmp_path):
+    """Spec 10：配置文件设置 crawl.enrich_detail: false 时，CLI 不得用默认值覆盖成 True。"""
+    cfg_file = tmp_path / "cfg.yaml"
+    cfg_file.write_text(
+        "crawl:\n  cities: [北京]\n  max_pages: 1\n  enrich_detail: false\n",
+        encoding="utf-8",
+    )
+    captured: dict[str, object] = {}
+
+    async def fake_run_crawl(job, cfg):
+        from app.core.clock import utc_now
+        from app.models import CrawlResult
+
+        captured["job"] = job
+        captured["cfg"] = cfg
+        return CrawlResult(job=job, started_at=utc_now(), finished_at=utc_now())
+
+    monkeypatch.setattr(cli, "setup_logging", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli, "run_crawl", fake_run_crawl)
+
+    result = CliRunner().invoke(
+        cli.app,
+        ["crawl", "-s", "daeyes", "--config", str(cfg_file)],
+    )
+    assert result.exit_code == 0, result.stdout
+    assert captured["job"].enrich_detail is False
+    assert captured["cfg"].crawl.enrich_detail is False
+
+    result_override = CliRunner().invoke(
+        cli.app,
+        ["crawl", "-s", "daeyes", "--config", str(cfg_file), "--enrich-detail"],
+    )
+    assert result_override.exit_code == 0, result_override.stdout
+    assert captured["job"].enrich_detail is True
+    assert captured["cfg"].crawl.enrich_detail is True
+

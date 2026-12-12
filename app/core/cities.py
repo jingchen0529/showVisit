@@ -22,6 +22,12 @@ from __future__ import annotations
 import sqlite3
 
 from app.core.platform_meta import CATEGORIES, CITIES, PLATFORMS
+from app.core.source_catalog import PUBLIC_SOURCES
+
+# These selectors show the latest available upstream snapshot; older rows
+# remain in the database so their enabled choices survive a later reappearance.
+DYNAMIC_CITY_PLATFORMS = PUBLIC_SOURCES
+THEATRE_CITY_PLATFORMS = PUBLIC_SOURCES - {"poly", "daeyes"}
 
 _META_SCHEMA = """
 CREATE TABLE IF NOT EXISTS platforms (

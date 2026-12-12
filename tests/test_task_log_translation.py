@@ -7,6 +7,46 @@ import pytest
 from app.utils.task_log_translation import translate_task_error, translate_task_log
 
 
+@pytest.mark.parametrize("source,label", [
+    ("ncpa", "国家大剧院"), ("bjry", "北京人民艺术剧院"),
+    ("cadxy", "长安大戏院"), ("bjjxxys", "吉祥大戏院"),
+    ("bjmlfdjy", "梅兰芳大剧院"), ("chinaopera", "中央歌剧院"),
+    ("fcchbj", "中山公园音乐堂"), ("poly", "保利票务"),
+    ("daeyes", "大眼睛票务"), ("tqpac", "北京天桥艺术中心"),
+])
+def test_public_source_checkpoint_describes_saved_results_without_fake_resume(source, label):
+    translated = translate_task_log(
+        f"source {source} list checkpoint persisted projects=1 pending_rows=3"
+    )
+    assert translated == f"{label}本批采集结果已保存：项目 1 个，数据 3 条；未完整项目可重新采集补全"
+    assert "待补详情 3" not in translated
+    assert "断点" not in translated
+
+
+def test_public_source_checkpoint_without_row_count_and_error_identify_source():
+    assert translate_task_log("source bjry list checkpoint persisted projects=2") == (
+        "北京人民艺术剧院本批采集结果已保存：项目 2 个；未完整项目可重新采集补全"
+    )
+    assert translate_task_error("bjry: 部分场次或票档未完整获取") == (
+        "北京人民艺术剧院：部分场次或票档未完整获取"
+    )
+    assert translate_task_log("[poly] 票档请求失败 source_id=10") == (
+        "【保利票务】票档请求失败 来源项目编号：10"
+    )
+
+
+def test_public_source_unknown_error_uses_source_module_name():
+    assert translate_task_log("TimeoutError item=10", level="ERROR", logger_name="crawler.fcchbj") == (
+        "中山公园音乐堂采集发生错误，详细原因已记录在服务端日志（项目编号：10）"
+    )
+
+
+def test_generic_cancellation_does_not_promise_one_click_resume_for_all_sources():
+    assert translate_task_log("crawl cancelled persisted raw=2 shows=3") == (
+        "采集任务已取消，已保留本轮落库数据：原始 2 条，入库 3 条；可重新发起采集补全未完成项目"
+    )
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [

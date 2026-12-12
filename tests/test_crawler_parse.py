@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from contextlib import asynccontextmanager
@@ -19,6 +20,7 @@ from app.crawlers.maoyan import MaoyanCrawler
 import app.crawlers.maoyan.crawler as maoyan_crawler_module
 from app.models import RawShowItem, SourcePlatform
 from app.pipeline.normalize import _fallback_source_id
+from app.repositories.meta_repo import MetaRepository
 import app.utils.identity as identity_utils
 
 
@@ -735,6 +737,74 @@ def test_maoyan_supported_cities_and_unknown_city_contract():
     assert len(cities) == len(set(cities))
     with pytest.raises(ValueError, match="unknown maoyan city.*不存在"):
         maoyan_crawler_module._get_city_id(" 不存在 ")
+
+
+@pytest.fixture
+def maoyan_city_db(tmp_path):
+    db_path = tmp_path / "meta.sqlite3"
+    MetaRepository(db_path)
+    with sqlite3.connect(db_path) as conn:
+        platform_id = conn.execute("SELECT id FROM platforms WHERE code='maoyan'").fetchone()[0]
+        conn.executemany(
+            """
+            INSERT INTO cities (platform_id,name,external_id,enabled) VALUES (?,?,?,?)
+            ON CONFLICT(platform_id,name) DO UPDATE SET
+                external_id=excluded.external_id, enabled=excluded.enabled
+            """,
+            [(platform_id, name, ext, enabled) for name, ext, enabled in [
+                ("绵阳", "306", 1),
+                ("德阳", "305", 1),
+                ("北京", "100001", 1),
+                ("未知城市", "0", 1),
+                ("隐藏城市", "42", 0),
+                ("含字母城市", "X22", 1),
+            ]],
+        )
+    return db_path
+
+
+@pytest.mark.asyncio
+async def test_maoyan_crawl_resolves_synced_city_ids_once_per_run(monkeypatch, maoyan_city_db):
+    calls = _install_maoyan_channel(monkeypatch, [
+        _maoyan_page({"projectId": 501, "name": "绵阳演出"}, has_more=True),
+        _maoyan_page(has_more=False),
+        _maoyan_page({"projectId": 502, "name": "德阳演出"}, has_more=False),
+        _maoyan_page({"projectId": 503, "name": "北京演出"}, has_more=False),
+    ])
+    urls, meta_reads = [], []
+    original_fetch = MaoyanCrawler._fetch_channel
+    original_cities = MetaRepository.cities
+
+    async def fetch(self, page, url, payload):
+        urls.append(parse_qs(urlparse(url).query)["cityId"][0])
+        return await original_fetch(self, page, url, payload)
+
+    def cities(repo, platform):
+        meta_reads.append(platform)
+        return original_cities(repo, platform)
+
+    monkeypatch.setattr(MaoyanCrawler, "_fetch_channel", fetch)
+    monkeypatch.setattr(MetaRepository, "cities", cities)
+    crawler = _maoyan_crawler()
+    crawler.config.storage.db_path = str(maoyan_city_db)
+
+    items = await crawler.crawl(cities=[" 绵阳 ", "德阳", "北京"], keywords=[], max_pages=0)
+
+    assert [item.city for item in items] == ["绵阳", "德阳", "北京"]
+    assert [payload["pageNo"] for payload in calls["payloads"]] == [1, 2, 1, 1]
+    assert urls == ["306", "306", "305", "1"]
+    assert meta_reads == ["maoyan"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("city", ["不存在", "未知城市", "隐藏城市", "含字母城市"])
+async def test_maoyan_rejects_unknown_disabled_or_invalid_city_before_fetch(monkeypatch, maoyan_city_db, city):
+    calls = _install_maoyan_channel(monkeypatch, [])
+    crawler = _maoyan_crawler()
+    crawler.config.storage.db_path = str(maoyan_city_db)
+    with pytest.raises(ValueError, match=f"unknown maoyan city: {city}"):
+        await crawler.crawl(cities=[city], keywords=[], max_pages=1)
+    assert calls["payloads"] == []
 
 
 @pytest.mark.asyncio
@@ -1801,8 +1871,10 @@ async def test_damai_deduplicates_projects_before_detail_fetch(monkeypatch):
         assert kwargs["punish_cooldown_min_s"] == 105
         assert kwargs["punish_cooldown_max_s"] == 135
         assert kwargs["punish_max_cooldowns"] == 2
-        assert str(kwargs["checkpoint_path"]).endswith(
-            "data/damai_detail_checkpoint.json"
+        from app.core import paths as core_paths
+
+        assert kwargs["checkpoint_path"] == (
+            core_paths.data_dir() / "damai_detail_checkpoint.json"
         )
         return items
 

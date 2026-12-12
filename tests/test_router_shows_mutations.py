@@ -318,3 +318,95 @@ def test_update_synchronizes_payload_and_indexed_columns(persisted_repo):
         "https://example.test/new.jpg",
     )
     assert persisted_repo.get_show("damai:edit-1")["title"] == "新标题"
+
+
+def test_clear_preview_and_clear_report_exact_cross_channel_scope(tmp_path, monkeypatch):
+    """Spec 6：1 场演出折叠 3 个渠道时，预览接口准确报告 1 场 / 3 条渠道 / 3 条原始记录。"""
+    from app.models import RawShowItem
+    from app.pipeline.normalize import normalize_items
+
+    storage = SqliteStorage(tmp_path / "run", db_path=tmp_path / "channels.sqlite3")
+    raws = [
+        RawShowItem(
+            source=SourcePlatform(src),
+            source_id=f"p-{src}",
+            title="音乐会《春天》",
+            city="北京市",
+            venue_name="北京中山音乐堂",
+            sessions_raw=[
+                {
+                    "id": f"s-{src}",
+                    "start_time": "2027-01-01 19:30:00",
+                    "status": "onsale",
+                    "ticket_tiers": [{"sku_id": "1", "name": "180元", "price": 180, "status": "onsale", "salable": True}],
+                }
+            ],
+            raw_payload={"from_api": True, "detail": {"detail_complete": True}},
+        )
+        for src in ("fcchbj", "poly", "daeyes")
+    ]
+    storage.save_checkpoint(raws, normalize_items(raws))
+    storage._conn.close()
+    monkeypatch.setattr(shows_router, "_repo", lambda: ShowRepository(storage.db_path))
+
+    with TestClient(app) as client:
+        listed = client.get("/api/shows", params={"keyword": "春天"})
+        assert listed.status_code == 200
+        assert listed.json()["total"] == 1
+        assert listed.json()["channel_total"] == 3
+
+        preview = client.post(
+            "/api/data/clear/preview",
+            json={"scope": "filtered", "keyword": "春天"},
+        )
+        assert preview.status_code == 200
+        assert preview.json() == {
+            "scope": "filtered",
+            "events": 1,
+            "channel_rows": 3,
+            "raw_items": 3,
+        }
+
+        cleared = client.post(
+            "/api/data/clear",
+            json={"scope": "filtered", "keyword": "春天"},
+        )
+        assert cleared.status_code == 200
+        assert cleared.json()["deleted"] == {"shows": 3, "raw_items": 3}
+
+
+def test_same_time_unnamed_sessions_round_trip_through_shows_api(tmp_path, monkeypatch):
+    """Spec 8：规范化 -> SQLite 入库 -> /api/shows 查询完整保留同时间 100 元和 500 元两场。"""
+    from app.models import RawShowItem
+    from app.pipeline.normalize import normalize_items
+
+    storage = SqliteStorage(tmp_path / "run", db_path=tmp_path / "same_time.sqlite3")
+    raw = RawShowItem(
+        source=SourcePlatform.DAMAI,
+        source_id="same-time-api",
+        title="同时间接口校验",
+        venue_name="测试剧场",
+        sessions_raw=[
+            {
+                "name": "同场次",
+                "start_time": "2030-03-01 19:30",
+                "ticket_tiers": [{"sku_id": "a", "price": 100}],
+            },
+            {
+                "name": "同场次",
+                "start_time": "2030-03-01 19:30",
+                "ticket_tiers": [{"sku_id": "b", "price": 500}],
+            },
+        ],
+        raw_payload={"detail": {"detail_complete": True}},
+    )
+    storage.save_checkpoint([raw], normalize_items([raw]))
+    storage._conn.close()
+    monkeypatch.setattr(shows_router, "_repo", lambda: ShowRepository(storage.db_path))
+
+    with TestClient(app) as client:
+        resp = client.get("/api/shows")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 2
+        assert sorted(item["price"]["min_price"] for item in body["items"]) == [100.0, 500.0]

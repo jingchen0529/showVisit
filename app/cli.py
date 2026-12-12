@@ -22,7 +22,7 @@ from app.utils.logging import setup_logging
 
 app = typer.Typer(
     name="daxi",
-    help="大麦 / 猫眼 / 秀动演出数据采集工具",
+    help="多平台演出数据采集工具",
     add_completion=False,
     no_args_is_help=True,
 )
@@ -30,20 +30,11 @@ console = Console()
 
 
 def _parse_sources(sources: str) -> list[SourcePlatform]:
-    parts = [p.strip().lower() for p in sources.split(",") if p.strip()]
-    if not parts or "all" in parts:
-        return [SourcePlatform.DAMAI, SourcePlatform.MAOYAN, SourcePlatform.SHOWSTART]
-    out: list[SourcePlatform] = []
-    for p in parts:
-        if p in ("damai", "大麦"):
-            out.append(SourcePlatform.DAMAI)
-        elif p in ("maoyan", "猫眼"):
-            out.append(SourcePlatform.MAOYAN)
-        elif p in ("showstart", "秀动"):
-            out.append(SourcePlatform.SHOWSTART)
-        else:
-            raise typer.BadParameter(f"未知源: {p}，可选 damai,maoyan,showstart,all")
-    return out
+    from app.core.source_catalog import parse_sources
+    try:
+        return parse_sources(sources.split(","))
+    except ValueError as exc:
+        raise typer.BadParameter(f"未知数据源: {sources}") from exc
 
 
 @app.command("version")
@@ -96,7 +87,7 @@ def crawl(
         "all",
         "--sources",
         "-s",
-        help="数据源：damai,maoyan,showstart,all",
+        help="数据源代码或中文名，逗号分隔；all=全部13个平台",
     ),
     city: Optional[list[str]] = typer.Option(
         None,
@@ -151,6 +142,11 @@ def crawl(
         "--no-auto-captcha",
         help="关闭自动过验证（仅人工）",
     ),
+    enrich_detail: Optional[bool] = typer.Option(
+        None,
+        "--enrich-detail/--no-enrich-detail",
+        help="是否补全详情（场次/票档/场馆）；不传则跟随配置文件",
+    ),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="调试日志"),
 ) -> None:
     """执行一次采集，输出统一 Show 数据。"""
@@ -177,12 +173,16 @@ def crawl(
     else:
         pages = int(cfg.crawl.max_pages)
 
+    if enrich_detail is not None:
+        cfg.crawl.enrich_detail = bool(enrich_detail)
+
     job = CrawlJob(
         sources=_parse_sources(sources),
         cities=cities,
         keywords=keywords,
         category=category.strip(),
         max_pages=pages,
+        enrich_detail=cfg.crawl.enrich_detail,
     )
 
     pages_label = "全部" if pages <= 0 else str(pages)
@@ -330,43 +330,136 @@ def captcha_test(
         async with browser_session(run_cfg.browser, run_cfg.captcha, platform=src.value) as session:
             crawler = get_crawler(src, session, run_cfg)
             async with session.page() as page:
-                console.print(f"[bold]captcha-test[/bold] {src.value} → {url}")
-                try:
-                    await crawler.goto(page, url, wait_until="domcontentloaded")
-                except Exception as exc:  # noqa: BLE001
-                    console.print(f"[yellow]goto/captcha: {exc}[/yellow]")
-                await page.wait_for_timeout(2000)
-                # 再触发一次 ajax 风控（多刷几页提高命中）。
-                # 注意：风控触发常导致页面导航到 punish 页，会让 evaluate 的
-                # 执行上下文被销毁并抛异常——这恰恰说明「已触发」，不能当失败退出。
-                if src == SourcePlatform.DAMAI:
-                    for i in range(1, 8):
-                        if await crawler.captcha.detect(page) is not None:
-                            break
-                        try:
-                            await page.evaluate(
-                                "(n) => { fetch('/searchajax.html?keyword=a&cty=%E5%8C%97%E4%BA%AC"
-                                "&pageSize=30&currPage=' + n + '&order=1',"
-                                "{credentials:'include'}).catch(()=>{}); }",
-                                i + 10,
-                            )
-                        except Exception as exc:  # noqa: BLE001
-                            # 上下文被导航销毁 = 风控已触发
-                            console.print(f"[dim]trigger navigated (likely punish): {exc}[/dim]")
-                        await page.wait_for_timeout(1500)
+                # 仅在显式开启 DAXI_CAPTCHA_PROBE=1 时落盘诊断嗅探，且遵循统一用户数据目录。
+                import json as _json
+                import os as _os
+                import time as _time
+                from app.core import paths as _paths
 
-                # 统一走完整链路：detect → ensure_cleared（会调冰拓拿距离并自动拖滑块）
-                ch = await crawler.captcha.detect(page)
-                if ch is None:
-                    console.print("[yellow]未检测到验证码/风控（可能本次未触发）[/yellow]")
-                    return 0
-                console.print(f"[bold]detected:[/bold] {ch.kind.value} {ch.reason}")
-                result = await crawler.captcha.ensure_cleared(page)
-                console.print(
-                    f"[bold]result:[/bold] ok={result.ok} method={result.method} "
-                    f"attempts={result.attempts} msg={result.message}"
-                )
-                return 0 if result.ok else 1
+                _sniff_f = None
+                _sniff_tasks: set[asyncio.Task[object]] = set()
+                if _os.environ.get("DAXI_CAPTCHA_PROBE") == "1":
+                    sniff_path = _paths.captcha_probe_dir("bingtop_live") / "sniff.jsonl"
+                    sniff_path.parent.mkdir(parents=True, exist_ok=True)
+                    _sniff_f = sniff_path.open("a", encoding="utf-8")
+
+                    def _rec(obj: dict) -> None:
+                        if _sniff_f is None or _sniff_f.closed:
+                            return
+                        try:
+                            _sniff_f.write(_json.dumps(obj, ensure_ascii=False) + "\n")
+                            _sniff_f.flush()
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                    _NET_MARKERS = (
+                        "captcha", "slide", "baxia", "tmd", "punish",
+                        "x5sec", "validate", "scratch", "ncc",
+                    )
+
+                    async def _on_response(resp) -> None:  # type: ignore[no-untyped-def]
+                        try:
+                            resp_url = resp.url or ""
+                            low = resp_url.lower()
+                            ct = (resp.headers or {}).get("content-type", "")
+                            hit = any(k in low for k in _NET_MARKERS)
+                            entry: dict = {
+                                "t": int(_time.time() * 1000),
+                                "typ": "resp",
+                                "status": resp.status,
+                                "ct": ct,
+                                "url": resp_url[:400],
+                            }
+                            if hit or "json" in ct or "javascript" in ct or "text/" in ct:
+                                try:
+                                    body = await resp.text()
+                                    entry["len"] = len(body)
+                                    if hit or "imageData" in body or "encryptToken" in body or '"ques"' in body:
+                                        entry["head"] = body[:600]
+                                    if "newslidecaptcha" in low:
+                                        dump = sniff_path.parent / f"newslidecaptcha_full_{entry['t']}.json"
+                                        dump.write_text(body, encoding="utf-8", errors="replace")
+                                        entry["dumped"] = str(dump.name)
+                                except Exception:  # noqa: BLE001
+                                    entry["len"] = -1
+                            _rec(entry)
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                    def _schedule_response(resp) -> None:  # type: ignore[no-untyped-def]
+                        task = asyncio.create_task(_on_response(resp))
+                        _sniff_tasks.add(task)
+                        task.add_done_callback(_sniff_tasks.discard)
+
+                    def _on_request(req) -> None:  # type: ignore[no-untyped-def]
+                        try:
+                            req_url = req.url or ""
+                            if any(k in req_url.lower() for k in _NET_MARKERS):
+                                _rec({
+                                    "t": int(_time.time() * 1000),
+                                    "typ": "req",
+                                    "method": req.method,
+                                    "url": req_url[:400],
+                                    "post_head": (req.post_data or "")[:600],
+                                })
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                    def _on_sw(sw) -> None:  # type: ignore[no-untyped-def]
+                        _rec({"typ": "serviceworker", "url": (getattr(sw, "url", lambda: "")())[:400]})
+
+                    page.on("request", _on_request)
+                    page.on("response", _schedule_response)
+                    try:
+                        ctx = page.context
+                        _rec({"typ": "sw_existing", "n": len(ctx.service_workers)})
+                        ctx.on("serviceworker", _on_sw)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+                try:
+                    console.print(f"[bold]captcha-test[/bold] {src.value} → {url}")
+                    try:
+                        await crawler.goto(page, url, wait_until="domcontentloaded")
+                    except Exception as exc:  # noqa: BLE001
+                        console.print(f"[yellow]goto/captcha: {exc}[/yellow]")
+                    await page.wait_for_timeout(2000)
+                    # 再触发一次 ajax 风控（多刷几页提高命中）。
+                    # 注意：风控触发常导致页面导航到 punish 页，会让 evaluate 的
+                    # 执行上下文被销毁并抛异常——这恰恰说明「已触发」，不能当失败退出。
+                    if src == SourcePlatform.DAMAI:
+                        for i in range(1, 8):
+                            if await crawler.captcha.detect(page) is not None:
+                                break
+                            try:
+                                await page.evaluate(
+                                    "(n) => { fetch('/searchajax.html?keyword=a&cty=%E5%8C%97%E4%BA%AC"
+                                    "&pageSize=30&currPage=' + n + '&order=1',"
+                                    "{credentials:'include'}).catch(()=>{}); }",
+                                    i + 10,
+                                )
+                            except Exception as exc:  # noqa: BLE001
+                                # 上下文被导航销毁 = 风控已触发
+                                console.print(f"[dim]trigger navigated (likely punish): {exc}[/dim]")
+                            await page.wait_for_timeout(1500)
+
+                    # 统一走完整链路：detect → ensure_cleared（会调冰拓拿距离并自动拖滑块）
+                    ch = await crawler.captcha.detect(page)
+                    if ch is None:
+                        console.print("[yellow]未检测到验证码/风控（可能本次未触发）[/yellow]")
+                        return 0
+                    console.print(f"[bold]detected:[/bold] {ch.kind.value} {ch.reason}")
+                    result = await crawler.captcha.ensure_cleared(page)
+                    console.print(
+                        f"[bold]result:[/bold] ok={result.ok} method={result.method} "
+                        f"attempts={result.attempts} msg={result.message}"
+                    )
+                    return 0 if result.ok else 1
+                finally:
+                    if _sniff_tasks:
+                        await asyncio.gather(*list(_sniff_tasks), return_exceptions=True)
+                    if _sniff_f is not None:
+                        _sniff_f.close()
 
     code = asyncio.run(_run())
     raise typer.Exit(code=code)

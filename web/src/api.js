@@ -57,7 +57,7 @@ export const api = {
     return request('/facets')
   },
   // 平台主数据：城市（含 hot/letter）与分类（含 external_id/param），
-  // 来源为后端 SQLite 的 platforms / cities / categories 主表。
+  // 支持核对最新售票范围的来源额外返回 cities_synced_at（空值表示初始种子）。
   getMeta(platform) {
     return request(platform ? '/meta' + qs({ platform }) : '/meta')
   },
@@ -83,6 +83,9 @@ export const api = {
   //   selected 只删勾选的 ids（payload.ids 逗号分隔）
   //   filtered 删全部匹配筛选条件的记录（keyword/source/city/category/perf_state）
   // 不传 payload 时默认整库清空。
+  previewClearData(payload = {}) {
+    return request('/data/clear/preview', { method: 'POST', body: JSON.stringify(payload) })
+  },
   clearData(payload = {}) {
     return request('/data/clear', { method: 'POST', body: JSON.stringify(payload) })
   },

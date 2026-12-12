@@ -96,6 +96,7 @@ def list_shows(
     confirmed_from: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     confirmed_to: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     detail_pending: Optional[bool] = None,
+    dedupe: bool = True,
     sort_by: str = "start_time",
     descending: bool = False,
     limit: int = Query(50, ge=1, le=500),
@@ -103,7 +104,13 @@ def list_shows(
 ) -> dict:
     repo = _repo()
     if not repo.exists():
-        return {"total": 0, "items": [], "limit": limit, "offset": offset}
+        return {
+            "total": 0,
+            "channel_total": 0,
+            "items": [],
+            "limit": limit,
+            "offset": offset,
+        }
     q = ShowQuery(
         source=source,
         city=city,
@@ -117,12 +124,40 @@ def list_shows(
         confirmed_from=confirmed_from,
         confirmed_to=confirmed_to,
         detail_pending=detail_pending,
+        dedupe=dedupe,
         limit=limit,
         offset=offset,
     )
     total = repo.count(q)
+    channel_total = (
+        repo.count(
+            ShowQuery(
+                source=source,
+                city=city,
+                category=category,
+                status=status,
+                perf_state=perf_state,
+                keyword=keyword,
+                date=date,
+                date_from=date_from,
+                date_to=date_to,
+                confirmed_from=confirmed_from,
+                confirmed_to=confirmed_to,
+                detail_pending=detail_pending,
+                dedupe=False,
+            )
+        )
+        if dedupe
+        else total
+    )
     items = [_enrich(s) for s in repo.list_shows(q, sort_by=sort_by, descending=descending)]
-    return {"total": total, "items": items, "limit": limit, "offset": offset}
+    return {
+        "total": total,
+        "channel_total": channel_total,
+        "items": items,
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.get("/shows/{show_id}")
@@ -213,6 +248,55 @@ class ClearRequest(BaseModel):
     detail_pending: Optional[bool] = None
 
 
+def _resolve_filtered_clear_query(req: ClearRequest) -> ShowQuery:
+    filter_names = (
+        "source", "city", "category", "status", "perf_state", "keyword",
+        "date", "date_from", "date_to", "confirmed_from", "confirmed_to",
+        "detail_pending",
+    )
+    filters: dict[str, Any] = {}
+    for name in filter_names:
+        value = getattr(req, name)
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            filters[name] = value
+            continue
+        normalized = value.strip() if isinstance(value, str) else value.isoformat()
+        if normalized:
+            filters[name] = normalized
+    if filters.get("city", "").lower() in ("all", "全部"):
+        filters.pop("city")
+    for name in ("city", "keyword"):
+        value = filters.get(name)
+        if value is not None and not value.replace("%", "").replace("_", ""):
+            filters.pop(name)
+    if not filters:
+        raise HTTPException(
+            status_code=400,
+            detail="filtered 清除至少需要一个有效筛选条件",
+        )
+    return ShowQuery(**filters)
+
+
+@router.post("/data/clear/preview")
+def preview_clear_data(req: ClearRequest | None = None) -> dict:
+    """预览清除操作的实际影响范围（去重演出场次、渠道记录数与原始记录数）。"""
+    req = req or ClearRequest()
+    repo = _repo()
+    if req.scope == "all":
+        counts = repo.preview_clear(ShowQuery(), scope="all")
+    elif req.scope == "selected":
+        id_list = [i.strip() for i in req.ids.split(",") if i.strip()] if req.ids else None
+        if not id_list:
+            raise HTTPException(status_code=400, detail="未指定要清除的记录")
+        counts = repo.preview_clear(ShowQuery(), scope="selected", ids=id_list)
+    else:
+        q = _resolve_filtered_clear_query(req)
+        counts = repo.preview_clear(q, scope="filtered")
+    return {"scope": req.scope, **counts}
+
+
 @router.post("/data/clear")
 def clear_data(req: ClearRequest | None = None) -> dict:
     """按范围清除采集数据。
@@ -236,34 +320,7 @@ def clear_data(req: ClearRequest | None = None) -> dict:
             raise HTTPException(status_code=400, detail="未指定要清除的记录")
         deleted = repo.delete_shows(ShowQuery(), ids=id_list)
     else:  # filtered
-        filter_names = (
-            "source", "city", "category", "status", "perf_state", "keyword",
-            "date", "date_from", "date_to", "confirmed_from", "confirmed_to",
-            "detail_pending",
-        )
-        filters = {}
-        for name in filter_names:
-            value = getattr(req, name)
-            if value is None:
-                continue
-            if isinstance(value, bool):
-                filters[name] = value
-                continue
-            normalized = value.strip() if isinstance(value, str) else value.isoformat()
-            if normalized:
-                filters[name] = normalized
-        if filters.get("city", "").lower() in ("all", "全部"):
-            filters.pop("city")
-        for name in ("city", "keyword"):
-            value = filters.get(name)
-            if value is not None and not value.replace("%", "").replace("_", ""):
-                filters.pop(name)
-        if not filters:
-            raise HTTPException(
-                status_code=400,
-                detail="filtered 清除至少需要一个有效筛选条件",
-            )
-        q = ShowQuery(**filters)
+        q = _resolve_filtered_clear_query(req)
         deleted = repo.delete_shows(q)
     return {"success": True, "deleted": deleted}
 

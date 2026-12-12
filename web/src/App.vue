@@ -91,10 +91,11 @@ onMounted(() => {
   }, 4000)
 })
 
-// 标签页切换：设置→采集刷新冰拓；进入数据查询时重新拉库；进入设置自动检测更新（v-show 不会触发 onMounted）
+// 标签页切换：进入采集刷新城市，设置后刷新冰拓；查询和设置分别刷新各自状态。
 watch(currentTab, (newTab, oldTab) => {
-  if (oldTab === 'settings' && newTab === 'crawl' && crawlViewRef.value?.checkBingtuoCredentials) {
-    crawlViewRef.value.checkBingtuoCredentials()
+  if (newTab === 'crawl') {
+    crawlViewRef.value?.refreshPlatformCities()
+    if (oldTab === 'settings') crawlViewRef.value?.checkBingtuoCredentials()
   }
   if (newTab === 'shows' && showsViewRef.value?.refresh) {
     showsViewRef.value.refresh()

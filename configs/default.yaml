@@ -25,7 +25,8 @@ crawl:
   - 北京
   - 上海
   keywords: []
-  # 0 = follow the list API's totalPage and collect all pages.
+  # 0 = 按各源分页信息遍历全部列表；正整数限制每个城市/关键词的列表页数。
+  # 新增10个公开来源建议显式指定北京（CLI: -c 北京）；配置中的上海保留给原有来源。
   max_pages: 0
   request_delay_seconds: 1.5
   scroll_pause_ms: 800
@@ -87,6 +88,38 @@ sources:
     base_url: https://www.showstart.com
     enabled: true
     list_url: https://www.showstart.com/event/list
+  # 公开HTTP来源：enabled=false 可关闭该源。接口路由/租户上下文由适配器维护。
+  # CLI示例: daxi crawl -s bjry,fcchbj -c 北京 -p 1
+  ncpa:
+    base_url: https://www.chncpa.org
+    enabled: true
+  bjry:
+    base_url: https://piao.bjry.com
+    enabled: true
+  cadxy:
+    base_url: https://www.cadxy.cn
+    enabled: true
+  bjjxxys:
+    base_url: https://bjjxxys.maitix.com
+    enabled: true
+  bjmlfdjy:
+    base_url: https://www.bjmlfdjy.cn
+    enabled: true
+  chinaopera:
+    base_url: https://www.chinaopera.org.cn
+    enabled: true
+  fcchbj:
+    base_url: https://fcchbj.polyt.cn
+    enabled: true
+  poly:
+    base_url: https://www.polyt.cn
+    enabled: true
+  daeyes:
+    base_url: https://show.daeyes.com
+    enabled: true
+  tqpac:
+    base_url: https://www.tqpac.com
+    enabled: true
 storage:
   backend: sqlite
   db_path: data/daxi.sqlite3

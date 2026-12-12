@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from app.core.cities import seed_platform_metadata
+from app.core.cities import DYNAMIC_CITY_PLATFORMS, seed_platform_metadata
 
 
 class MetaRepository:
@@ -40,6 +40,8 @@ class MetaRepository:
 
     def cities(self, platform: str) -> list[dict]:
         """某平台启用城市的展示元数据；letter 为拼音首字母，供前端 A-Z 索引。"""
+        if platform in DYNAMIC_CITY_PLATFORMS:
+            return self.city_snapshot(platform)[0]
         with self._connect() as conn:
             rows = conn.execute(
                 """
@@ -50,6 +52,36 @@ class MetaRepository:
                 """,
                 (platform,),
             ).fetchall()
+        return self._format_cities(rows)
+
+    def city_snapshot(self, platform: str) -> tuple[list[dict], str]:
+        """最新成功城市批次和时间；首次同步前显示种子行。
+
+        批次时间包含禁用城市；如果最新一批全禁用，返回空列表而不回退历史。
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                WITH snapshot AS (
+                    SELECT p.id AS platform_id, COALESCE(MAX(c.synced_at), '') AS synced_at
+                    FROM platforms p LEFT JOIN cities c ON c.platform_id = p.id
+                    WHERE p.code = ?
+                    GROUP BY p.id
+                )
+                SELECT c.name, c.external_id, c.pinyin, c.is_hot, c.sort_order,
+                       snapshot.synced_at
+                FROM snapshot LEFT JOIN cities c
+                    ON c.platform_id = snapshot.platform_id AND c.enabled = 1
+                    AND COALESCE(c.synced_at, '') = snapshot.synced_at
+                ORDER BY c.sort_order ASC, c.name ASC
+                """,
+                (platform,),
+            ).fetchall()
+        stamp = rows[0]["synced_at"] if rows else ""
+        return self._format_cities([row for row in rows if row["name"] is not None]), stamp
+
+    @staticmethod
+    def _format_cities(rows: list[sqlite3.Row]) -> list[dict]:
         out = []
         for r in rows:
             letter = (r["pinyin"] or "")[:1].upper()

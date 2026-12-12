@@ -9,19 +9,19 @@ from __future__ import annotations
 
 import re
 
+from app.core.source_catalog import SOURCE_LABELS
+
 _CJK_RE = re.compile(r"[\u3400-\u9fff]")
 _ENGLISH_WORD_RE = re.compile(r"\b[A-Za-z][A-Za-z_-]{2,}\b")
 
-_PLATFORM_NAMES = {
-    "damai": "大麦网",
-    "maoyan": "猫眼",
-    "showstart": "秀动",
-}
+_SOURCE_PATTERN = "|".join(re.escape(source) for source in SOURCE_LABELS)
 
 
 def _platform(value: str) -> str:
     raw = str(value or "").strip().lower()
-    return _PLATFORM_NAMES.get(raw, "其他采集平台")
+    label = SOURCE_LABELS.get(raw, "其他采集平台")
+    # Preserve the established customer-facing wording for the original adapter.
+    return label + "网" if raw == "damai" else label
 
 
 def _value(value: str, default: str = "无") -> str:
@@ -53,12 +53,9 @@ def _module_name(logger_name: str, text: str) -> str:
     blob = f"{logger_name} {text}".lower()
     if "captcha" in blob or "slider" in blob or "fruit" in blob or "bingtop" in blob:
         return "验证码模块"
-    if "damai" in blob:
-        return "大麦网采集"
-    if "maoyan" in blob:
-        return "猫眼采集"
-    if "showstart" in blob:
-        return "秀动采集"
+    for source in SOURCE_LABELS:
+        if re.search(rf"(?<![a-z0-9_]){re.escape(source)}(?![a-z0-9_])", blob):
+            return f"{_platform(source)}采集"
     if "browser" in blob or "playwright" in blob:
         return "浏览器模块"
     if "storage" in blob or "sqlite" in blob:
@@ -92,10 +89,8 @@ def _technical_context(text: str) -> str:
 def _translate_mixed_chinese(text: str) -> str:
     """已有中文的异常只翻译其中的技术字段名。"""
     result = str(text).strip()
-    result = re.sub(r"^damai\s*:\s*", "大麦网：", result, flags=re.I)
-    result = re.sub(r"^maoyan\s*:\s*", "猫眼：", result, flags=re.I)
-    result = re.sub(r"^\[damai\]\s*", "【大麦网】", result, flags=re.I)
-    result = re.sub(r"^\[maoyan\]\s*", "【猫眼】", result, flags=re.I)
+    result = re.sub(rf"^({_SOURCE_PATTERN})\s*:\s*", lambda match: f"{_platform(match[1])}：", result, flags=re.I)
+    result = re.sub(rf"^\[({_SOURCE_PATTERN})\]\s*", lambda match: f"【{_platform(match[1])}】", result, flags=re.I)
     replacements = (
         (r"\bsource_id=", "来源项目编号："),
         (r"\bitem=", "项目编号："),
@@ -140,7 +135,7 @@ def translate_task_error(text: str, *, logger_name: str = "") -> str:
     if not raw:
         return "未知采集异常"
 
-    platform_match = re.fullmatch(r"(damai|maoyan|showstart)\s*:\s*(.*)", raw, re.I)
+    platform_match = re.fullmatch(rf"({_SOURCE_PATTERN})\s*:\s*(.*)", raw, re.I)
     if platform_match:
         platform_name = _platform(platform_match.group(1))
         detail = translate_task_error(platform_match.group(2), logger_name=logger_name)
@@ -252,6 +247,12 @@ def translate_task_log(
         re.I,
     )
     if match:
+        if match[1].lower() != "damai":
+            rows = f"，数据 {match[3]} 条" if match[3] is not None else ""
+            return (
+                f"{_platform(match[1])}本批采集结果已保存：项目 {match[2]} 个{rows}；"
+                "未完整项目可重新采集补全"
+            )
         if match[3] is not None:
             return (
                 f"{_platform(match[1])}列表已落库保存：项目 {match[2]} 个"
@@ -269,7 +270,7 @@ def translate_task_log(
     if match:
         return (
             f"采集任务已取消，已保留本轮落库数据：原始 {match[1]} 条，"
-            f"入库 {match[2]} 条；未完成详情的项目可稍后一键续采"
+            f"入库 {match[2]} 条；可重新发起采集补全未完成项目"
         )
     match = re.fullmatch(r"source (\w+) raw=(\d+)", raw, re.I)
     if match:

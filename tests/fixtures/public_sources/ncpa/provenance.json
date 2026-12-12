@@ -1,0 +1,9 @@
+{
+  "captured_at": "2026-12-09",
+  "endpoints": [
+    "POST https://www.chncpa.org/was5/web/search",
+    "GET https://openapi.chncpa.org/product/detail"
+  ],
+  "authentication": "none; public response snapshots",
+  "stock_semantics": "detail.html priceTemplCont assigns off CSS when stock == 0; not a remaining ticket count"
+}
