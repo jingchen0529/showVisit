@@ -52,3 +52,18 @@
 | `release.yml` 仅按 tag 判断发布且先传 `latest.json` 后传安装包；诊断落盘写死相对 `data/` | 发布 job 限制 `github.event_name == 'push'`；OSS 先上传并公网校验安装包与 `.sig`，最后覆盖 `latest.json`；诊断产物统一走 `paths.captcha_probe_dir()` 并受 `DAXI_CAPTCHA_PROBE=1` 门控 | `test_release_workflow.py`、`test_paths.py` |
 | 子目录 `admin-web`（vue-vben-admin）的 `prepare` 钩子自动执行 `lefthook install`，污染主仓库 `.git/hooks/` 与根目录 `lefthook.yml` | 移除 `admin-web/package.json` 中的 `prepare` 钩子并清理主仓库根残留钩子/示例文件；`RequestClient` 的 `PATCH` 统一通过 `requestClient.request(..., { method: 'PATCH' })` 调用并以 `vue-tsc` 验收 | `pnpm --filter @vben/web-antd typecheck`、`git status` |
 | 桌面端测试切换 `DAXI_DATA_DIR` 时因 `paths.data_dir()` 存在 `@lru_cache` 导致 `license_state.json` 串扰后续测试 | 涉及修改 `DAXI_DATA_DIR` 或授权状态的测试前后显式调用 `paths.data_dir.cache_clear()` 并重置 `LicenseClient` | `tests/test_server_platform.py`、`tests/test_settings.py` |
+
+## 2026-12-22：新增北京音乐厅、中国木偶艺术剧院、北京儿童艺术剧院与中国儿童艺术剧院
+
+以下问题在真实接口、官方前端代码与针对性测试中发现并修复；不涉及线上发布。
+
+| 问题与原因 | 修复 | 防复发证据 |
+|---|---|---|
+| 麦座新版响应式模板租户在缺少官方常量请求头 `site: m` 时返回 `code=200` 但列表为空或场次为 0，空结果会被当成“该剧院没有演出”的成功 | 对照官方前端请求拦截器与 `web_intl/1.0.66` 代码后，在共用 `site_headers` 中统一带上 `site: m`；八个麦座站点带/不带对照实测，原五站结果集不变，北京音乐厅 0→11、北京儿童艺术剧院 0→5、中国木偶艺术剧院 9→11 | `test_maitix_crawler.py` 八站请求头断言、`test_official_site_header_accompanies_every_tenant_request`（去掉头或改成其他值均失败） |
+| 麦座套票人数写在“套票”之后（“套票三人”）或写在“原价180*2”乘数里时 `ticket_count` 落成未知，桌面端“套票含 N 张”缺失 | 人数取自紧邻“套票”前后的中文数词，或括号内“面值*张数”的乘数；“一大一小”等构成描述仍保持未知 | `test_package_headcount_follows_the_name_whichever_way_it_is_written`；真实采集的 77 个套票名称回放全部识别且与原值零冲突 |
+| 儿艺票务在缺少租户头时以 HTTP 200 返回 `code=14001 请求来源不合法`，易被误读为空列表 | 适配器带官方前端拦截器的静态头（`vchannel/version/groupcode/language`，匿名 `membercode/token` 为空）并校验业务码 | `test_rejected_source_is_not_an_empty_success`、`assert_official_context` |
+| 儿艺票务列表 `total`（8）大于 `records`（6），按 total 对账会把官网实际展示的列表误判为不完整 | 以官方列表页使用的 `pages/records` 翻页；页数缺失、空页仍有后页、重复页才报错 | `test_public_list_sends_the_official_anonymous_context_and_follows_declared_pages`、`test_incomplete_or_repeated_pages_raise_instead_of_partial_success` |
+| 儿艺阶梯优惠票档的 `sellprice` 是购买数量最多一档的单价，直接当单价会低估实际支出 | 金额取 `sellprice`、票面数字记为原价、类别记为优惠，并在说明中列出每一档“每满 N 张立减 X 元（单价 Y 元）” | `test_policy_tiers_keep_the_face_value_and_the_whole_discount_ladder`（真实优惠响应样本） |
+| 儿艺场次不可选时官方只灰显不标原因，场次级“售罄”与“已关闭”需要区分 | 状态按官方按钮逻辑映射：`saleflag=2` 已取消、`saleable=1` 在售、其余已过关闭时间记停售、未过记未知；项目级无可选场次按官方“已售罄” | `test_session_status_follows_the_official_session_chip`、`test_project_status_follows_the_official_buy_button`、`test_tier_status_follows_the_official_price_chip` |
+| 新适配器的端到端测试直接调用 `crawl()`，而基类在内部自建 HTTP 客户端，注入的 mock 未被使用，测试对线上发了未节流的真实请求 | 测试改为 monkeypatch 客户端工厂，使 `crawl()` 创建的客户端只走 mock 传输，并断言全部请求都经过 mock | `test_shared_lifecycle_persists_every_complete_project`（25 个请求全部命中 mock，耗时 0.2s） |
+| 来源需要在 Python 枚举、桌面端 Rust 目录、管理端 TS 标签三处分别登记，任一处遗漏都不会被现有测试发现 | 新增三端一致性测试与桌面端目录单测 | `test_source_catalog_is_the_same_in_backend_desktop_and_admin`、`source_catalog.rs` 的 `lists_maitix_hall_puppet_and_children_sources_with_labels` |

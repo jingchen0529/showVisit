@@ -300,6 +300,10 @@ class SourcesConfig(BaseModel):
     poly: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://www.polyt.cn"))
     daeyes: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://show.daeyes.com"))
     tqpac: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://www.tqpac.com"))
+    bjyyt: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://bjyyt.maitix.com"))
+    zgmoys: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://zgmoys.maitix.com"))
+    bjetysjy: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://bjetysjy.maitix.com"))
+    cntc: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://eryi.cntc.org.cn"))
 
 
 class StorageConfig(BaseModel):

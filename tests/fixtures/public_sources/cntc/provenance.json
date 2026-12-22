@@ -1,0 +1,23 @@
+{
+  "captured_at": "2026-12-22",
+  "site": "https://eryi.cntc.org.cn/",
+  "api_host": "https://eryi.cntc.org.cn",
+  "endpoints": [
+    "/api/project/projectPage",
+    "/api/project/projectInfo",
+    "/api/project/featurelist",
+    "/api/project/pricelist"
+  ],
+  "request_context": "static tenant headers of the official request interceptor (vchannel, version, groupcode 7205, language); membercode and token empty; no cookie or session",
+  "semantics_source": "official ShowDetailView / AllShowView / tenant frontend chunks",
+  "authentication": "none; public response snapshots",
+  "snapshots": {
+    "list.json": "projectPage page 1 (total 8, 6 published records)",
+    "info.json": "project P2115338229148983298 projectInfo, complete",
+    "features.json": "project P2115338229148983298 featurelist, both sessions",
+    "prices.json": "session F2115338229346115585 pricelist, one standard tier",
+    "prices_policy.json": "儿童剧《吔~北宋那个三苏家》 first session, tiers with pricePolicys",
+    "theaters.json": "theaterList, the single venue"
+  },
+  "not_captured": "no packlist entry was on sale at capture time; package parsing follows the official field usage and is covered by a synthetic unit test only"
+}

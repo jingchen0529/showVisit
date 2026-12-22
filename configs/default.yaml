@@ -120,6 +120,18 @@ sources:
   tqpac:
     base_url: https://www.tqpac.com
     enabled: true
+  bjyyt:
+    base_url: https://bjyyt.maitix.com
+    enabled: true
+  zgmoys:
+    base_url: https://zgmoys.maitix.com
+    enabled: true
+  bjetysjy:
+    base_url: https://bjetysjy.maitix.com
+    enabled: true
+  cntc:
+    base_url: https://eryi.cntc.org.cn
+    enabled: true
 storage:
   backend: sqlite
   db_path: data/daxi.sqlite3

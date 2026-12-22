@@ -1,0 +1,21 @@
+{
+ "code": "0",
+ "msg": "成功",
+ "data": {
+  "pricelist": [
+   {
+    "featurecode": "F2115338229346115585",
+    "procode": "P2115338229148983298",
+    "pricecode": "E2115338229375475713",
+    "pricename": "150元(￥150.00)",
+    "sellprice": "150.00",
+    "colourcode": "#d62828",
+    "soldoutflag": "2",
+    "saleable": "1",
+    "seatcnt": "205",
+    "stock": "145"
+   }
+  ],
+  "packlist": []
+ }
+}

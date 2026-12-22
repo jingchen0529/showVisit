@@ -1946,5 +1946,5 @@ from app.core.source_catalog import PUBLIC_SOURCES, SOURCE_LABELS
 for _source in SOURCE_LABELS:
     if _source in PUBLIC_SOURCES:
         PLATFORMS.append((_source, SOURCE_LABELS[_source]))
-        _city_id = "" if _source in {"ncpa", "tqpac"} else "110100"
+        _city_id = "" if _source in {"ncpa", "tqpac", "cntc"} else "110100"
         CITIES.append((_source, "北京", _city_id, "beijing", True, 0))

@@ -1,0 +1,51 @@
+{
+ "code": "0",
+ "msg": "成功",
+ "data": {
+  "groupcode": "7205",
+  "scmark": "0",
+  "appid": "wx12a2cbb28d6214d8",
+  "seatmark": "1",
+  "theatertype": "1",
+  "theater": {
+   "theatercode": "T1698567315855032321",
+   "theatername": "中国儿童艺术剧院",
+   "address": "北京市东城区东安门大街64号",
+   "longitude": "116.415",
+   "latitude": "39.921",
+   "areaName": "东城区"
+  },
+  "project": {
+   "procode": "P2115338229148983298",
+   "proname": "益智趣味儿童剧《小卡车·变变变》",
+   "period": "2026.12.19 - 12.27",
+   "seatflag": "0",
+   "poster": "https://oss.jucoretech.com/showmanage/pro/b7416d149c534c9e9d4e73e38f6e6ffc.jpg",
+   "appProVideo": "",
+   "prodetails": "<p><img src=\"https://oss.jucoretech.com/showmanage/pro/65f606a990f34a11827e629bae0f03b5.jpg\" style=\"width: 923px;\" data-filename=\"img\"><br></p>",
+   "saleflag": "1",
+   "minsellprice": "150.00",
+   "sellprice": "0.00",
+   "appsellcredentials": "1",
+   "appselltype": "1",
+   "notice": "<p><span style=\"font-family: 宋体; font-size: 14px;\"><span style=\"font-weight: 700;\">入场规则</span></span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">· 观众可凭电子票二维码直接入场，如有特殊需求需换取纸质票，请在入场前至票务中心凭二维码或取票码换取。</span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">· 电子或纸质演出票入场一次有效，纸质票无副券无效，请观众着装整洁，服从现场工作人员管理，依序入场。</span></p><p><br></p><p><span style=\"font-family: 宋体; font-size: 14px;\"><span style=\"font-weight: 700;\">入场时间</span></span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">约演出前40分钟开始入场，为保证您的观演权益，请至少在演出时间开始前10分钟抵达剧场，迟到观众请适时入场，请勿妨碍他人观看演出，请勿在通道内滞留。</span></p><p><br></p><p><span style=\"font-family: 宋体; font-size: 14px;\"><span style=\"font-weight: 700;\">剧场服务</span></span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">剧场内提供免费储物箱、饮用水、增高坐垫。</span></p><p><br></p><p><span style=\"font-family: 宋体; font-size: 14px;\"><span style=\"font-weight: 700;\">安全须知</span></span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">入场时请自觉接受相关安全检查，由于安保和版权原因，严禁携带枪支、弹药、管制刀具等违禁物品；严禁携带打火机等易燃易爆物品。</span></p><p><br></p><p><span style=\"font-family: 宋体; font-size: 14px;\"><span style=\"font-weight: 700;\">禁止携带物品</span></span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">请勿携带食品、饮料进入观众席。</span></p><p><br></p><p><span style=\"font-family: 宋体; font-size: 14px;\"><span style=\"font-weight: 700;\">观演须知</span></span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">· 未经许可，请勿携带专业摄影器材，演出现场禁止录音、录像及照相。</span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">· 剧场内禁止吸烟、禁止踩踏座椅、禁止投掷物品、禁止翻越隔离设施。</span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">· 剧场内禁止大声喧哗，请将手机等响闹装置置于静音状态。</span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">以上规定如与个别活动要求发生冲突，以活动要求为准。</span></p>",
+   "ticketnotice": "<p><span style=\"font-family: 宋体; font-size: 14px;\"><span style=\"font-weight: 700;\">限购规则</span></span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">· 中国儿童剧场和假日经典小剧场每票一人，对号入座，成人、儿童均需购票。12岁以下儿童须有家长陪伴观剧。</span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">· 剧享卡会员、普通注册会员单次购票限购6张，剧享卡会员每个演出项目预定限4张。</span></p><p><br></p><p><span style=\"font-family: 宋体; font-size: 14px;\"><span style=\"font-weight: 700;\">退/换票规则</span></span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">· 由于演出票为有价票券，非普通商品，其背后承载的文化服务具有时效性、稀缺性等特征，一旦订购成功，不支持退换（因严重自然灾害、洪水、地震等不可抗力因素导致演出取消或延期除外），请您在购票时务必仔细核对订单信息并审慎下单。</span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">· 如有特殊情况请及时拨打客服电话4001016161咨询。</span></p><p><br></p><p><span style=\"font-family: 宋体; font-size: 14px;\"><span style=\"font-weight: 700;\">预订规则</span></span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">剧享卡会员预留演出票截止时间为演出前48小时，如您在演出前48小时尚未付款，系统将自动解锁您预订的演出票。</span></p><p><span style=\"font-family: 宋体; font-size: 14px;\">任何购买、持有或使用门票的人均被认为已经阅读、理解并接受了以上条款。</span></p>",
+   "protype": "0",
+   "refundFlag": "0",
+   "realname": "1",
+   "subsidyflag": "0",
+   "limitpreferential": "0",
+   "apponlyshow": "0",
+   "seattype": "0",
+   "refundFlagShow": "1",
+   "showSoldOutFlag": "0",
+   "maxticketcnt": "6",
+   "procountdowntype": "0",
+   "prompttype": "1",
+   "firstFeatureOpentime": "2026-10-10 10:30",
+   "firstFeatureOpentimeString": "10月10日 10:30"
+  }
+ },
+ "traceId": "54efdc422c6f40cd908a8fd5019f9cf0",
+ "success": true
+}

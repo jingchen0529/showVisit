@@ -78,10 +78,15 @@ def _tier(price: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
     package = re.search(r'(\d+)\s*(?:张|人|位)', name)
     count = int(package.group(1)) if package else None
     if count is None:
-        named_count = re.search(r'([双两二三四五六七八九十])\s*(?:人|张|位)\s*套票', name)
-        if named_count:
-            numeral = named_count.group(1)
+        # The stated headcount precedes or follows 套票, or multiplies a face value（原价180*2）.
+        named_count = re.search(r'([双两二三四五六七八九十])\s*(?:人|张|位)\s*套票'
+                                r'|套票\s*([双两二三四五六七八九十])\s*(?:人|张|位)', name)
+        numeral = next((g for g in named_count.groups() if g), '') if named_count else ''
+        multiplier = re.search(r'[（(【]\s*(?:原价\s*)?\d+(?:\.\d+)?\s*[*×ｘ＊]\s*(\d+)\s*[）)】]', name)
+        if numeral:
             count = 2 if numeral in '双两' else '零一二三四五六七八九十'.index(numeral)
+        elif multiplier:
+            count = int(multiplier.group(1))
     if package or '套票' in name or '家庭票' in name:
         kind = 'package'
     elif '学生' in name or price.get('priceClassify') == 2:
@@ -115,7 +120,7 @@ def _tier(price: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
 
 
 class MaitixCrawler(PublicHttpCrawler):
-    """Five site-specific crawlers share transport and parsing, never source identity."""
+    """Eight site-specific crawlers share transport and parsing, never source identity."""
 
     origin: str
     default_city = '北京'
@@ -125,6 +130,11 @@ class MaitixCrawler(PublicHttpCrawler):
         return {
             'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json',
             'Origin': self.origin, 'Referer': self.origin + '/',
+            # Official web_intl/1.0.66 umi.js request interceptor sets Site="app" only inside
+            # mini-program containers and the constant "m" in a browser. Responsive-template
+            # tenants (bjyyt, bjetysjy) answer a request without it with code=200 and an empty
+            # list or zero sessions; every other tenant returns identical data either way.
+            'site': 'm',
         }
 
     def parse_item(self, record: dict[str, Any], detail: dict[str, Any] | None = None) -> RawShowItem:
@@ -339,3 +349,18 @@ class MeilanfangCrawler(MaitixCrawler):
 class ChinaOperaCrawler(MaitixCrawler):
     source = SourcePlatform.CHINAOPERA
     origin = 'https://www.chinaopera.org.cn'
+
+
+class BeijingConcertHallCrawler(MaitixCrawler):
+    source = SourcePlatform.BJYYT
+    origin = 'https://bjyyt.maitix.com'
+
+
+class ChinaPuppetCrawler(MaitixCrawler):
+    source = SourcePlatform.ZGMOYS
+    origin = 'https://zgmoys.maitix.com'
+
+
+class BeijingChildrenArtCrawler(MaitixCrawler):
+    source = SourcePlatform.BJETYSJY
+    origin = 'https://bjetysjy.maitix.com'

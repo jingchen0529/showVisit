@@ -7,5 +7,13 @@
     "/api/pro/queryProjectDetail"
   ],
   "opera_detail_site": "https://www.chinaopera.org.cn/",
-  "authentication": "none; public response snapshots"
+  "authentication": "none; public response snapshots",
+  "site_scoped_captured_at": "2026-12-22",
+  "site_scoped_request_header": "site: m (constant sent by the official web_intl/1.0.66 browser client; no cookie, session or xsrf token)",
+  "site_scoped_snapshots": {
+    "hall_list.json": "https://bjyyt.maitix.com/ list page 1, first 3 of 11 projects",
+    "hall_detail.json": "https://bjyyt.maitix.com/ project 241567017, complete",
+    "puppet_list.json": "https://zgmoys.maitix.com/ the 2 projects absent without the site header",
+    "childrens_detail.json": "https://bjetysjy.maitix.com/ project 242022007, first 2 of 15 sessions"
+  }
 }

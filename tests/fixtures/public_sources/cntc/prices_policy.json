@@ -1,0 +1,135 @@
+{
+ "code": "0",
+ "data": {
+  "pricelist": [
+   {
+    "featurecode": "F2116798427709480961",
+    "procode": "P2116798427109695490",
+    "pricecode": "E2116798427755618305",
+    "pricename": "100(￥100.00)",
+    "sellprice": "100.00",
+    "colourcode": "#2398d2",
+    "soldoutflag": "2",
+    "saleable": "1",
+    "seatcnt": "362",
+    "stock": "179"
+   },
+   {
+    "featurecode": "F2116798427709480961",
+    "procode": "P2116798427109695490",
+    "pricecode": "E2116798427789172738",
+    "pricename": "180",
+    "sellprice": "165.00",
+    "colourcode": "#77c13e",
+    "soldoutflag": "2",
+    "saleable": "1",
+    "policycode": "R2116798433505120263",
+    "discounttype": "1",
+    "discountTypeName": "立减￥15",
+    "seatcnt": "87",
+    "stock": "13",
+    "pricePolicys": [
+     {
+      "priceName": "票档 180",
+      "limitName": "每满4张",
+      "discountName": "立减60.00元",
+      "discountPrice": "165.00",
+      "isLimit": 1
+     },
+     {
+      "priceName": "票档 180",
+      "limitName": "每满3张",
+      "discountName": "立减40.00元",
+      "discountPrice": "166.66",
+      "isLimit": 1
+     },
+     {
+      "priceName": "票档 180",
+      "limitName": "每满2张",
+      "discountName": "立减20.00元",
+      "discountPrice": "170.00",
+      "isLimit": 1
+     }
+    ]
+   },
+   {
+    "featurecode": "F2116798427709480961",
+    "procode": "P2116798427109695490",
+    "pricecode": "E2116798427822727170",
+    "pricename": "280",
+    "sellprice": "260.00",
+    "colourcode": "#f4b834",
+    "soldoutflag": "2",
+    "saleable": "1",
+    "policycode": "R2116798433505120263",
+    "discounttype": "1",
+    "discountTypeName": "立减￥15",
+    "seatcnt": "119",
+    "stock": "58",
+    "pricePolicys": [
+     {
+      "priceName": "票档 280",
+      "limitName": "每满4张",
+      "discountName": "立减80.00元",
+      "discountPrice": "260.00",
+      "isLimit": 1
+     },
+     {
+      "priceName": "票档 280",
+      "limitName": "每满3张",
+      "discountName": "立减40.00元",
+      "discountPrice": "266.66",
+      "isLimit": 1
+     },
+     {
+      "priceName": "票档 280",
+      "limitName": "每满2张",
+      "discountName": "立减20.00元",
+      "discountPrice": "270.00",
+      "isLimit": 1
+     }
+    ]
+   },
+   {
+    "featurecode": "F2116798427709480961",
+    "procode": "P2116798427109695490",
+    "pricecode": "E2116798427856281601",
+    "pricename": "380",
+    "sellprice": "360.00",
+    "colourcode": "#f05f3a",
+    "soldoutflag": "2",
+    "saleable": "1",
+    "policycode": "R2116798433505120263",
+    "discounttype": "1",
+    "discountTypeName": "立减￥15",
+    "seatcnt": "155",
+    "stock": "29",
+    "pricePolicys": [
+     {
+      "priceName": "票档 380",
+      "limitName": "每满4张",
+      "discountName": "立减80.00元",
+      "discountPrice": "360.00",
+      "isLimit": 1
+     },
+     {
+      "priceName": "票档 380",
+      "limitName": "每满3张",
+      "discountName": "立减40.00元",
+      "discountPrice": "366.66",
+      "isLimit": 1
+     },
+     {
+      "priceName": "票档 380",
+      "limitName": "每满2张",
+      "discountName": "立减20.00元",
+      "discountPrice": "370.00",
+      "isLimit": 1
+     }
+    ]
+   }
+  ],
+  "packlist": []
+ },
+ "msg": "成功"
+}

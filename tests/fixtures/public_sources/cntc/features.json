@@ -1,0 +1,32 @@
+{
+ "code": "0",
+ "msg": "成功",
+ "data": [
+  {
+   "procode": "P2115338229148983298",
+   "featurecode": "F2115338229346115585",
+   "featurename": "2026-12-26 10:30",
+   "begtime": "2026-12-26 10:30",
+   "endtime": "2026-12-26 11:20",
+   "opentime": "2026-10-17 10:30",
+   "closetime": "2026-12-26 11:20",
+   "saleable": "1",
+   "issetseat": "1",
+   "hasDiscount": "0"
+  },
+  {
+   "procode": "P2115338229148983298",
+   "featurecode": "F2115338229409030146",
+   "featurename": "2026-12-27 10:30",
+   "begtime": "2026-12-27 10:30",
+   "endtime": "2026-12-27 11:20",
+   "opentime": "2026-10-18 10:30",
+   "closetime": "2026-12-27 11:20",
+   "saleable": "1",
+   "issetseat": "1",
+   "hasDiscount": "0"
+  }
+ ],
+ "traceId": "ce68bde5c221408f9943f6fdb86c1bbc",
+ "success": true
+}

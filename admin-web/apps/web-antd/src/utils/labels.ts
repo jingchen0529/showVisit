@@ -1,11 +1,14 @@
 /** 管理后台统一中文映射表：确保所有页面、日志、角色与菜单展示均为规范中文。 */
 
 export const SOURCE_LABELS: Record<string, string> = {
+  bjetysjy: '北京儿童艺术剧院',
   bjmlfdjy: '梅兰芳大剧院',
   bjry: '北京人艺',
   bjjxxys: '吉祥大戏院',
+  bjyyt: '北京音乐厅',
   cadxy: '长安大戏院',
   chinaopera: '中央歌剧院',
+  cntc: '中国儿童艺术剧院',
   daeyes: '大眼睛票务',
   damai: '大麦网',
   fcchbj: '中山公园音乐堂',
@@ -14,6 +17,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   poly: '保利票务',
   showstart: '秀动',
   tqpac: '天桥艺术中心',
+  zgmoys: '中国木偶艺术剧院',
 };
 
 export const ROLE_TYPE_LABELS: Record<string, { color: string; label: string }> =

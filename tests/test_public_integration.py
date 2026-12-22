@@ -23,13 +23,36 @@ def sample(source, sid, *, title='音乐会《春天》', time='2027-01-01 19:30
 def test_new_sources_parse_via_cli_and_api_and_have_config():
     from app.cli import _parse_sources as cli_parse
     from app.routers.crawl import _parse_sources as api_parse
-    expected={'ncpa','bjry','cadxy','bjjxxys','bjmlfdjy','chinaopera','poly','fcchbj','daeyes','tqpac'}
+    expected={'ncpa','bjry','cadxy','bjjxxys','bjmlfdjy','chinaopera','poly','fcchbj','daeyes','tqpac',
+              'bjyyt','zgmoys','bjetysjy','cntc'}
     assert expected <= {s.value for s in cli_parse('all')}
     assert expected <= {s.value for s in api_parse(['all'])}
     assert cli_parse('国家大剧院,bjry,bjry')==[SourcePlatform.NCPA,SourcePlatform.BJRY]
     assert api_parse(['天桥艺术中心'])==[SourcePlatform.TQPAC]
+    assert cli_parse('北京儿艺,北京音乐厅,中国木偶艺术剧院,中国儿艺')==[
+        SourcePlatform.BJETYSJY,SourcePlatform.BJYYT,SourcePlatform.ZGMOYS,SourcePlatform.CNTC]
     cfg=AppConfig()
     assert all(getattr(cfg.sources,s).enabled for s in expected)
+
+
+def test_source_catalog_is_the_same_in_backend_desktop_and_admin():
+    import re
+    from pathlib import Path
+    from app.core.source_catalog import PUBLIC_SOURCES
+    root = Path(__file__).resolve().parents[1]
+    rust = (root / 'desktop/src/domain/source_catalog.rs').read_text(encoding='utf-8').replace(' ', '')
+
+    def rust_list(name):
+        block = re.search(name + r':&\[&str\]=(&\[[^\]]*\])', rust).group(1)
+        return set(re.findall(r'"([a-z0-9]+)"', block))
+
+    backend = {s.value for s in SourcePlatform}
+    assert rust_list('ALL_SOURCES') == backend
+    assert rust_list('PUBLIC_SOURCES') == set(PUBLIC_SOURCES)
+    labels = root / 'admin-web/apps/web-antd/src/utils/labels.ts'
+    if labels.exists():
+        body = re.search(r'SOURCE_LABELS[^=]*=\s*\{(.*?)\};', labels.read_text(encoding='utf-8'), re.S).group(1)
+        assert set(re.findall(r'(\w+):', body)) == backend
 
 
 def test_ticket_kinds_survive_normalization_and_available_price_excludes_bundles():
@@ -86,7 +109,7 @@ def test_sold_out_session_does_not_inherit_project_onsale():
 
 @pytest.mark.parametrize('source', [
     'ncpa', 'bjry', 'cadxy', 'bjjxxys', 'bjmlfdjy', 'chinaopera',
-    'fcchbj', 'poly', 'daeyes', 'tqpac',
+    'fcchbj', 'poly', 'daeyes', 'tqpac', 'bjyyt', 'zgmoys', 'bjetysjy', 'cntc',
 ])
 def test_public_session_does_not_use_last_project_start_as_end(source):
     raw = sample(source, 'single')

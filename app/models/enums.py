@@ -19,6 +19,10 @@ class SourcePlatform(str, Enum):
     POLY = "poly"
     DAEYES = "daeyes"
     TQPAC = "tqpac"
+    BJYYT = "bjyyt"
+    ZGMOYS = "zgmoys"
+    BJETYSJY = "bjetysjy"
+    CNTC = "cntc"
 
 
 class ShowStatus(str, Enum):

@@ -10,7 +10,7 @@ from app.models import RawShowItem, SourcePlatform
 
 def test_new_sources_are_real_enum_values():
     expected = {'ncpa', 'bjry', 'cadxy', 'bjjxxys', 'bjmlfdjy', 'chinaopera',
-                'fcchbj', 'poly', 'daeyes', 'tqpac'}
+                'fcchbj', 'poly', 'daeyes', 'tqpac', 'bjyyt', 'zgmoys', 'bjetysjy', 'cntc'}
     assert expected <= {s.value for s in SourcePlatform}
 
 

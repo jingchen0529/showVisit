@@ -8,12 +8,14 @@ from app.crawlers.base import BaseCrawler
 from app.crawlers.damai import DamaiCrawler
 from app.crawlers.maoyan import MaoyanCrawler
 from app.crawlers.showstart import ShowstartCrawler
-from app.crawlers.maitix.crawler import (BeijingRenyiCrawler, ChangAnCrawler, JixiangCrawler,
-                                         MeilanfangCrawler, ChinaOperaCrawler)
+from app.crawlers.maitix.crawler import (BeijingRenyiCrawler, BeijingConcertHallCrawler,
+                                         BeijingChildrenArtCrawler, ChangAnCrawler, ChinaOperaCrawler,
+                                         ChinaPuppetCrawler, JixiangCrawler, MeilanfangCrawler)
 from app.crawlers.ncpa.crawler import NcpaCrawler
 from app.crawlers.poly import PolyCrawler, ZhongshanCrawler
 from app.crawlers.daeyes import DaeyesCrawler
 from app.crawlers.tqpac import TqpacCrawler
+from app.crawlers.cntc import CntcCrawler
 from app.models import SourcePlatform
 
 if TYPE_CHECKING:
@@ -34,6 +36,10 @@ _REGISTRY: dict[SourcePlatform, type[BaseCrawler]] = {
     SourcePlatform.FCCHBJ: ZhongshanCrawler,
     SourcePlatform.DAEYES: DaeyesCrawler,
     SourcePlatform.TQPAC: TqpacCrawler,
+    SourcePlatform.BJYYT: BeijingConcertHallCrawler,
+    SourcePlatform.ZGMOYS: ChinaPuppetCrawler,
+    SourcePlatform.BJETYSJY: BeijingChildrenArtCrawler,
+    SourcePlatform.CNTC: CntcCrawler,
 }
 
 

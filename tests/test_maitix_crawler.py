@@ -85,18 +85,49 @@ def test_package_count_comes_from_explicit_name_not_stock(name, expected_count):
     assert tier['original_price'] == 320.0
 
 
+@pytest.mark.parametrize(('name', 'expected_count'), [
+    ('亲子乐享套票双人350元', 2),
+    ('家庭欢享套票三人1020元', 3),
+    ('亲子套票280元（原价180*2）', 2),
+    ('家庭套票430元（原价180*3）', 3),
+    ('双人套票折上折【280*2】', 2),
+    ('亲子套票（一大一小）', None),  # a composition of visitors is not a ticket count
+    ('亲子套票280元', None),
+])
+def test_package_headcount_follows_the_name_whichever_way_it_is_written(name, expected_count):
+    c = crawler('BeijingConcertHallCrawler')
+    detail = load('opera_detail.json')['data']
+    detail['eventDetailList'][0]['priceList'] = [{
+        'priceId': 'named-package', 'priceName': name,
+        'price': '272', 'sourcePrice': '320', 'sellOut': False,
+        'goodCount': 0, 'marginCount': 0,
+    }]
+    tier = c.parse_item(detail, detail).sessions_raw[0]['ticket_tiers'][0]
+    assert tier['price_kind'] == 'package'
+    assert tier['ticket_count'] == expected_count
+
+
+SITE_SCOPED_SITES = [
+    ('BeijingConcertHallCrawler','bjyyt.maitix.com','bjyyt'),
+    ('ChinaPuppetCrawler','zgmoys.maitix.com','zgmoys'),
+    ('BeijingChildrenArtCrawler','bjetysjy.maitix.com','bjetysjy'),
+]
+
+
 @pytest.mark.parametrize(('cls','host','source'), [
     ('BeijingRenyiCrawler','piao.bjry.com','bjry'),
     ('ChangAnCrawler','www.cadxy.cn','cadxy'),
     ('JixiangCrawler','bjjxxys.maitix.com','bjjxxys'),
     ('MeilanfangCrawler','www.bjmlfdjy.cn','bjmlfdjy'),
     ('ChinaOperaCrawler','www.chinaopera.org.cn','chinaopera'),
+    *SITE_SCOPED_SITES,
 ])
 async def test_site_headers_select_independent_venue(cls, host, source):
     c = crawler(cls)
     async def respond(req):
         assert req.headers['Origin'] == 'https://' + host
         assert req.headers['Referer'] == 'https://' + host + '/'
+        assert req.headers['site'] == 'm'
         assert 'cookie' not in req.headers
         assert req.url.path == '/api/pro/customizableProjects'
         return httpx.Response(200, json=load('list.json'))
@@ -104,6 +135,57 @@ async def test_site_headers_select_independent_venue(cls, host, source):
         items = [i async for i in c.iter_list(client, cities=['北京','北京市'], keywords=[], max_pages=1, category='话剧')]
     assert len(items) == 4
     assert all(i.source.value == source for i in items)
+
+
+async def test_official_site_header_accompanies_every_tenant_request():
+    # Without it these tenants answer code=200 with an empty list or zero sessions.
+    c = crawler('BeijingConcertHallCrawler')
+    paths = []
+    async def respond(req):
+        assert req.headers['site'] == 'm'
+        assert not {'cookie', 'x-xsrf-token', 'x-mz-session'} & set(req.headers)
+        paths.append(req.url.path)
+        if req.url.path == '/api/region/getProjectCityList':
+            return httpx.Response(200, json={'code': '200', 'data': [{'areaId': '110100', 'areaName': '北京市'}]})
+        if req.url.path == '/api/pro/queryProjectDetail':
+            return httpx.Response(200, json=load('hall_detail.json'))
+        return httpx.Response(200, json=load('hall_list.json'))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        assert await c.list_project_cities(client) == [('北京', '110100')]
+        item = c.parse_item(load('hall_list.json')['data']['dataList'][0])
+        assert (await c.enrich(client, item)).raw_payload['detail']['detail_complete'] is True
+        listed = [i async for i in c.iter_list(client, cities=['北京'], keywords=[], max_pages=1, category='')]
+        searched = [i async for i in c.iter_list(client, cities=['北京'], keywords=['新年'], max_pages=1, category='')]
+    assert sorted(set(paths)) == ['/api/pro/customizableProjects', '/api/pro/language/projects',
+                                  '/api/pro/queryProjectDetail', '/api/region/getProjectCityList']
+    assert len(listed) == 3 and len(searched) == 3
+    assert {i.source.value for i in listed} == {'bjyyt'}
+
+
+def test_site_scoped_tenants_keep_identity_venue_and_tier_states():
+    hall = crawler('BeijingConcertHallCrawler').parse_item(
+        load('hall_list.json')['data']['dataList'][0], load('hall_detail.json')['data'])
+    assert (hall.source.value, hall.city, hall.venue_name) == ('bjyyt', '北京', '北京音乐厅1.0')
+    assert hall.url == f'https://bjyyt.maitix.com/#/allEvents/detail?projectId={hall.source_id}'
+    assert hall.category == '国内院团'  # the list record keeps it; the detail omits projectTypeName
+    assert len(hall.sessions_raw) == 1
+    tiers = hall.sessions_raw[0]['ticket_tiers']
+    assert [t['price'] for t in tiers] == [280.0, 380.0, 480.0, 580.0, 680.0, 880.0]
+    assert {t['status'] for t in tiers} == {'onsale'}
+    assert hall.raw_payload['detail']['detail_complete'] is True
+    puppet = [crawler('ChinaPuppetCrawler').parse_item(r) for r in load('puppet_list.json')['data']['dataList']]
+    assert {i.source_id for i in puppet} == {'235482035', '242594013'}
+    assert all(i.source.value == 'zgmoys' and i.url.startswith('https://zgmoys.maitix.com/') for i in puppet)
+    children = crawler('BeijingChildrenArtCrawler').parse_item(
+        load('childrens_detail.json')['data'], load('childrens_detail.json')['data'])
+    assert (children.source.value, children.venue_name, children.city) == ('bjetysjy', '南锣剧场', '北京')
+    assert len(children.sessions_raw) == 2
+    tiers = children.sessions_raw[0]['ticket_tiers']
+    assert [t['name'] for t in tiers] == ['100元', '180元', '280元', '480元', '680元（赠送主演签名明信片一张）']
+    assert (tiers[0]['status'], tiers[0]['salable']) == ('sold_out', False)
+    assert (tiers[1]['status'], tiers[1]['salable']) == ('onsale', True)
+    assert (tiers[4]['price_kind'], tiers[4]['ticket_count']) == ('standard', None)  # a gift is not a package
+    assert children.status_raw == 'onsale'
 
 
 @pytest.mark.parametrize(('max_pages','count'), [(1,4),(0,5)])

@@ -19,6 +19,10 @@ pub const PUBLIC_SOURCES: &[&str] = &[
     "poly",
     "daeyes",
     "tqpac",
+    "bjyyt",
+    "zgmoys",
+    "bjetysjy",
+    "cntc",
 ];
 
 pub const ALL_SOURCES: &[&str] = &[
@@ -35,6 +39,10 @@ pub const ALL_SOURCES: &[&str] = &[
     "poly",
     "daeyes",
     "tqpac",
+    "bjyyt",
+    "zgmoys",
+    "bjetysjy",
+    "cntc",
 ];
 
 pub const DAMAI_HOT_CITIES: &[&str] = &[
@@ -60,6 +68,10 @@ pub fn source_label(source: &str) -> &'static str {
         "poly" => "保利票务",
         "daeyes" => "大眼睛票务",
         "tqpac" => "北京天桥艺术中心",
+        "bjyyt" => "北京音乐厅",
+        "zgmoys" => "中国木偶艺术剧院",
+        "bjetysjy" => "北京儿童艺术剧院",
+        "cntc" => "中国儿童艺术剧院",
         _ => "",
     }
 }
@@ -613,6 +625,22 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(format_price_ladder(&show), PRICE_PENDING_TEXT);
+    }
+
+    #[test]
+    fn lists_maitix_hall_puppet_and_children_sources_with_labels() {
+        for code in ["bjyyt", "zgmoys", "bjetysjy", "cntc"] {
+            assert!(PUBLIC_SOURCES.contains(&code));
+            assert!(ALL_SOURCES.contains(&code));
+            assert!(!source_label(code).is_empty());
+        }
+        assert_eq!(source_label("bjyyt"), "北京音乐厅");
+        assert_eq!(source_label("zgmoys"), "中国木偶艺术剧院");
+        assert_eq!(source_label("bjetysjy"), "北京儿童艺术剧院");
+        assert_eq!(source_label("cntc"), "中国儿童艺术剧院");
+        assert!(PUBLIC_SOURCES.iter().all(|s| ALL_SOURCES.contains(s)));
+        assert_eq!(ALL_SOURCES.len(), 17);
+        assert_eq!(resolve_sources("all").len(), 17);
     }
 
     #[test]
