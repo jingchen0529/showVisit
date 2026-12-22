@@ -316,6 +316,22 @@ class PipelineConfig(BaseModel):
     dedupe: bool = True
 
 
+class CloudConfig(BaseModel):
+    """中央云端服务与桌面端一机一密授权配置。"""
+
+    server_url: str = ""
+    require_license: bool = False
+    timeout_seconds: float = Field(default=30.0, ge=3.0, le=300.0)
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.server_url.strip())
+
+    @property
+    def license_required(self) -> bool:
+        return bool(self.require_license or self.server_url.strip())
+
+
 class AppConfig(BaseModel):
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
     captcha: CaptchaConfig = Field(default_factory=CaptchaConfig)
@@ -323,6 +339,7 @@ class AppConfig(BaseModel):
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
+    cloud: CloudConfig = Field(default_factory=CloudConfig)
 
     def captcha_for(self, platform: str) -> CaptchaConfig:
         """合并全局 captcha + 平台覆盖。"""
@@ -366,6 +383,8 @@ class EnvSettings(BaseSettings):
     captcha_soft_id: str | None = None
     captcha_fruit_strategy: str | None = None
     captcha_fruit_max_rounds: int | None = None
+    server_url: str | None = None
+    require_license: bool | None = None
 
 
 def load_config(path: str | Path | None = None) -> AppConfig:
@@ -411,5 +430,9 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         app.captcha.fruit_strategy = env.captcha_fruit_strategy
     if env.captcha_fruit_max_rounds is not None:
         app.captcha.fruit_max_rounds = env.captcha_fruit_max_rounds
+    if env.server_url is not None:
+        app.cloud.server_url = env.server_url.strip().rstrip("/")
+    if env.require_license is not None:
+        app.cloud.require_license = env.require_license
 
     return app

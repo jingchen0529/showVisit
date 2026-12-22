@@ -22,6 +22,8 @@ from pydantic import BaseModel, Field
 from app.crawlers.public_http import city_key
 from app.models import CrawlJob, SourcePlatform
 from app.repositories.meta_repo import MetaRepository
+from app.repositories.remote_meta_repo import RemoteMetaRepository
+from app.services.license_client import get_license_client
 from app.services.crawl_jobs import get_job_manager
 from app.services.damai_backfill import checkpoint_path_for, summarize_pending_damai
 
@@ -127,7 +129,12 @@ async def start_crawl(req: CrawlRequest) -> dict:
     cities = req.cities if req.cities else list(cfg.crawl.cities)
     city_scopes = None
     if req.scope_to_platform_cities:
-        city_scopes = _platform_city_scopes(MetaRepository(Path(cfg.storage.db_path)), sources, cities)
+        meta_repo = (
+            RemoteMetaRepository()
+            if get_license_client().is_cloud_enabled()
+            else MetaRepository(Path(cfg.storage.db_path))
+        )
+        city_scopes = _platform_city_scopes(meta_repo, sources, cities)
         if not any(city_scopes.values()):
             raise HTTPException(status_code=400, detail="所选平台没有匹配的城市，请重新选择")
     keywords = req.keywords if req.keywords is not None else list(cfg.crawl.keywords)

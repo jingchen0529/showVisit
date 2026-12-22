@@ -6,6 +6,8 @@ name: Release
 # - PyInstaller 不能跨平台、也不能跨架构，所以每个目标平台/架构都要在对应 runner 上原生打后端。
 #   macOS 因此只出 arm64(macos-15) 原生包，不用 universal 壳（Intel 见 matrix 注释）。
 # - Playwright 的有头 Chromium 和无头 headless_shell 是两个不同二进制，两个都必须打进包。
+# - 桌面端已切换为原生 Rust CPUI（desktop/），不再依赖 Node.js / WebKitGTK / WebView2，
+#   统一由 cargo-packager 产出各平台原生安装包，并由 minisign 生成与 latest.json 兼容的 .sig。
 on:
   push:
     tags: ["v*"]
@@ -25,16 +27,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux system deps for Rust tests
+      - name: Install Linux system deps for CPUI Rust tests
         run: |
           set -euxo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config curl wget file \
-            libssl-dev librsvg2-dev libxdo-dev \
-            libgtk-3-dev libayatana-appindicator3-dev
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev \
-            || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev
+            libssl-dev libxkbcommon-dev libx11-dev libxcb1-dev \
+            libwayland-dev libfontconfig1-dev libdbus-1-dev
 
       - name: Setup Python 3.11
         uses: actions/setup-python@v5
@@ -50,41 +50,16 @@ jobs:
       - name: Test backend
         run: uv run pytest -q
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Install frontend dependencies
-        working-directory: web
-        run: npm ci
-
-      - name: Test frontend
-        working-directory: web
-        run: npm test
-
-      - name: Build frontend
-        working-directory: web
-        run: npm run build
-
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: web/src-tauri
+          workspaces: desktop
 
-      # tauri 的 build script 会校验 bundle.resources 里声明的路径存在，缺了就直接
-      # 编译失败。这里只跑单元测试、不出包，没必要花几分钟跑一遍 PyInstaller，
-      # 建个空占位目录即可（真实后端由 build job 的 PyInstaller 产出）。
-      - name: Stub backend resource dir for cargo test
-        run: mkdir -p packaging/dist/daxi
-
-      - name: Test Rust
-        run: cargo test --manifest-path web/src-tauri/Cargo.toml
+      - name: Test Rust desktop
+        run: cargo test --manifest-path desktop/Cargo.toml
 
   build:
     name: Build ${{ matrix.label }}
@@ -98,22 +73,17 @@ jobs:
             os: windows-latest
             rust_target: x86_64-pc-windows-msvc
             bundles: nsis
-          # bundles 必须带 app：createUpdaterArtifacts 只在打 app 目标时才产出
-          # macOS 的 updater 包（*.app.tar.gz + .sig）。只打 dmg 的话 Release 里
-          # 没有 darwin-aarch64 条目，latest.json 缺该平台，Mac 客户端 check()
-          # 直接报错 —— v1.0.4/v1.0.5 的「检查更新失败」就是这个原因。
+          # macOS 同时打 app + dmg：dmg 给客户首次安装，app 打包为 .app.tar.gz + .sig
+          # 供应用内自动更新器使用。
           - label: macos-aarch64
             os: macos-15
             rust_target: aarch64-apple-darwin
             bundles: app,dmg
-          # Intel Mac（macos-13）暂时下掉：v1.0.1 时该 runner 排队 2.5 小时仍未分配，
-          # 把整条流水线和 Release 一起堵死。Apple Silicon 已是主流，需要 Intel 包时
-          # 再把下面三行放回 matrix 即可（构建本身是通的，只是拿不到机器）。
+          # Intel Mac（macos-13）暂时下掉：runner 排队风险高，按需再恢复。
           # - label: macos-x86_64
           #   os: macos-13
           #   rust_target: x86_64-apple-darwin
-          #   bundles: dmg
-          # 不打 rpm：ubuntu runner 没有 rpmbuild，客户也只用 Win/Mac。
+          #   bundles: app,dmg
           - label: linux-x86_64
             os: ubuntu-22.04
             rust_target: x86_64-unknown-linux-gnu
@@ -129,18 +99,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config curl wget file patchelf \
-            libssl-dev librsvg2-dev libxdo-dev \
-            libgtk-3-dev libayatana-appindicator3-dev
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev \
-            || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev
+            libssl-dev libxkbcommon-dev libx11-dev libxcb1-dev \
+            libwayland-dev libfontconfig1-dev libdbus-1-dev libfuse2
+
+      - name: Install minisign (macOS)
+        if: runner.os == 'macOS'
+        run: brew install minisign
+
+      - name: Install minisign (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install minisign -y --no-progress
 
       - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      # 必须在 PyInstaller 之前同时写入桌面版本和后端构建身份。只改
-      # tauri.conf.json 会让新版桌面继续携带无法识别的旧后端。
+      # 必须在 PyInstaller 与桌面编译前同时写入桌面配置、Cargo.toml 和后端构建身份。
       - name: Stamp release identity from tag
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -221,17 +197,6 @@ jobs:
           echo "✅ headful:  $headful"
           echo "✅ headless: $headless"
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Install frontend deps
-        working-directory: web
-        run: npm ci
-
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -240,82 +205,96 @@ jobs:
       - name: Cache cargo
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: web/src-tauri
+          workspaces: desktop
           key: ${{ matrix.label }}
 
-      # tauri build 会顺带跑 npm run build（前端）并把 tauri.conf.json 的
-      # resources（packaging/dist/daxi）打进安装包。
-      # createUpdaterArtifacts=true 时会额外产出 updater 包（macOS .app.tar.gz /
-      # Windows -setup.exe）及对应 .sig —— 需要签名私钥才能生成 .sig。
-      - name: Tauri build
-        working-directory: web
-        env:
-          # 无密码密钥：只需私钥本身。密钥内容见项目记忆 ci-release-pipeline。
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx tauri build --target ${{ matrix.rust_target }} --bundles ${{ matrix.bundles }}
+      - name: Install cargo-packager
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager
 
-      # 收集两类产物：
+      - name: Build & package CPUI desktop
+        working-directory: desktop
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cargo build --release --target ${{ matrix.rust_target }}
+          cargo packager --release --target ${{ matrix.rust_target }} --formats ${{ matrix.bundles }}
+
+      # 收集两类产物并完成 minisign 签名：
       #   1) 面向人的安装包（dmg/exe/deb/AppImage）——客户手动下载安装那一次用。
-      #   2) updater 产物（macOS *.app.tar.gz / Windows *-setup.exe）及其 .sig ——
-      #      自动更新链路用，assemble-latest-json job 靠 .sig 组装 latest.json。
-      # updater 产物按平台/架构改名成带 LABEL 的稳定文件名，供 latest.json 里
-      # 的 URL 直接引用（GitHub Release 附件是扁平命名空间，名字必须全局唯一）。
-      - name: Collect installers
+      #   2) updater 产物（macOS *.app.tar.gz / Windows *-windows-x86_64.exe）及其单行 Base64 .sig。
+      - name: Collect and sign installers
         shell: bash
         env:
           LABEL: ${{ matrix.label }}
-          RUST_TARGET: ${{ matrix.rust_target }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME}"
           case "$version" in refs/*|"") version="dev" ;; esac
 
-          bundle="web/src-tauri/target/$RUST_TARGET/release/bundle"
+          dist="desktop/dist"
           out="release-assets"
           mkdir -p "$out"
 
-          if [ ! -d "$bundle" ]; then
-            echo "::error::未找到 bundle 目录: $bundle"
-            find web/src-tauri/target -maxdepth 4 -type d -name bundle || true
+          if [ ! -d "$dist" ]; then
+            echo "::error::未找到 cargo-packager 输出目录: $dist"
+            find desktop -maxdepth 3 || true
             exit 1
           fi
 
-          # --- 1) 安装包（不含 updater 的 .tar.gz / -setup.exe，避免与下方重名冲突） ---
           found=0
+
+          # 1) 收集安装包：dmg / msi / deb / AppImage / rpm
           while IFS= read -r f; do
-            base="$(basename "$f")"
-            # nsis 的 -setup.exe 就是 Windows updater 产物，留给下面按 LABEL 收；
-            # 这里只收非 updater 安装包。
             ext="${f##*.}"
             cp "$f" "$out/Daolue-${version}-${LABEL}.${ext}"
             echo "collected installer: Daolue-${version}-${LABEL}.${ext}"
             found=$((found + 1))
-          done < <(find "$bundle" -type f \
+          done < <(find "$dist" -maxdepth 2 -type f \
             \( -name '*.dmg' -o -name '*.msi' \
                -o -name '*.deb' -o -name '*.AppImage' -o -name '*.rpm' \) | sort)
 
-          # --- 2) updater 产物 + 签名 ---
-          # macOS: bundle/macos/*.app.tar.gz(.sig)
-          # Windows(nsis): bundle/nsis/*-setup.exe(.sig)
-          while IFS= read -r sig; do
-            art="${sig%.sig}"
-            # 扩展名不能用 ${art#*.}：版本号里有点（1.0.4）会被误切。
-            # 按已知后缀判定：macOS updater 是多段 .app.tar.gz，其余取最后一段。
-            case "$art" in
-              *.app.tar.gz) artext="app.tar.gz" ;;
-              *)            artext="${art##*.}" ;;
-            esac
-            newname="Daolue-${version}-${LABEL}.${artext}"
-            cp "$art" "$out/$newname"
-            cp "$sig" "$out/$newname.sig"
-            echo "collected updater: $newname (+ .sig)"
+          # 2) macOS updater: 将 .app 打包为 .app.tar.gz 并签名
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            app_dir=$(find "$dist" -maxdepth 2 -type d -name '*.app' | head -1 || true)
+            if [ -z "$app_dir" ]; then
+              echo "::error::未找到 macOS .app bundle（updater 产物需要它）"
+              find "$dist" -maxdepth 2 || true
+              exit 1
+            fi
+            tar_name="Daolue-${version}-${LABEL}.app.tar.gz"
+            COPYFILE_DISABLE=1 tar -czf "$out/$tar_name" \
+              -C "$(dirname "$app_dir")" "$(basename "$app_dir")"
+            echo "created updater tarball: $tar_name"
+            if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+              python scripts/sign_updater_artifact.py "$out/$tar_name"
+            fi
             found=$((found + 1))
-          done < <(find "$bundle" -type f -name '*.sig' | sort)
+          fi
+
+          # 3) Windows NSIS 安装包同时作为 updater 产物并签名
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            exe_file=$(find "$dist" -maxdepth 2 -type f -name '*.exe' | head -1 || true)
+            if [ -z "$exe_file" ]; then
+              echo "::error::未找到 Windows NSIS 安装包 (.exe)"
+              find "$dist" -maxdepth 2 || true
+              exit 1
+            fi
+            win_name="Daolue-${version}-${LABEL}.exe"
+            cp "$exe_file" "$out/$win_name"
+            echo "collected windows installer/updater: $win_name"
+            if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+              python scripts/sign_updater_artifact.py "$out/$win_name"
+            fi
+            found=$((found + 1))
+          fi
 
           if [ "$found" -eq 0 ]; then
-            echo "::error::bundle 目录里没有任何产物"
-            find "$bundle" -type f | head -50
+            echo "::error::desktop/dist 里没有任何产物"
+            find "$dist" -maxdepth 3 || true
             exit 1
           fi
           ls -la "$out"
@@ -416,7 +395,7 @@ jobs:
           for sig in dl/*.sig; do
             base=${sig%.sig}
             fname=$(basename "$base")
-            sig_content=$(cat "$sig")
+            sig_content=$(tr -d '\r\n' < "$sig")
             case "$fname" in
               *macos-aarch64.app.tar.gz) mac_file="$fname"; mac_sig="$sig_content" ;;
               *windows-x86_64.exe)       win_file="$fname"; win_sig="$sig_content" ;;
@@ -477,8 +456,7 @@ jobs:
           wget -q https://gosspublic.alicdn.com/ossutil/1.7.15/ossutil64 -O ossutil
           chmod +x ossutil
 
-          # 先上传收集阶段重命名后的 updater 产物及其 .sig。Windows 原始文件虽是
-          # *-setup.exe，但此处 release asset 已统一为 *-windows-x86_64.exe。
+          # 先上传收集阶段重命名后的 updater 产物及其 .sig。
           uploaded=0
           shopt -s nullglob
           for f in dl/*-macos-aarch64.app.tar.gz \
@@ -503,24 +481,23 @@ jobs:
           RELEASE_VERSION: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          EXPECTED_ORIGIN="https://${OSS_BUCKET}.${OSS_ENDPOINT}" node -e '
-            const fs = require("fs");
-            const manifest = JSON.parse(fs.readFileSync("latest-oss.json", "utf8"));
-            const expectedVersion = process.env.RELEASE_VERSION.replace(/^v/, "");
-            if (manifest.version !== expectedVersion) {
-              throw new Error(`清单版本 ${manifest.version} 与 ${expectedVersion} 不一致`);
-            }
-            for (const platform of ["darwin-aarch64", "windows-x86_64"]) {
-              const entry = manifest.platforms?.[platform];
-              if (!entry?.url || !entry?.signature) {
-                throw new Error(`latest-oss.json 缺少 ${platform} 的 URL 或签名`);
-              }
-              if (!entry.url.startsWith(`${process.env.EXPECTED_ORIGIN}/releases/`)) {
-                throw new Error(`${platform} 的下载地址与发布 OSS 不一致: ${entry.url}`);
-              }
-              process.stdout.write(entry.url + "\n");
-              process.stdout.write(entry.url + ".sig\n");
-            }
+          EXPECTED_ORIGIN="https://${OSS_BUCKET}.${OSS_ENDPOINT}" python3 -c '
+          import json, os, sys
+          manifest = json.load(open("latest-oss.json", encoding="utf-8"))
+          expected_version = os.environ["RELEASE_VERSION"].lstrip("v")
+          actual_version = manifest.get("version")
+          if actual_version != expected_version:
+              sys.exit(f"清单版本 {actual_version} 与 {expected_version} 不一致")
+          origin = os.environ["EXPECTED_ORIGIN"]
+          for platform in ("darwin-aarch64", "windows-x86_64"):
+              entry = (manifest.get("platforms") or {}).get(platform) or {}
+              url, sig = entry.get("url"), entry.get("signature")
+              if not url or not sig:
+                  sys.exit(f"latest-oss.json 缺少 {platform} 的 URL 或签名")
+              if not url.startswith(f"{origin}/releases/"):
+                  sys.exit(f"{platform} 的下载地址与发布 OSS 不一致: {url}")
+              print(url)
+              print(url + ".sig")
           ' > updater-urls.txt
 
           while IFS= read -r url; do

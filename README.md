@@ -1,6 +1,6 @@
 # ticket-lens（daxi）
 
-大麦 / 猫眼 / 秀动 **演出数据采集平台**。桌面客户端形态：Tauri 壳 + Vue 3 前端 + FastAPI 后端（PyInstaller 打包）；大麦、猫眼使用 Playwright，秀动使用签名 HTTP API。
+大麦 / 猫眼 / 秀动 **演出数据采集平台**。桌面客户端形态：Rust 原生 CPUI 桌面客户端（`desktop/`，CPU 渲染，无 WebView）+ FastAPI 后端（PyInstaller 打包）；大麦、猫眼使用 Playwright，秀动使用签名 HTTP API。
 
 一个安装包装完即用，客户在界面上点「开始采集」，遇到验证码弹出真实浏览器窗口手动拖滑块，数据落本地 SQLite，可在界面查询、导出 CSV / Excel。
 
@@ -22,7 +22,7 @@
 ## 形态与约束
 
 - **local-first 单客户**：后端只监听 `127.0.0.1`，无多租户、无鉴权，不面向公网。
-- **前后端固定端口 8756**：前端 `web/src/api.js` 的 `BACKEND_PORT` 与 `web/src-tauri/src/main.rs` 的 `BACKEND_PORT` 必须一致，Vite dev 代理也指向它。
+- **前后端固定端口 8756**：桌面端 `desktop/src/backend.rs` 与 `desktop/src/api.rs` 的 `BACKEND_PORT` 必须一致。
 - **采集默认有头**：大麦几乎必弹验证码，界面提交任务时 `headed: true`，无头仅适合已有可用 cookie 的场景。
 - **同时只允许一个采集任务**：有头浏览器 + 单客户，第二次提交返回 409。
 
@@ -44,10 +44,12 @@
   configs/default.yaml  配置模板
 scripts/          生产运维脚本（数据迁移、详情回填），可直接对客户数据执行
 tools/            开发调试工具（dev 调试脚本 / cdp / probes 验证码探测），不进生产
-web/       Vue 3 + Element Plus + Vite
-  src/views/          CrawlView 采集 / ShowsView 查询 / SettingsView 设置
-  src/api.js          后端 API 封装（含 Tauri / 浏览器双环境判断）
-  src-tauri/          Tauri 2 壳，负责拉起与回收后端子进程
+desktop/   Rust 原生 CPUI 桌面客户端（无浏览器/WebView 运行时）
+  src/views/          crawl_view 采集 / shows_view 查询 / settings_view 设置 / license_unlock 授权
+  src/api.rs          本地后端 REST 客户端（固定 127.0.0.1:8756）
+  src/backend.rs      后端子进程托管、健康校验与优雅回收
+  src/updater.rs      原生自动更新器（OSS/GitHub latest.json + minisign 校验）
+  release.json        桌面端版本号与更新源配置
 .github/workflows/release.yml   四平台并行打包 + 发 Release
 ```
 
@@ -63,13 +65,11 @@ playwright install chromium
 daxi serve --port 8756        # 端口必须是 8756，前端按这个找后端
 ```
 
-前端：
+桌面客户端（CPUI / Rust 1.89+）：
 
 ```bash
-cd web
-npm install
-npm run dev                   # 浏览器调页面，/api 由 vite 代理到 8756
-npm run tauri:dev             # 跑桌面壳（dev 模式不自动拉后端，需自己 daxi serve）
+cargo run --manifest-path desktop/Cargo.toml   # 开发模式复用外部 8756 后端
+cargo test --manifest-path desktop/Cargo.toml  # 运行桌面端单元测试
 ```
 
 测试：
@@ -355,9 +355,8 @@ git tag v1.0.0 && git push origin v1.0.0
 - **有头 Chromium 和无头 headless_shell 是两个不同的二进制**，客户场景两个都要用（平时无头采集、验证码时弹有头窗口），CI 里有一步断言两者都在，缺任一直接 fail。
 - Chromium 不塞进 PyInstaller 归档，而是作为独立目录放在后端 exe 同级的 `ms-playwright/`，运行时 `paths.setup_browser_env()` 把 `PLAYWRIGHT_BROWSERS_PATH` 指过去。
 - macOS 复制 Chromium 用 `ditto` 而不是 `cp -R`，保住 `.app` bundle 的符号链接和权限。
-- `tauri.conf.json` 的 `bundle.targets` 保持 `"all"`，具体格式由 CI 按平台传 `--bundles`（Linux 不打 rpm，runner 没有 `rpmbuild`）。
-- 资源映射两侧要一起改：conf 把后端映射到资源目录 `backend/`，`main.rs:backend_exe()` 按 `backend` → `daxi` 顺序查找。这类不一致 CI 全绿、包能装，只在客户点开时表现为后端起不来。
-- Tauri 插件要**四件套齐活**：Cargo 依赖 + `main.rs` 注册 + capabilities 权限 + npm JS 绑定包，缺一个都是静默失效。
+- `desktop/Cargo.toml` 的 `[package.metadata.packager]` 声明了 `resources = [{ src = "../packaging/dist/daxi", target = "backend" }]`，具体格式由 CI 按平台传 `--formats`（Linux 不打 rpm，runner 没有 `rpmbuild`）。
+- 资源映射两侧要一起改：`Cargo.toml` 把后端映射到资源目录 `backend/`，`desktop/src/backend.rs:backend_exe()` 按 `backend` → `daxi` 顺序查找。这类不一致 CI 全绿、包能装，只在客户点开时表现为后端起不来。
 
 macOS 包目前**未签名未公证**（需要 Apple 开发者账号），客户首次打开要右键 → 打开。本地打包步骤与产物路径见 [BUILD.md](BUILD.md)。
 

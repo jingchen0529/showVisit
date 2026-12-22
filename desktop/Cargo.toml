@@ -1,0 +1,107 @@
+[package]
+name = "daxi-desktop"
+version = "0.1.0"
+description = "大麦/猫眼及多平台演出数据采集 原生桌面客户端 (CPUI)"
+edition = "2024"
+rust-version = "1.89"
+
+[[bin]]
+name = "daxi-desktop"
+path = "src/main.rs"
+
+[dependencies]
+cpui = { version = "0.4.3", features = ["jpeg", "webp"] }
+cpui-desktop = "0.4.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sysinfo = { version = "0.30.13", default-features = false }
+ureq = { version = "3", features = ["json"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+regex = "1"
+minisign-verify = "0.2"
+semver = "1"
+base64 = "0.22"
+flate2 = "1"
+tar = "0.4"
+urlencoding = "2"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+opt-level = 2
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.release.package.winit]
+opt-level = "s"
+[profile.release.package.accesskit]
+opt-level = "s"
+[profile.release.package.harfrust]
+opt-level = "s"
+[profile.release.package.read-fonts]
+opt-level = "s"
+[profile.release.package.font-types]
+opt-level = "s"
+
+[package.metadata.packager]
+product-name = "Daolue"
+identifier = "com.daxi.desktop"
+description = "多平台演出数据采集与分析桌面客户端"
+out-dir = "dist"
+icons = [
+    "assets/icons/32x32.png",
+    "assets/icons/128x128.png",
+    "assets/icons/128x128@2x.png",
+    "assets/icons/icon.png",
+    "assets/icons/icon.icns",
+    "assets/icons/icon.ico",
+]
+resources = [
+    { src = "../packaging/dist/daxi", target = "backend" },
+]
+
+[package.metadata.packager.macos]
+minimum-system-version = "13.0"
+
+[package.metadata.packager.dmg]
+background = "assets/dmg-background.png"
+window-size = { width = 800, height = 500 }
+window-position = { x = 400, y = 300 }
+app-position = { x = 220, y = 220 }
+application-folder-position = { x = 580, y = 220 }
+
+[package.metadata.packager.nsis]
+install-mode = "perMachine"
+installer-icon = "assets/icons/icon.ico"
+preinstall-section = """
+Section "-StopLegacyBackend"
+  Push $0
+  Push $1
+  System::Call 'kernel32::SetEnvironmentVariable(t "DAXI_INSTALL_DIR", t "$INSTDIR") i.r0'
+  StrCmp "$0" "0" daxi_stop_env_failed
+  nsExec::ExecToLog /TIMEOUT=30000 `"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& { $$p=@((Join-Path $$env:DAXI_INSTALL_DIR 'backend\\daxi.exe'),(Join-Path $$env:DAXI_INSTALL_DIR 'daxi\\daxi.exe')); $$f={@(Get-CimInstance Win32_Process -ErrorAction Stop|Where-Object {$$_.Name -ieq 'daxi.exe' -and $$_.ExecutablePath -and $$p -contains $$_.ExecutablePath})}; try {$$x=&$$f; $$x|ForEach-Object {& (Join-Path $$env:SystemRoot 'System32\\taskkill.exe') /PID $$_.ProcessId /T /F|Out-Null}; $$d=(Get-Date).AddSeconds(15); while ((&$$f).Count -and (Get-Date) -lt $$d) {Start-Sleep -Milliseconds 250}; if ((&$$f).Count) {exit 2}; exit 0} catch {[Console]::Error.WriteLine($$_.Exception.Message); exit 1}}"`
+  Pop $1
+  System::Call 'kernel32::SetEnvironmentVariable(t "DAXI_INSTALL_DIR", p 0) i.r0'
+  StrCmp "$1" "0" daxi_stop_done
+  Goto daxi_stop_failed
+daxi_stop_env_failed:
+  StrCpy $1 "env-error"
+daxi_stop_failed:
+  DetailPrint "Unable to stop installed backend (exit: $1)"
+  MessageBox MB_OK|MB_ICONSTOP "Unable to stop the installed backend service. Installation aborted. Please close Daolue and retry."
+  Pop $1
+  Pop $0
+  Abort
+daxi_stop_done:
+  Pop $1
+  Pop $0
+SectionEnd
+"""

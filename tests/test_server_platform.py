@@ -1,0 +1,690 @@
+"""中央云端服务（RBAC、不可解绑一机一密密钥、云端演出/城市库）与桌面端联动端到端测试。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+
+from app.core import paths
+from app.core.clock import utc_now
+from app.core.device import DeviceIdentity
+from app.main import app as desktop_app
+from app.models import PriceRange, RawShowItem, Show, ShowSession, ShowStatus, SourcePlatform, TicketTier, Venue
+from app.repositories.remote_meta_repo import RemoteMetaRepository
+from app.repositories.remote_show_repo import RemoteShowRepository
+from app.repositories.show_repo import ShowQuery
+from app.repositories.storage.remote_store import RemoteStorage
+from app.services.license_client import LicenseClient, set_license_client
+from server.db import DatabaseManager, set_db_manager
+from server.main import create_app
+from server.models import LicenseKey
+from server.security import generate_license_key, hash_license_key, mask_license_key
+
+
+def _make_server_client(db_url: str) -> tuple[DatabaseManager, TestClient]:
+    mgr = DatabaseManager(db_url)
+    set_db_manager(mgr)
+    srv_app = create_app()
+    return mgr, TestClient(srv_app)
+
+
+def _admin_login(client: TestClient, username: str = "admin", password: str = "Admin@123456") -> dict[str, str]:
+    r = client.post("/api/admin/auth/login", json={"username": username, "password": password})
+    assert r.status_code == 200, r.text
+    token = r.json()["data"]["accessToken"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _build_complete_show(source_id: str, title: str, session_specs: list[tuple[str, str, float]]) -> tuple[RawShowItem, Show]:
+    now = utc_now()
+    sessions_raw = []
+    sessions = []
+    for sid, dt_str, price in session_specs:
+        dt = datetime.fromisoformat(dt_str)
+        sessions_raw.append(
+            {
+                "id": sid,
+                "name": dt_str,
+                "start_time": dt_str,
+                "ticket_tiers": [{"name": f"{int(price)}元", "price": price, "available": True}],
+            }
+        )
+        sessions.append(
+            ShowSession(
+                session_id=sid,
+                name=dt_str,
+                start_time=dt,
+                ticket_tiers=[TicketTier(name=f"{int(price)}元", price=price, available=True)],
+            )
+        )
+    raw = RawShowItem(
+        source=SourcePlatform.DAEYES,
+        source_id=source_id,
+        title=title,
+        city="北京",
+        venue_name="测试大剧院",
+        category="话剧歌剧",
+        sessions_raw=sessions_raw,
+        raw_payload={
+            "detail_enriched": True,
+            "detail_complete": True,
+            "ticket_sessions_requested": len(session_specs),
+            "ticket_sessions_failed": 0,
+        },
+        crawled_at=now,
+    )
+    min_p = min(p for _, _, p in session_specs)
+    max_p = max(p for _, _, p in session_specs)
+    show = Show(
+        id=f"daeyes:{source_id}",
+        source=SourcePlatform.DAEYES,
+        source_id=source_id,
+        title=title,
+        category="话剧歌剧",
+        venue=Venue(name="测试大剧院", city="北京"),
+        price=PriceRange(min_price=min_p, max_price=max_p),
+        status=ShowStatus.ONSALE,
+        start_time=sessions[0].start_time,
+        sessions=sessions,
+        extras={
+            "detail_enriched": True,
+            "detail_complete": True,
+            "ticket_sessions_requested": len(session_specs),
+            "ticket_sessions_failed": 0,
+            "ticket_tier_count": len(session_specs),
+        },
+        crawled_at=now,
+        normalized_at=now,
+    )
+    return raw, show
+
+
+def test_rbac_roles_menus_users_and_permission_enforcement(tmp_path: Path):
+    db_url = f"sqlite:///{tmp_path / 'server.sqlite3'}"
+    _mgr, client = _make_server_client(db_url)
+    with client:
+        super_headers = _admin_login(client)
+
+        # 1. 超级管理员可以看到全部 4 个顶级目录和全量权限码
+        menus_resp = client.get("/api/admin/menu/all", headers=super_headers)
+        assert menus_resp.status_code == 200
+        top_names = [m["name"] for m in menus_resp.json()["data"]]
+        assert top_names == ["Dashboard", "TicketData", "LicenseCenter", "System"]
+
+        # 2. 获取完整菜单树，定位只读查看所需节点
+        tree_resp = client.get("/api/admin/system/menus", headers=super_headers)
+        assert tree_resp.status_code == 200
+        menu_id_by_code: dict[str, int] = {}
+
+        def _collect(nodes):
+            for n in nodes:
+                if n.get("authCode"):
+                    menu_id_by_code[n["authCode"]] = n["id"]
+                for ch in n.get("children") or []:
+                    _collect([ch])
+
+        _collect(tree_resp.json()["data"])
+        assert "license:create" in menu_id_by_code
+        assert "ticket:show:list" in menu_id_by_code
+
+        # 3. 新建受限角色（仅大盘 + 演出查看，无密钥与系统管理权限）
+        role_resp = client.post(
+            "/api/admin/system/roles",
+            headers=super_headers,
+            json={
+                "code": "show_reader",
+                "name": "演出只读专员",
+                "menuIds": [
+                    menu_id_by_code["dashboard:overview"],
+                    menu_id_by_code["ticket:show:list"],
+                ],
+            },
+        )
+        assert role_resp.status_code == 200, role_resp.text
+        role_id = role_resp.json()["data"]["id"]
+
+        # 4. 新建绑定该角色的普通管理员
+        user_resp = client.post(
+            "/api/admin/system/users",
+            headers=super_headers,
+            json={
+                "username": "alice",
+                "password": "Password@123",
+                "realName": "爱丽丝",
+                "roleIds": [role_id],
+            },
+        )
+        assert user_resp.status_code == 200, user_resp.text
+
+        # 5. alice 登录：动态路由只包含 Dashboard & TicketData（自动向上补齐父目录，不含空目录）
+        alice_headers = _admin_login(client, "alice", "Password@123")
+        alice_menus = client.get("/api/admin/menu/all", headers=alice_headers).json()["data"]
+        assert [m["name"] for m in alice_menus] == ["Dashboard", "TicketData"]
+        assert [c["name"] for c in alice_menus[1]["children"]] == ["TicketShows"]
+
+        # 6. 后端接口真实 RBAC 拦截：允许查演出，拒绝查密钥 / 删演出 / 改角色
+        assert client.get("/api/admin/shows", headers=alice_headers).status_code == 200
+        assert client.get("/api/admin/licenses", headers=alice_headers).status_code == 403
+        assert (
+            client.post(
+                "/api/admin/shows/clear",
+                headers=alice_headers,
+                json={"scope": "all", "confirm": True},
+            ).status_code
+            == 403
+        )
+        assert client.get("/api/admin/system/users", headers=alice_headers).status_code == 403
+
+        # 7. 菜单管理：禁止形成循环父子关系，且新增/删除可正常落库
+        new_menu = client.post(
+            "/api/admin/system/menus",
+            headers=super_headers,
+            json={
+                "parentId": menu_id_by_code["system:manage"],
+                "type": "button",
+                "name": "CustomBtn",
+                "title": "自定义测试按钮",
+                "authCode": "system:custom:test",
+            },
+        )
+        assert new_menu.status_code == 200
+        btn_id = new_menu.json()["data"]["id"]
+        cycle_resp = client.put(
+            f"/api/admin/system/menus/{btn_id}",
+            headers=super_headers,
+            json={"parentId": btn_id},
+        )
+        assert cycle_resp.status_code == 400
+        assert client.delete(f"/api/admin/system/menus/{btn_id}", headers=super_headers).status_code == 200
+
+        # 8. 操作审计日志完整记录上述行为
+        audit_resp = client.get("/api/admin/system/audit-logs", headers=super_headers)
+        assert audit_resp.status_code == 200
+        actions = {row["action"] for row in audit_resp.json()["data"]["items"]}
+        assert {"admin.login", "system.role.create", "system.user.create", "system.menu.create"} <= actions
+
+
+def test_license_immutable_single_device_binding_and_db_trigger(tmp_path: Path):
+    db_url = f"sqlite:///{tmp_path / 'lic.sqlite3'}"
+    mgr, client = _make_server_client(db_url)
+    with client:
+        admin_headers = _admin_login(client)
+
+        # 1. 批量签发密钥，仅本次返回明文
+        issue_resp = client.post(
+            "/api/admin/licenses/batch",
+            headers=admin_headers,
+            json={"count": 2, "label": "北京采集机"},
+        )
+        assert issue_resp.status_code == 200
+        created = issue_resp.json()["data"]["items"]
+        assert len(created) == 2
+        key1 = created[0]["plaintextKey"]
+        lic1_id = created[0]["id"]
+        assert key1.startswith("DAXI-")
+
+        # 列表接口绝不回传明文
+        list_resp = client.get("/api/admin/licenses", headers=admin_headers)
+        assert list_resp.status_code == 200
+        for row in list_resp.json()["data"]["items"]:
+            assert "plaintextKey" not in row
+
+        # 2. 设备 A 首次激活并永久绑定
+        fp_a = "a" * 64
+        fp_b = "b" * 64
+        act_a = client.post(
+            "/api/client/license/activate",
+            json={
+                "license_key": key1,
+                "device_fingerprint": fp_a,
+                "device_name": "Device-A",
+                "device_os": "macos-aarch64",
+            },
+        )
+        assert act_a.status_code == 200, act_a.text
+        token_a = act_a.json()["access_token"]
+
+        # 3. 设备 A 重复激活/校验幂等成功
+        assert (
+            client.post(
+                "/api/client/license/verify",
+                json={"license_key": key1, "device_fingerprint": fp_a},
+            ).status_code
+            == 200
+        )
+
+        # 4. 设备 B 尝试激活或校验同一个密钥 -> 严格拒绝 403
+        act_b = client.post(
+            "/api/client/license/activate",
+            json={
+                "license_key": key1,
+                "device_fingerprint": fp_b,
+                "device_name": "Device-B",
+                "device_os": "windows-x86_64",
+            },
+        )
+        assert act_b.status_code == 403
+        assert "永久绑定" in act_b.json()["detail"]
+
+        # 5. 数据库触发器底层校验：即便绕过 API 直接 UPDATE 清除或改写指纹也必须失败！
+        with mgr.session_factory() as db:
+            lic = db.get(LicenseKey, lic1_id)
+            assert lic is not None and lic.bound_device_fingerprint == fp_a
+            with pytest.raises(DBAPIError):
+                lic.bound_device_fingerprint = None
+                db.commit()
+            db.rollback()
+
+            lic = db.get(LicenseKey, lic1_id)
+            with pytest.raises(DBAPIError):
+                lic.bound_device_fingerprint = fp_b
+                db.commit()
+            db.rollback()
+
+            lic = db.get(LicenseKey, lic1_id)
+            with pytest.raises(DBAPIError):
+                lic.status = "unused"
+                db.commit()
+            db.rollback()
+
+        # 6. 停用后设备 A 立即失效（403）；恢复后恢复正常且设备指纹不变
+        headers_a = {"Authorization": f"Bearer {token_a}", "X-Device-Fingerprint": fp_a}
+        assert client.get("/api/client/shows/stats", headers=headers_a).status_code == 200
+
+        client.post(f"/api/admin/licenses/{lic1_id}/status", headers=admin_headers, json={"enabled": False})
+        assert client.get("/api/client/shows/stats", headers=headers_a).status_code == 403
+
+        client.post(f"/api/admin/licenses/{lic1_id}/status", headers=admin_headers, json={"enabled": True})
+        assert client.get("/api/client/shows/stats", headers=headers_a).status_code == 200
+
+        # 7. 到期时间早于当前 -> 立即拒绝 403
+        past = (utc_now() - timedelta(hours=1)).isoformat()
+        client.put(f"/api/admin/licenses/{lic1_id}", headers=admin_headers, json={"expiresAt": past})
+        assert client.get("/api/client/shows/stats", headers=headers_a).status_code == 403
+        # 续期后恢复
+        future = (utc_now() + timedelta(days=30)).isoformat()
+        client.put(f"/api/admin/licenses/{lic1_id}", headers=admin_headers, json={"expiresAt": future})
+        assert client.get("/api/client/shows/stats", headers=headers_a).status_code == 200
+
+        # 8. 永久吊销后不可恢复且设备立即锁定
+        assert client.post(f"/api/admin/licenses/{lic1_id}/revoke", headers=admin_headers, json={"reason": "换机"}).status_code == 200
+        assert client.get("/api/client/shows/stats", headers=headers_a).status_code == 403
+        assert (
+            client.post(
+                f"/api/admin/licenses/{lic1_id}/status",
+                headers=admin_headers,
+                json={"enabled": True},
+            ).status_code
+            == 400
+        )
+
+        # 9. 事件日志包含 reject_other_device / revoke
+        events = client.get(f"/api/admin/licenses/{lic1_id}/events", headers=admin_headers).json()["data"]
+        event_types = {e["eventType"] for e in events}
+        assert {"activate", "reject_other_device", "disable", "enable", "revoke"} <= event_types
+
+
+def test_desktop_cloud_roundtrip_gate_antidowngrade_and_cities(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """完整桌面端(app) ↔ 中央服务(server)联动：门禁阻断 -> 激活解锁 -> 云端写入防劣化 -> 查询编辑清除 -> 城市同步。"""
+    monkeypatch.setenv("DAXI_DATA_DIR", str(tmp_path / "desktop_data"))
+    monkeypatch.setenv("DAXI_SERVER_URL", "http://central.test")
+    monkeypatch.setenv("DAXI_REQUIRE_LICENSE", "true")
+    monkeypatch.setenv("DAXI_DEVICE_FINGERPRINT", "c" * 64)
+    monkeypatch.setenv("DAXI_DEVICE_NAME", "Desktop-Test-Mac")
+    paths.data_dir.cache_clear()
+
+    db_url = f"sqlite:///{tmp_path / 'cloud.sqlite3'}"
+    mgr = DatabaseManager(db_url)
+    set_db_manager(mgr)
+    server_app = create_app()
+
+    # 使用 ASGI TestClient 直接在进程内充当桌面端访问的中央服务 HTTP 客户端
+    with TestClient(server_app, base_url="http://central.test") as srv_client:
+        admin_headers = _admin_login(srv_client)
+        issued = srv_client.post(
+            "/api/admin/licenses/batch",
+            headers=admin_headers,
+            json={"count": 1, "label": "e2e-desktop"},
+        ).json()["data"]["items"][0]
+        raw_key = issued["plaintextKey"]
+
+        # 将桌面端 LicenseClient 绑定到内存中的中央服务端
+        lic_client = LicenseClient(http_client=srv_client)
+        set_license_client(lic_client)
+        try:
+            with TestClient(desktop_app) as desk:
+                # 1. 未激活前：/api/health 和 /api/license/status 放行；业务接口全部 403 LICENSE_REQUIRED
+                assert desk.get("/api/health").status_code == 200
+                st = desk.get("/api/license/status").json()
+                assert st["required"] is True and st["unlocked"] is False
+
+                blocked_shows = desk.get("/api/shows")
+                assert blocked_shows.status_code == 403
+                assert blocked_shows.json()["code"] == "LICENSE_REQUIRED"
+                assert desk.get("/api/meta").status_code == 403
+
+                # 2. 通过桌面端接口在线激活密钥
+                act = desk.post(
+                    "/api/license/activate",
+                    json={"server_url": "http://central.test", "license_key": raw_key},
+                )
+                assert act.status_code == 200, act.text
+                assert act.json()["unlocked"] is True
+
+                # 3. 激活后桌面端立即读写云端演出库（含按场次拆分与防劣化保护）
+                store = RemoteStorage()
+                raw_complete, show_complete = _build_complete_show(
+                    "proj-100",
+                    "《云端话剧》",
+                    [("s1", "2026-12-20T19:30:00", 180.0), ("s2", "2026-12-21T19:30:00", 280.0)],
+                )
+                store.save_checkpoint([raw_complete], [show_complete])
+
+                # 模拟第二次不完整重采（仅剩 1 场且 detail_complete=False）-> 绝不能删除原有 2 场！
+                raw_incomplete = raw_complete.model_copy(deep=True)
+                raw_incomplete.sessions_raw = [raw_complete.sessions_raw[0]]
+                raw_incomplete.raw_payload["detail_complete"] = False
+                raw_incomplete.raw_payload["ticket_sessions_failed"] = 1
+                show_incomplete = show_complete.model_copy(deep=True)
+                show_incomplete.sessions = [show_complete.sessions[0]]
+                show_incomplete.extras["detail_complete"] = False
+                show_incomplete.extras["ticket_sessions_failed"] = 1
+                store.save_checkpoint([raw_incomplete], [show_incomplete])
+
+                listed = desk.get("/api/shows").json()
+                assert listed["total"] == 2
+                assert {item["start_time"] for item in listed["items"]} == {
+                    "2026-12-20T19:30:00",
+                    "2026-12-21T19:30:00",
+                }
+                first_id = listed["items"][0]["id"]
+
+                # 4. 桌面端编辑演出 & 导出 CSV 均走云端数据
+                upd = desk.post(
+                    f"/api/shows/{first_id}/update",
+                    json={"title": "《云端话剧-修订》"},
+                )
+                assert upd.status_code == 200
+                assert upd.json()["title"] == "《云端话剧-修订》"
+
+                csv_resp = desk.get("/api/export?fmt=csv")
+                assert csv_resp.status_code == 200
+                assert "《云端话剧-修订》" in csv_resp.content.decode("utf-8-sig")
+
+                # 5. 后台新增云端城市 -> 桌面端 /api/meta 实时获取
+                add_city = srv_client.post(
+                    "/api/admin/cities",
+                    headers=admin_headers,
+                    json={
+                        "platformCode": "damai",
+                        "name": "云端测试市",
+                        "pinyin": "yunduanceshishi",
+                        "isHot": True,
+                        "enabled": True,
+                    },
+                )
+                assert add_city.status_code == 200
+                meta_resp = desk.get("/api/meta?platform=damai")
+                assert meta_resp.status_code == 200
+                city_names = [c["name"] for c in meta_resp.json()["damai"]["cities"]]
+                assert "云端测试市" in city_names
+
+                # 6. 清除预览与清除操作联动云端库
+                prev = desk.post(
+                    "/api/data/clear/preview",
+                    json={"scope": "filtered", "keyword": "云端话剧"},
+                )
+                assert prev.status_code == 200
+                assert prev.json()["channel_rows"] == 2
+                assert prev.json()["raw_items"] == 1
+
+                clr = desk.post(
+                    "/api/data/clear",
+                    json={"scope": "filtered", "keyword": "云端话剧"},
+                )
+                assert clr.status_code == 200
+                assert clr.json()["deleted"]["shows"] == 2
+                assert desk.get("/api/shows").json()["total"] == 0
+
+                # 7. 后台吊销密钥后，桌面端下一次请求立即被锁回 403 LICENSE_REQUIRED
+                srv_client.post(
+                    f"/api/admin/licenses/{issued['id']}/revoke",
+                    headers=admin_headers,
+                    json={"reason": "test revoke"},
+                )
+                locked_again = desk.get("/api/shows")
+                assert locked_again.status_code == 403
+                assert locked_again.json()["code"] == "LICENSE_REQUIRED"
+        finally:
+            set_license_client(None)
+            monkeypatch.undo()
+            paths.data_dir.cache_clear()
+
+
+def test_real_postgresql_trigger_and_cloud_workflow():
+    """若本机 PostgreSQL 可连接，验证真实 PostgreSQL 的建表、种子、不可解绑触发器与云端写入。"""
+    pg_url = "postgresql+psycopg://postgres@localhost:5432/daxi_test"
+    try:
+        mgr = DatabaseManager(pg_url)
+        with mgr.engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception:
+        pytest.skip("local PostgreSQL daxi_test not reachable")
+
+    set_db_manager(mgr)
+    mgr.init_and_seed()
+    with mgr.session_factory() as db:
+        raw_key = generate_license_key()
+        lic = LicenseKey(
+            key_hash=hash_license_key(raw_key),
+            key_mask=mask_license_key(raw_key),
+            status="unused",
+            label="pg-trigger-pytest",
+        )
+        db.add(lic)
+        db.commit()
+        lic_id = lic.id
+
+        try:
+            lic.bound_device_fingerprint = "pg-fp-11111111"
+            lic.status = "bound"
+            db.commit()
+
+            with pytest.raises(DBAPIError):
+                lic.bound_device_fingerprint = None
+                db.commit()
+            db.rollback()
+
+            lic = db.get(LicenseKey, lic_id)
+            with pytest.raises(DBAPIError):
+                lic.bound_device_fingerprint = "pg-fp-22222222"
+                db.commit()
+            db.rollback()
+        finally:
+            lic = db.get(LicenseKey, lic_id)
+            if lic is not None:
+                db.delete(lic)
+                db.commit()
+
+
+def test_local_sqlite_migration_desktop_admin_and_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """验证三种历史数据迁移路径：桌面端一键上传、后台上传 .sqlite3 导入、服务端 CLI 批量导入。"""
+    import sqlite3
+
+    from app.models import CrawlJob, CrawlResult
+    from app.repositories.storage.sqlite_store import SqliteStorage
+    from server import migrate_sqlite as server_migrate_cli
+
+    desktop_data_dir = tmp_path / "desktop_legacy"
+    desktop_data_dir.mkdir(parents=True, exist_ok=True)
+    local_db = desktop_data_dir / "daxi.sqlite3"
+
+    # 构造客户 A 的历史本地库（含 2 场完整演出 + 1 条 raw_item + 1 条 crawl_run，带明确历史时间戳）
+    local_store = SqliteStorage(desktop_data_dir, db_path=local_db)
+    raw_a, show_a = _build_complete_show(
+        "mig-100",
+        "《本地历史话剧》",
+        [("s1", "2026-12-22T19:30:00", 120.0), ("s2", "2026-12-23T19:30:00", 220.0)],
+    )
+    local_store.save_checkpoint([raw_a], [show_a])
+    local_store.save_result(
+        CrawlResult(
+            job=CrawlJob(sources=[SourcePlatform.DAEYES], cities=["北京"]),
+            started_at=utc_now(),
+            raw_count=1,
+            show_count=2,
+        )
+    )
+    # 模拟真实旧库：首采时间为 2025-11-01，最近确认时间为 2025-11-05
+    with sqlite3.connect(local_db) as conn:
+        conn.execute(
+            "UPDATE shows SET crawled_at = ?, last_confirmed_at = ?",
+            ("2025-11-01T08:00:00", "2025-11-05T10:00:00"),
+        )
+        conn.commit()
+
+    # 构造客户 B 的历史本地库（包含同一项目的不完整快照但首采更早，以及一个全新项目）
+    customer_b_dir = tmp_path / "customer_b"
+    customer_b_dir.mkdir(parents=True, exist_ok=True)
+    customer_b_db = customer_b_dir / "customer_b.sqlite3"
+    store_b = SqliteStorage(customer_b_dir, db_path=customer_b_db)
+    raw_b_inc = raw_a.model_copy(deep=True)
+    raw_b_inc.sessions_raw = [raw_a.sessions_raw[0]]
+    raw_b_inc.raw_payload["detail_complete"] = False
+    raw_b_inc.raw_payload["ticket_sessions_failed"] = 1
+    show_b_inc = show_a.model_copy(deep=True)
+    show_b_inc.sessions = [show_a.sessions[0]]
+    show_b_inc.extras["detail_complete"] = False
+    show_b_inc.extras["ticket_sessions_failed"] = 1
+
+    raw_b_new, show_b_new = _build_complete_show(
+        "mig-200",
+        "《客户B独有音乐会》",
+        [("m1", "2026-12-25T20:00:00", 380.0)],
+    )
+    store_b.save_checkpoint([raw_b_inc, raw_b_new], [show_b_inc, show_b_new])
+    with sqlite3.connect(customer_b_db) as conn:
+        conn.execute(
+            "UPDATE shows SET crawled_at = ?, last_confirmed_at = ? WHERE source_id = 'mig-100'",
+            ("2025-10-15T06:00:00", "2025-10-16T06:00:00"),
+        )
+        conn.commit()
+
+    monkeypatch.setenv("DAXI_DATA_DIR", str(desktop_data_dir))
+    monkeypatch.setenv("DAXI_SERVER_URL", "http://central.test")
+    monkeypatch.setenv("DAXI_REQUIRE_LICENSE", "true")
+    monkeypatch.setenv("DAXI_DEVICE_FINGERPRINT", "d" * 64)
+    monkeypatch.setenv("DAXI_DEVICE_NAME", "Legacy-Desktop")
+    paths.data_dir.cache_clear()
+
+    cloud_db_url = f"sqlite:///{tmp_path / 'cloud_mig.sqlite3'}"
+    mgr = DatabaseManager(cloud_db_url)
+    set_db_manager(mgr)
+    server_app = create_app()
+
+    with TestClient(server_app, base_url="http://central.test") as srv_client:
+        admin_headers = _admin_login(srv_client)
+        issued = srv_client.post(
+            "/api/admin/licenses/batch",
+            headers=admin_headers,
+            json={"count": 1, "label": "mig-client"},
+        ).json()["data"]["items"][0]
+
+        lic_client = LicenseClient(http_client=srv_client)
+        set_license_client(lic_client)
+        try:
+            with TestClient(desktop_app) as desk:
+                # 1. 解锁前先检查本机历史库
+                info = desk.get("/api/license/local-data").json()
+                assert info["exists"] is True
+                assert info["shows"] == 2
+                assert info["raw_items"] == 1
+                assert info["crawl_runs"] == 1
+                assert info["already_migrated"] is False
+
+                # 解锁后执行桌面端一键上传
+                act = desk.post(
+                    "/api/license/activate",
+                    json={"server_url": "http://central.test", "license_key": issued["plaintextKey"]},
+                )
+                assert act.status_code == 200
+
+                mig1 = desk.post("/api/license/migrate-local")
+                assert mig1.status_code == 200, mig1.text
+                s1 = mig1.json()["summary"]
+                assert s1["shows_inserted"] == 2
+                assert s1["raw_written"] == 1
+                assert s1["runs_inserted"] == 1
+
+                # 验证首采与确认时间完整保留，且原本地 SQLite 文件完好未删
+                assert local_db.exists()
+                cloud_shows = desk.get("/api/shows").json()["items"]
+                assert len(cloud_shows) == 2
+                assert all(item["crawled_at"] == "2025-11-01T08:00:00" for item in cloud_shows)
+                assert all(item["last_confirmed_at"] == "2025-11-05T10:00:00" for item in cloud_shows)
+
+                # 重复点击上传完全幂等（不重复入库，runs 自动去重）
+                info_after = desk.get("/api/license/local-data").json()
+                assert info_after["already_migrated"] is True
+                mig2 = desk.post("/api/license/migrate-local")
+                assert mig2.status_code == 200
+                s2 = mig2.json()["summary"]
+                assert s2["shows_inserted"] == 0
+                assert s2["shows_unchanged"] == 2
+                assert s2["runs_inserted"] == 0
+                assert s2["runs_skipped"] == 1
+
+            # 2. 后台上传客户 B 的 .sqlite3 文件：防劣化保护已有 2 场并合并更早首采时间，同时新增客户 B 独有项目
+            with customer_b_db.open("rb") as fh:
+                upload_resp = srv_client.post(
+                    "/api/admin/shows/import-sqlite",
+                    headers=admin_headers,
+                    files={"file": ("customer_b.sqlite3", fh, "application/octet-stream")},
+                )
+            assert upload_resp.status_code == 200, upload_resp.text
+            sb = upload_resp.json()["data"]["summary"]
+            assert sb["shows_protected"] >= 1
+            assert sb["shows_inserted"] == 1
+
+            # 确认云端现在共 3 场演出，且 mig-100 完整保留 2 场并吸纳了更早的首采时间 2025-10-15
+            all_admin_shows = srv_client.get(
+                "/api/admin/shows", headers=admin_headers, params={"dedupe": False}
+            ).json()["data"]["items"]
+            assert len(all_admin_shows) == 3
+            mig100_rows = [r for r in all_admin_shows if r["source_id"] == "mig-100"]
+            assert len(mig100_rows) == 2
+            assert any(r["crawled_at"] == "2025-10-15T06:00:00" for r in mig100_rows)
+
+            # 伪造非 SQLite 文件上传应返回 400
+            bad_resp = srv_client.post(
+                "/api/admin/shows/import-sqlite",
+                headers=admin_headers,
+                files={"file": ("fake.sqlite3", b"not-a-sqlite-db", "application/octet-stream")},
+            )
+            assert bad_resp.status_code == 400
+
+            # 3. 服务端 CLI 批量导入（dry-run 与真实幂等导入）
+            assert (
+                server_migrate_cli.main(
+                    ["--sqlite", str(local_db), "--dry-run"]
+                )
+                == 0
+            )
+            assert (
+                server_migrate_cli.main(
+                    ["--sqlite", str(local_db), "--database-url", cloud_db_url]
+                )
+                == 0
+            )
+        finally:
+            set_license_client(None)
+            monkeypatch.undo()
+            paths.data_dir.cache_clear()

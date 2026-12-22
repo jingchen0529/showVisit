@@ -1,0 +1,39 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: daxi-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-daxi}
+      POSTGRES_USER: ${POSTGRES_USER:-daxi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-daxi_change_me}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-daxi} -d ${POSTGRES_DB:-daxi}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    container_name: daxi-server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DAXI_SERVER_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-daxi}:${POSTGRES_PASSWORD:-daxi_change_me}@postgres:5432/${POSTGRES_DB:-daxi}
+      DAXI_SERVER_JWT_SECRET: ${DAXI_SERVER_JWT_SECRET:-change_this_to_a_long_random_secret_in_production}
+      DAXI_SERVER_BOOTSTRAP_ADMIN_USER: ${DAXI_SERVER_BOOTSTRAP_ADMIN_USER:-admin}
+      DAXI_SERVER_BOOTSTRAP_ADMIN_PASSWORD: ${DAXI_SERVER_BOOTSTRAP_ADMIN_PASSWORD:-Admin@123456}
+      DAXI_SERVER_CORS_ORIGINS: ${DAXI_SERVER_CORS_ORIGINS:-http://localhost:5555,http://127.0.0.1:5555,http://localhost:5173}
+    ports:
+      - "${DAXI_SERVER_PORT:-8800}:8800"
+
+volumes:
+  pgdata:

@@ -40,6 +40,8 @@ from app.crawlers.maoyan.detail import (
 )
 from app.models import RawShowItem, SourcePlatform
 from app.repositories.meta_repo import MetaRepository
+from app.repositories.remote_meta_repo import RemoteMetaRepository
+from app.services.license_client import get_license_client
 from app.utils.identity import stable_fallback_source_id
 from app.utils.text import clean_text
 
@@ -127,7 +129,11 @@ class MaoyanCrawler(BaseCrawler):
         return MaoyanCaptchaSolver(self.config)
 
     def _load_extra_city_ids(self) -> dict[str, int]:
-        repo = MetaRepository(Path(self.config.storage.db_path))
+        repo = (
+            RemoteMetaRepository()
+            if get_license_client().is_cloud_enabled()
+            else MetaRepository(Path(self.config.storage.db_path))
+        )
         ids: dict[str, int] = {}
         for row in repo.cities(self.source.value):
             name = clean_text(row["name"])

@@ -6,11 +6,14 @@ from pathlib import Path
 from app.core.config import StorageConfig
 from app.repositories.storage.base import Storage
 from app.repositories.storage.json_store import JsonStorage, make_run_dir
+from app.repositories.storage.remote_store import RemoteStorage
 from app.repositories.storage.sqlite_store import SqliteStorage
 
 
-def create_storage(config: StorageConfig) -> Storage:
+def create_storage(config: StorageConfig, *, use_cloud: bool = False) -> Storage:
     backend = (config.backend or "json").lower()
+    if use_cloud or backend == "cloud":
+        return RemoteStorage()
     if backend == "sqlite":
         # run_subdir=false → 写固定本地库并 upsert 累积（供前端/API 查询）
         if not config.run_subdir:

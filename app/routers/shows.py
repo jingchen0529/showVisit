@@ -17,9 +17,11 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from app import BACKEND_BUILD_ID, __version__
 from app.core.config import load_config
 from app.models import ShowStatus
+from app.repositories.remote_show_repo import RemoteShowRepository
 from app.repositories.show_repo import ShowQuery, ShowRepository
 from app.services.crawl_jobs import get_job_manager
 from app.services.export import to_csv, to_xlsx
+from app.services.license_client import get_license_client
 from app.utils.holiday import holiday_label
 from app.utils.showstate import performance_status
 
@@ -38,13 +40,18 @@ def _enrich(show: dict) -> dict:
     return show
 
 
-def _repo() -> ShowRepository:
+def _repo() -> ShowRepository | RemoteShowRepository:
+    lic = get_license_client()
+    if lic.is_cloud_enabled():
+        return RemoteShowRepository()
     cfg = load_config()
     return ShowRepository(cfg.storage.db_path)
 
 
 @router.get("/health")
 def health() -> dict:
+    lic = get_license_client()
+    cloud_enabled = lic.is_cloud_enabled()
     repo = _repo()
     parent_pid = os.environ.get("DAXI_PARENT_PID", "").strip()
     return {
@@ -59,8 +66,9 @@ def health() -> dict:
         "pid": os.getpid(),
         "parent_pid": int(parent_pid) if parent_pid.isdigit() else None,
         "instance_id": os.environ.get("DAXI_INSTANCE_ID", ""),
+        "storage_mode": "cloud" if cloud_enabled else "local",
         "db": str(repo._db_path),
-        "db_exists": repo.exists(),
+        "db_exists": True if cloud_enabled else repo.exists(),
     }
 
 

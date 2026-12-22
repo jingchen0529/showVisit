@@ -2,7 +2,10 @@
 # 依赖与虚拟环境
 # ============================================================
 node_modules/
-web/node_modules/
+admin-web/node_modules/
+admin-web/**/node_modules/
+admin-web/**/dist/
+admin-web/.turbo/
 .venv/
 venv/
 *.egg-info/
@@ -19,11 +22,11 @@ dist/
 build/
 
 # ============================================================
-# 前端与 Tauri 产物
+# 原生 CPUI 桌面客户端产物
 # ============================================================
-web/dist/
-# Rust target 目录（编译产物与打包文件，体积极大）
-web/src-tauri/target/
+# Rust target 与 cargo-packager 输出目录（编译产物与打包文件，体积极大）
+desktop/target/
+desktop/dist/
 playwright-report/
 test-results/
 # Playwright 浏览器（构建时 `playwright install` 生成，勿入库）

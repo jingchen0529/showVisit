@@ -19,6 +19,7 @@ from app.crawlers.registry import get_crawler, get_crawler_class
 from app.models import CrawlJob, CrawlResult, RawShowItem, SourcePlatform
 from app.pipeline.normalize import normalize_items
 from app.repositories.storage.factory import create_storage
+from app.repositories.storage.remote_store import RemoteStorage
 from app.services.damai_backfill import (
     append_deferred_to_checkpoint,
     checkpoint_path_for,
@@ -54,7 +55,12 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
         identity = item.source_id or item.url or f"__unkeyed__:{id(item)}"
         return (item.source.value, identity)
 
-    storage = create_storage(config.storage)
+    from app.services.license_client import get_license_client
+
+    if config.cloud.enabled or get_license_client().is_cloud_enabled():
+        storage = RemoteStorage()
+    else:
+        storage = create_storage(config.storage)
     result.output_path = str(storage.root)
     # 采集前的库存量快照：必须在任何 checkpoint 写入之前取，否则会把本次
     # 增量写进去的行算成"采集前就有"。后端不支持统计时为 None。
@@ -125,12 +131,15 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
         item_key_pair = raw_key(item)
         raw_checkpoint[item_key_pair] = item
         completed_checkpoint[item_key_pair] = item
-        # JSON 后端是整文件快照，必须把待处理列表一起保留；SQLite
-        # 是逐项目 upsert，单项覆盖即可，避免每场 O(n²) 写盘。
+        # JSON 后端是整文件快照，必须把待处理列表一起保留；SQLite / 云端存储
+        # 是逐项目 upsert，单项覆盖即可，避免每场 O(n²) 写盘或重复上传。
+        use_full_snapshot = (
+            (config.storage.backend or "").lower() == "json"
+            and not isinstance(storage, RemoteStorage)
+        )
         raw_snapshot = (
             list(raw_checkpoint.values())
-            if (config.storage.backend or "").lower() == "json"
-            and raw_checkpoint
+            if use_full_snapshot and raw_checkpoint
             else [item]
         )
         show_snapshot = (
@@ -138,7 +147,7 @@ async def run_crawl(job: CrawlJob, config: AppConfig) -> CrawlResult:
                 list(raw_checkpoint.values()),
                 config.pipeline,
             )
-            if (config.storage.backend or "").lower() == "json"
+            if use_full_snapshot
             else item_shows
         )
         storage.save_checkpoint(raw_snapshot, show_snapshot)

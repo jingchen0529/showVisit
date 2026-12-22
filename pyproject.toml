@@ -22,6 +22,12 @@ dependencies = [
     "uvicorn[standard]>=0.32.0",
     "openpyxl>=3.1.0",
     "chinesecalendar>=1.10.0",
+    "sqlalchemy>=2.0.36",
+    "psycopg[binary]>=3.2.0",
+    "alembic>=1.14.0",
+    "pyjwt>=2.9.0",
+    "bcrypt>=4.2.0",
+    "python-multipart>=0.0.20",
 ]
 
 [project.optional-dependencies]

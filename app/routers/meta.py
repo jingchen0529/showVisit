@@ -16,6 +16,8 @@ from fastapi import APIRouter, HTTPException, Query
 from app.core.cities import DYNAMIC_CITY_PLATFORMS
 from app.core.config import load_config
 from app.repositories.meta_repo import MetaRepository
+from app.repositories.remote_meta_repo import RemoteMetaRepository
+from app.services.license_client import get_license_client
 from app.services.meta_sync import SUPPORTED_PLATFORMS, sync_platform
 
 logger = logging.getLogger(__name__)
@@ -26,7 +28,9 @@ router = APIRouter(prefix="/api")
 _sync_lock = asyncio.Lock()
 
 
-def _repo() -> MetaRepository:
+def _repo() -> MetaRepository | RemoteMetaRepository:
+    if get_license_client().is_cloud_enabled():
+        return RemoteMetaRepository()
     cfg = load_config()
     return MetaRepository(Path(cfg.storage.db_path))
 
@@ -39,6 +43,8 @@ def get_meta(platform: str | None = Query(None)) -> dict:
     城市（含 hot / letter，供热门与 A-Z 索引）与分类（含 external_id / param）。
     """
     repo = _repo()
+    if isinstance(repo, RemoteMetaRepository):
+        return repo.get_all_meta(platform=platform)
     known = {p["code"] for p in repo.platforms()}
     platforms = [platform] if platform else sorted(known)
     platforms = [p for p in platforms if p in known]
@@ -57,11 +63,7 @@ def get_meta(platform: str | None = Query(None)) -> dict:
 
 @router.post("/meta/sync/{platform}")
 async def sync_meta(platform: str) -> dict:
-    """从平台线上接口同步城市 / 分类到本地库。
-
-    只增补和更新，从不删除——平台下架的城市保留在库里，避免某次接口限流或
-    解析异常把客户已有的城市列表清空。客户手动设置的 enabled 也不受影响。
-    """
+    """从平台线上接口同步城市 / 分类到云端或本地库。"""
     if platform not in SUPPORTED_PLATFORMS:
         raise HTTPException(
             status_code=404,
@@ -70,6 +72,11 @@ async def sync_meta(platform: str) -> dict:
         )
     if _sync_lock.locked():
         raise HTTPException(status_code=409, detail="已有同步任务在进行，请稍候再试")
+
+    repo = _repo()
+    if isinstance(repo, RemoteMetaRepository):
+        async with _sync_lock:
+            return await asyncio.to_thread(repo.sync_platform, platform)
 
     cfg = load_config()
     async with _sync_lock:

@@ -465,6 +465,103 @@ def captcha_test(
     raise typer.Exit(code=code)
 
 
+@app.command("migrate-to-cloud")
+def migrate_to_cloud(
+    db: Optional[str] = typer.Option(
+        None,
+        "--db",
+        help="本地旧版 SQLite 数据库路径（默认使用用户数据目录下的 daxi.sqlite3）",
+    ),
+    server_url: Optional[str] = typer.Option(
+        None,
+        "--server",
+        help="中央云端服务地址（例如 http://127.0.0.1:8800；默认读取 DAXI_SERVER_URL 或已激活配置）",
+    ),
+    license_key: Optional[str] = typer.Option(
+        None,
+        "--license-key",
+        help="桌面端授权密钥（若本机已激活可省略）",
+    ),
+    batch_size: int = typer.Option(
+        100,
+        "--batch-size",
+        min=10,
+        max=400,
+        help="每批上传条数（默认 100）",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="仅检查本地 SQLite 数据量，不实际上传",
+    ),
+) -> None:
+    """将本机历史 daxi.sqlite3（shows/raw_items/crawl_runs）分批无损上传至中央云端库。"""
+    from app.services.license_client import LicenseLockedError, get_license_client
+    from app.services.local_migration import (
+        inspect_local_sqlite,
+        migrate_local_sqlite_to_cloud,
+    )
+
+    db_path = Path(db).expanduser() if db else None
+    info = inspect_local_sqlite(db_path)
+    if not info["exists"]:
+        console.print(f"[red]未找到本地历史数据库:[/red] {info['path']}")
+        raise typer.Exit(code=1)
+
+    preview_tbl = Table(title="本机历史 SQLite 数据库概况")
+    preview_tbl.add_column("项目")
+    preview_tbl.add_column("数值", justify="right")
+    preview_tbl.add_row("数据库路径", str(info["path"]))
+    preview_tbl.add_row("演出场次 (shows)", str(info["shows"]))
+    preview_tbl.add_row("原始详情 (raw_items)", str(info["raw_items"]))
+    preview_tbl.add_row("采集记录 (crawl_runs)", str(info["crawl_runs"]))
+    console.print(preview_tbl)
+
+    if dry_run:
+        console.print("[yellow]Dry-run 模式：未向云端上传数据。[/yellow]")
+        return
+
+    lic = get_license_client()
+    try:
+        if license_key:
+            target_server = (server_url or lic.effective_server_url()).strip()
+            if not target_server:
+                console.print("[red]请通过 --server 或 DAXI_SERVER_URL 指定中央服务器地址[/red]")
+                raise typer.Exit(code=1)
+            lic.activate(server_url=target_server, license_key=license_key)
+        elif server_url and not lic.is_unlocked():
+            console.print("[red]本机尚未激活密钥，请同时传入 --license-key[/red]")
+            raise typer.Exit(code=1)
+        elif not lic.is_unlocked():
+            console.print("[red]本机尚未通过云端授权校验，请先在桌面端解锁或传入 --server 与 --license-key[/red]")
+            raise typer.Exit(code=1)
+
+        def _on_batch(batch_no: int, totals: dict[str, int]) -> None:
+            console.print(
+                f"  批次 #{batch_no}: 已处理演出 {totals['shows_received']} "
+                f"(新增 {totals['shows_inserted']} / 更新 {totals['shows_updated']} / "
+                f"未变 {totals['shows_unchanged']} / 防劣化保留 {totals['shows_protected']}) | "
+                f"原始详情 {totals['raw_received']} | 采集记录 {totals['runs_received']}"
+            )
+
+        res = migrate_local_sqlite_to_cloud(
+            db_path, batch_size=batch_size, on_batch=_on_batch
+        )
+    except (LicenseLockedError, Exception) as exc:  # noqa: BLE001
+        console.print(f"[red]上传失败:[/red] {exc}")
+        raise typer.Exit(code=1)
+
+    s = res["summary"]
+    console.print(
+        f"\n[bold green]上传完成！[/bold green] "
+        f"演出 新增 {s['shows_inserted']} / 更新 {s['shows_updated']} / "
+        f"未变 {s['shows_unchanged']} / 防劣化保留 {s['shows_protected']}；"
+        f"原始详情 写入 {s['raw_written']} / 保留 {s['raw_protected']}；"
+        f"采集记录 新增 {s['runs_inserted']} / 跳过重复 {s['runs_skipped']}。"
+        f"\n本地旧库文件已原样保留作备份：{info['path']}"
+    )
+
+
 def main() -> None:
     try:
         app()
