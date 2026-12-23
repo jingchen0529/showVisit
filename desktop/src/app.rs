@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cpui::{App, AppControl, Color, IconName, Ui, Waker, Window};
+use cpui::{App, AppControl, IconName, Ui, Waker, Window};
 use cpui_desktop::SingleInstance;
 
 use crate::api::{ApiClient, ApiError};
@@ -17,7 +17,7 @@ use crate::events::{AppEvent, MainTab, ToastKind, ToastMessage};
 use crate::image_cache::ImageCache;
 use crate::models::{BingtuoBalanceResponse, HealthResponse, LicenseStatus, LocalMigrationInfo};
 use crate::open_url::open_external_url;
-use crate::theme::{build_themes, to_cpui_appearance};
+use crate::theme::{build_themes, status_soft_bg, to_cpui_appearance};
 use crate::updater::{self, AvailableUpdate};
 use crate::views::crawl_view::{CrawlAction, CrawlViewState};
 use crate::views::license_unlock::{LicenseUnlockAction, LicenseUnlockState};
@@ -1048,8 +1048,15 @@ impl DaolueApp {
 
     fn render_backend_gate(&mut self, ui: &mut Ui<'_>) {
         let state = self.backend_state.clone();
+        let canvas_bg = ui.theme().background;
         let mut retry = false;
-        ui.column().fill().center().p(32).gap(14).children(|ui| {
+        ui.column()
+            .fill()
+            .bg(canvas_bg)
+            .center()
+            .p(32)
+            .gap(14)
+            .children(|ui| {
             match state {
                 BackendState::Starting => {
                     ui.spinner().size(28);
@@ -1078,91 +1085,91 @@ impl DaolueApp {
 
     fn render_top_header(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
-        let header_bg = t.accent;
-        let white = Color::hex(0xffffff);
-        let pill_bg = white.alpha(0.18);
-
         let mut next_tab = self.current_tab;
         let mut open_update_panel = false;
 
-        ui.row()
-            .w_fill()
-            .h(54)
-            .px(20)
-            .bg(header_bg)
-            .justify_between()
-            .items_center()
-            .gap(16)
-            .children(|ui| {
-                // Brand left
-                ui.row().gap(10).items_center().children(|ui| {
-                    ui.icon(IconName::Sparkle).size(18).text_color(white);
-                    ui.heading("演出数据采集").text_color(white);
-                    ui.text(format!("v{}", self.release_config.version))
-                        .mono()
-                        .text_sm()
-                        .text_color(white.alpha(0.85));
-                });
-
-                // Center capsule tab bar
-                ui.row()
-                    .p(3)
-                    .rounded_lg()
-                    .bg(Color::hex(0x000000).alpha(0.16))
-                    .gap(4)
-                    .children(|ui| {
-                        for (tab, label, icon) in [
-                            (MainTab::Crawl, "数据采集", IconName::Cloud),
-                            (MainTab::Shows, "数据查询", IconName::Table),
-                            (MainTab::Settings, "系统设置", IconName::Settings),
-                        ] {
-                            let active = self.current_tab == tab;
-                            let btn = ui.button(label).icon(icon).small();
-                            let clicked = if active {
-                                btn.primary().clicked()
-                            } else {
-                                btn.ghost().clicked()
-                            };
-                            if clicked {
-                                next_tab = tab;
-                            }
-                        }
+        ui.column().w_fill().bg(t.surface).children(|ui| {
+            ui.row()
+                .w_fill()
+                .h(56)
+                .px(20)
+                .justify_between()
+                .items_center()
+                .gap(16)
+                .children(|ui| {
+                    // Brand left
+                    ui.row().w_fill().gap(10).items_center().children(|ui| {
+                        ui.column()
+                            .size(30, 30)
+                            .rounded_md()
+                            .bg(t.accent)
+                            .center()
+                            .children(|ui| {
+                                ui.icon(IconName::Sparkle)
+                                    .size(16)
+                                    .text_color(t.accent_foreground);
+                            });
+                        ui.text("演出数据采集")
+                            .text_size(15)
+                            .font_bold()
+                            .text_color(t.foreground);
+                        ui.row()
+                            .px(7)
+                            .py(2)
+                            .rounded_full()
+                            .bg(t.muted)
+                            .border(1, t.border)
+                            .children(|ui| {
+                                ui.text(format!("v{}", self.release_config.version))
+                                    .mono()
+                                    .text_sm()
+                                    .muted();
+                            });
                     });
 
-                // Right status badges & update pill
-                ui.row().gap(8).items_center().children(|ui| {
-                    if self.health.is_none() && !self.health_error.is_empty() {
-                        ui.badge("后端离线").danger();
-                    }
-                    if self
-                        .license_status
-                        .as_ref()
-                        .is_some_and(|s| s.cloud_enabled && s.unlocked)
-                    {
-                        ui.row()
-                            .px(10)
-                            .py(4)
-                            .rounded_full()
-                            .bg(pill_bg)
-                            .gap(4)
-                            .items_center()
-                            .children(|ui| {
-                                ui.icon(IconName::ShieldCheck).size(13).text_color(white);
-                                ui.text("云端已授权").text_sm().text_color(white);
-                            });
-                    }
-                    if let Some(upd) = &self.available_update
-                        && ui
-                            .button(format!("有新版本 v{}", upd.version))
-                            .icon(IconName::Download)
-                            .small()
-                            .outline()
-                            .clicked()
-                    {
-                        open_update_panel = true;
-                    }
+                    // Center segmented navigation
+                    ui.segmented(&mut next_tab)
+                        .aria_label("主功能导航")
+                        .children(|seg| {
+                            seg.item(MainTab::Crawl, "数据采集").icon(IconName::Cloud);
+                            seg.item(MainTab::Shows, "数据查询").icon(IconName::Table);
+                            seg.item(MainTab::Settings, "系统设置").icon(IconName::Settings);
+                        });
+
+                    // Right status badges & update pill
+                    ui.row()
+                        .w_fill()
+                        .justify_end()
+                        .gap(8)
+                        .items_center()
+                        .children(|ui| {
+                        if self.health.is_none() && !self.health_error.is_empty() {
+                            ui.badge("后端离线").icon(IconName::Warning).danger();
+                        }
+                        if self
+                            .license_status
+                            .as_ref()
+                            .is_some_and(|s| s.cloud_enabled && s.unlocked)
+                        {
+                            ui.badge("云端已授权")
+                                .icon(IconName::ShieldCheck)
+                                .success();
+                        }
+                        if let Some(upd) = &self.available_update
+                            && ui
+                                .button(format!("新版本 v{}", upd.version))
+                                .icon(IconName::Download)
+                                .small()
+                                .primary()
+                                .clicked()
+                        {
+                            open_update_panel = true;
+                        }
+                    });
                 });
-            });
+
+            ui.separator();
+        });
 
         if next_tab != self.current_tab {
             self.on_tab_switch(self.current_tab, next_tab);
@@ -1195,27 +1202,35 @@ impl DaolueApp {
             "检测到本机历史数据库留存 {} 场演出、{} 条原始详情与 {} 条采集记录，可一键无损同步至云端共享库（本地原文件将保留作备份）。",
             info.shows, info.raw_items, info.crawl_runs
         );
+        let t = ui.theme();
 
-        ui.row()
+        ui.column()
             .w_fill()
-            .px(18)
-            .py(8)
-            .bg_muted()
-            .bordered()
-            .justify_between()
-            .items_center()
-            .gap(12)
+            .bg(status_soft_bg(&t, t.warning))
             .children(|ui| {
-                ui.text(text).text_sm().w_fill();
-                ui.row().gap(8).children(|ui| {
-                    if ui.button("去一键上传").primary().small().clicked() {
-                        self.settings_view.active_section = SettingsSection::License;
-                        self.on_tab_switch(self.current_tab, MainTab::Settings);
-                    }
-                    if ui.button("稍后").ghost().small().clicked() {
-                        self.dismissed_migration_banner = true;
-                    }
-                });
+                ui.row()
+                    .w_fill()
+                    .px(20)
+                    .py(9)
+                    .justify_between()
+                    .items_center()
+                    .gap(12)
+                    .children(|ui| {
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.icon(IconName::Info).size(15).text_color(t.warning);
+                            ui.text(text).text_sm().w_fill();
+                        });
+                        ui.row().gap(8).items_center().children(|ui| {
+                            if ui.button("去一键上传").primary().small().clicked() {
+                                self.settings_view.active_section = SettingsSection::License;
+                                self.on_tab_switch(self.current_tab, MainTab::Settings);
+                            }
+                            if ui.button("稍后").ghost().small().clicked() {
+                                self.dismissed_migration_banner = true;
+                            }
+                        });
+                    });
+                ui.separator();
             });
     }
 
@@ -1468,6 +1483,9 @@ impl DaolueApp {
             SettingsAction::Warn(msg) => {
                 self.push_toast(ToastMessage::warn(msg));
             }
+            SettingsAction::CopiedFingerprint => {
+                self.push_toast(ToastMessage::success("已复制完整本机硬件指纹"));
+            }
         }
     }
 }
@@ -1560,7 +1578,8 @@ impl App for DaolueApp {
         let mut shows_action = ShowsAction::None;
         let mut settings_action = SettingsAction::None;
 
-        ui.column().fill().children(|ui| {
+        let canvas_bg = ui.theme().background;
+        ui.column().fill().bg(canvas_bg).children(|ui| {
             self.render_top_header(ui);
             self.render_migration_banner(ui);
 

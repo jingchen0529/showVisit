@@ -23,6 +23,9 @@ use crate::models::{
     BingtuoBalanceResponse, CrawlJobRecord, PendingDamaiSummary, PlatformMetaMap,
     ShowstartOptionsResponse, StatsResponse,
 };
+use crate::theme::{
+    accent_soft_bg, accent_soft_border, accent_text, status_soft_bg, status_soft_border,
+};
 
 pub const MANUAL_CAPTCHA_DIALOG_KEY: &str = "manual-captcha-dialog";
 pub const EXPORT_LOG_DIALOG_KEY: &str = "export-crawl-log";
@@ -482,10 +485,15 @@ impl CrawlViewState {
         let t = ui.theme();
         let is_crawling = self.is_crawling();
         let grad = Gradient::linear(135.0, t.accent, t.accent_hover);
-        let white = Color::hex(0xffffff);
-        let glass_bg = white.alpha(0.15);
-        let glass_border = white.alpha(0.24);
-        let white_muted = white.alpha(0.86);
+        let on_accent = t.accent_foreground;
+        let glass_bg = on_accent.alpha(0.14);
+        let glass_border = on_accent.alpha(0.24);
+        let on_accent_muted = on_accent.alpha(0.84);
+        let pill_bg = Color::hex(0x000000).alpha(if on_accent == Color::hex(0xffffff) {
+            0.20
+        } else {
+            0.10
+        });
 
         ui.column()
             .w_fill()
@@ -506,7 +514,7 @@ impl CrawlViewState {
                                 .px(10)
                                 .py(4)
                                 .rounded_full()
-                                .bg(Color::hex(0x000000).alpha(0.18))
+                                .bg(pill_bg)
                                 .items_center()
                                 .gap(6)
                                 .children(|ui| {
@@ -517,17 +525,17 @@ impl CrawlViewState {
                                     })
                                     .text_sm()
                                     .font_semibold()
-                                    .text_color(white);
+                                    .text_color(on_accent);
                                 });
                             ui.title(if is_crawling {
                                 "演艺数据实时采集任务执行中"
                             } else {
                                 "数据采集系统正处于就绪状态"
                             })
-                            .text_color(white);
+                            .text_color(on_accent);
                             ui.text("支持大麦、猫眼、秀动及 10 个剧院与票务来源，按城市、关键词和页数采集，在运行日志中查看进度与结果。")
                                 .text_sm()
-                                .text_color(white_muted);
+                                .text_color(on_accent_muted);
                         });
                     });
 
@@ -553,8 +561,8 @@ impl CrawlViewState {
                         ui,
                         glass_bg,
                         glass_border,
-                        white,
-                        white_muted,
+                        on_accent,
+                        on_accent_muted,
                         "活跃采集任务",
                         if is_crawling { "1" } else { "0" },
                         "个",
@@ -568,8 +576,8 @@ impl CrawlViewState {
                         ui,
                         glass_bg,
                         glass_border,
-                        white,
-                        white_muted,
+                        on_accent,
+                        on_accent_muted,
                         "今日新增数据",
                         &self.today_shows.to_string(),
                         "条",
@@ -582,8 +590,8 @@ impl CrawlViewState {
                         ui,
                         glass_bg,
                         glass_border,
-                        white,
-                        white_muted,
+                        on_accent,
+                        on_accent_muted,
                         "采集成功率",
                         &rate_str,
                         "%",
@@ -598,15 +606,15 @@ impl CrawlViewState {
                         .bg(glass_bg)
                         .border(1, glass_border)
                         .children_with_response(|ui| {
-                            ui.text("冰拓剩余点数").text_sm().text_color(white_muted);
+                            ui.text("冰拓剩余点数").text_sm().text_color(on_accent_muted);
                             ui.row().gap(4).items_baseline().children(|ui| {
                                 ui.title(&points_display)
                                     .mono()
                                     .tabular_nums(true)
-                                    .text_color(white);
-                                ui.text("点").text_sm().text_color(white_muted);
+                                    .text_color(on_accent);
+                                ui.text("点").text_sm().text_color(on_accent_muted);
                             });
-                            ui.text(points_hint).text_sm().text_color(white_muted);
+                            ui.text(points_hint).text_sm().text_color(on_accent_muted);
                         });
                     if resp.clicked() && self.bingtuo_balance_state != BingtuoBalanceState::Loading
                     {
@@ -631,11 +639,13 @@ impl CrawlViewState {
             _ => "这些项目的列表数据已安全入库（可在「数据查询」页点「待补详情」筛选）。点击右侧按钮可直接跳过列表，按超稳节拍分批续补剩余详情。",
         };
 
+        let t = ui.theme();
         ui.card()
             .w_fill()
             .p(16)
             .gap(10)
-            .border(1, warning_color)
+            .bg(status_soft_bg(&t, warning_color))
+            .border(1, status_soft_border(&t, warning_color))
             .children(|ui| {
                 ui.row()
                     .w_fill()
@@ -746,19 +756,31 @@ impl CrawlViewState {
     fn render_task_console(&mut self, ui: &mut Ui<'_>, action: &mut CrawlAction) {
         ui.card().w_fill().p(20).gap(16).children(|ui| {
             // Card Header
+            let t = ui.theme();
             ui.row()
                 .w_fill()
                 .justify_between()
                 .items_center()
                 .children(|ui| {
-                    ui.row().gap(8).items_center().children(|ui| {
-                        let accent = ui.theme().accent;
-                        ui.icon(IconName::Terminal).size(16).text_color(accent);
-                        ui.heading("任务控制台");
+                    ui.row().gap(12).items_center().children(|ui| {
+                        ui.column()
+                            .size(34, 34)
+                            .rounded_md()
+                            .bg(accent_soft_bg(&t))
+                            .border(1, accent_soft_border(&t))
+                            .center()
+                            .children(|ui| {
+                                ui.icon(IconName::Terminal)
+                                    .size(16)
+                                    .text_color(accent_text(&t));
+                            });
+                        ui.column().gap(2).children(|ui| {
+                            ui.text("任务控制台").text_size(15).font_bold();
+                            ui.text("配置采集目标平台、地域城市及执行参数")
+                                .text_sm()
+                                .muted();
+                        });
                     });
-                    ui.text("配置采集目标平台、地域城市及执行参数")
-                        .text_sm()
-                        .muted();
                 });
 
             ui.separator();
@@ -1436,6 +1458,7 @@ impl CrawlViewState {
                     .px(14)
                     .py(10)
                     .bg(term_header)
+                    .rounded_t_lg()
                     .justify_between()
                     .items_center()
                     .children(|ui| {
@@ -1447,19 +1470,31 @@ impl CrawlViewState {
                                 .mono()
                                 .font_semibold()
                                 .text_color(text_light);
-                            ui.badge(if is_live { "实时" } else { "历史" })
-                                .when(is_live, |b| b.success());
+                            let (tag_bg, tag_fg) = if is_live {
+                                (Color::hex(0xa6e3a1).alpha(0.18), Color::hex(0xa6e3a1))
+                            } else {
+                                (Color::hex(0x313244), Color::hex(0xa6adc8))
+                            };
+                            ui.row()
+                                .px(8)
+                                .py(2)
+                                .rounded_full()
+                                .bg(tag_bg)
+                                .children(|ui| {
+                                    ui.text(if is_live { "实时" } else { "历史" })
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(tag_fg);
+                                });
                         });
 
                         ui.row().gap(6).items_center().children(|ui| {
-                            if ui
-                                .button("复制")
-                                .icon(IconName::Copy)
-                                .ghost()
-                                .small()
-                                .disabled(self.is_log_cleared)
-                                .clicked()
-                            {
+                            if terminal_action_btn(
+                                ui,
+                                Some(IconName::Copy),
+                                "复制",
+                                self.is_log_cleared,
+                            ) {
                                 let text = self.build_visible_log_lines().join("\n");
                                 if text.is_empty() {
                                     *action = CrawlAction::ToastWarn(
@@ -1472,14 +1507,12 @@ impl CrawlViewState {
                                     );
                                 }
                             }
-                            if ui
-                                .button("导出")
-                                .icon(IconName::Download)
-                                .ghost()
-                                .small()
-                                .disabled(!has_logs)
-                                .clicked()
-                                && let Some(job) = &self.active_job
+                            if terminal_action_btn(
+                                ui,
+                                Some(IconName::Download),
+                                "导出",
+                                !has_logs,
+                            ) && let Some(job) = &self.active_job
                             {
                                 let fname = task_log_filename(job);
                                 ui.show_file_dialog(
@@ -1490,7 +1523,7 @@ impl CrawlViewState {
                                         .filter("文本日志", &["txt"]),
                                 );
                             }
-                            if ui.button("清空").ghost().small().clicked() {
+                            if terminal_action_btn(ui, None, "清空", false) {
                                 self.is_log_cleared = true;
                                 *action =
                                     CrawlAction::ToastInfo("已清空实时日志输出".to_string());
@@ -1718,4 +1751,38 @@ fn stat_glass_card(
             });
             ui.text(sub).text_sm().text_color(muted);
         });
+}
+
+fn terminal_action_btn(
+    ui: &mut Ui<'_>,
+    icon: Option<IconName>,
+    label: &str,
+    disabled: bool,
+) -> bool {
+    let fg = if disabled {
+        Color::hex(0x6c7086)
+    } else {
+        Color::hex(0xcdd6f4)
+    };
+    let idle_bg = Color::hex(0xffffff).alpha(if disabled { 0.03 } else { 0.07 });
+    let hover_bg = Color::hex(0xffffff).alpha(0.15);
+    let border = Color::hex(0xffffff).alpha(if disabled { 0.06 } else { 0.14 });
+
+    let (_, resp) = ui
+        .row()
+        .px(9)
+        .py(4)
+        .gap(5)
+        .rounded_sm()
+        .items_center()
+        .bg(idle_bg)
+        .border(1, border)
+        .when(!disabled, |c| c.hover(|s| s.bg(hover_bg)))
+        .children_with_response(|ui| {
+            if let Some(ic) = icon {
+                ui.icon(ic).size(12).text_color(fg);
+            }
+            ui.text(label).text_sm().font_medium().text_color(fg);
+        });
+    !disabled && resp.clicked()
 }

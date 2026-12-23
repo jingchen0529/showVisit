@@ -1,9 +1,11 @@
 //! 桌面端一机一密强联网授权解锁门禁视图（对应原 LicenseUnlockView.vue）。
 
-use cpui::{Color, IconName, Ui};
+use cpui::{IconName, Ui};
 
 use crate::device::DeviceIdentity;
 use crate::models::{ActivateLicenseRequest, LicenseStatus};
+use crate::theme::{accent_soft_bg, accent_soft_border, accent_text, tile_border, tile_surface};
+use crate::views::settings_view::format_short_fingerprint;
 
 pub struct LicenseUnlockState {
     pub server_url: String,
@@ -56,17 +58,14 @@ impl LicenseUnlockState {
         let device = status
             .and_then(|s| s.device.as_ref())
             .unwrap_or(fallback_device);
-        let short_fp = if device.device_fingerprint.len() <= 24 {
-            device.device_fingerprint.clone()
+        let short_fp = if device.device_fingerprint.is_empty() {
+            String::new()
         } else {
-            let fp = &device.device_fingerprint;
-            format!("{}…{}", &fp[..16], &fp[fp.len() - 12..])
+            format_short_fingerprint(&device.device_fingerprint)
         };
 
         let t = ui.theme();
         let bg = t.background;
-        let accent = t.accent;
-        let accent_fg = t.accent_foreground;
 
         ui.scroll()
             .fill()
@@ -87,10 +86,13 @@ impl LicenseUnlockState {
                             ui.column()
                                 .size(44, 44)
                                 .rounded_lg()
-                                .bg(accent)
+                                .bg(accent_soft_bg(&t))
+                                .border(1, accent_soft_border(&t))
                                 .center()
                                 .children(|ui| {
-                                    ui.icon(IconName::Key).size(22).text_color(accent_fg);
+                                    ui.icon(IconName::Key)
+                                        .size(22)
+                                        .text_color(accent_text(&t));
                                 });
                             ui.column().gap(2).w_fill().children(|ui| {
                                 ui.heading("桌面端授权密钥解锁");
@@ -113,8 +115,8 @@ impl LicenseUnlockState {
                             .p(14)
                             .gap(10)
                             .rounded_md()
-                            .bg_muted()
-                            .bordered()
+                            .bg(tile_surface(&t))
+                            .border(1, tile_border(&t))
                             .children(|ui| {
                                 ui.row()
                                     .w_fill()
@@ -265,7 +267,6 @@ impl LicenseUnlockState {
                             }
                         });
 
-                        let _ = Color::hex(0x000000);
                     });
             });
 

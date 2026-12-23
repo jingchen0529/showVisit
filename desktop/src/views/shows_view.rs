@@ -19,6 +19,7 @@ use crate::domain::source_catalog::{
 };
 use crate::image_cache::{ImageCache, ImageEntry};
 use crate::models::{ClearPreviewResponse, FacetsResponse, ShowItem};
+use crate::theme::{accent_soft_bg, tile_surface};
 use crate::views::show_modals::*;
 
 pub const EXPORT_XLSX_DIALOG_KEY: &str = "shows-export-xlsx";
@@ -965,8 +966,8 @@ impl ShowsViewState {
 
             let t = ui.theme();
             let header_bg = t.muted;
-            let border_c = t.border;
-            let selected_bg = t.accent.alpha(0.10);
+            let stripe_bg = tile_surface(&t);
+            let selected_bg = accent_soft_bg(&t);
 
             let mut open_detail_row: Option<ShowItem> = None;
             let mut open_edit_row: Option<ShowItem> = None;
@@ -979,11 +980,10 @@ impl ShowsViewState {
                 // Sticky-look header row
                 ui.row()
                     .bg(header_bg)
-                    .px(8)
-                    .py(8)
+                    .px(10)
+                    .py(9)
                     .gap(8)
                     .items_center()
-                    .border(1, border_c)
                     .children(|ui| {
                         let mut chk = all_selected;
                         ui.row().w(34).center().children(|ui| {
@@ -1001,14 +1001,20 @@ impl ShowsViewState {
                 // Data rows
                 for (row_idx, row) in self.rows.iter().enumerate() {
                     let is_sel = self.selected_ids.contains(&row.id);
+                    let row_bg = if is_sel {
+                        selected_bg
+                    } else if row_idx % 2 == 1 {
+                        stripe_bg
+                    } else {
+                        t.surface
+                    };
                     ui.key(&row.id, |ui| {
                         ui.row()
-                            .px(8)
-                            .py(7)
+                            .px(10)
+                            .py(8)
                             .gap(8)
                             .items_center()
-                            .when(is_sel, |c| c.bg(selected_bg))
-                            .border(1, border_c)
+                            .bg(row_bg)
                             .children(|ui| {
                                 let mut checked = is_sel;
                                 ui.row().w(34).center().children(|ui| {
