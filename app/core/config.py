@@ -304,6 +304,7 @@ class SourcesConfig(BaseModel):
     zgmoys: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://zgmoys.maitix.com"))
     bjetysjy: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://bjetysjy.maitix.com"))
     cntc: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://eryi.cntc.org.cn"))
+    bjrmjc: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://bjrmjc.maitix.com"))
 
 
 class StorageConfig(BaseModel):

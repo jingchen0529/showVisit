@@ -15,6 +15,7 @@ from app.utils.task_log_translation import translate_task_error, translate_task_
     ("daeyes", "大眼睛票务"), ("tqpac", "北京天桥艺术中心"),
     ("bjyyt", "北京音乐厅"), ("zgmoys", "中国木偶艺术剧院"),
     ("bjetysjy", "北京儿童艺术剧院"), ("cntc", "中国儿童艺术剧院"),
+    ("bjrmjc", "北京人民剧场"),
 ])
 def test_public_source_checkpoint_describes_saved_results_without_fake_resume(source, label):
     translated = translate_task_log(

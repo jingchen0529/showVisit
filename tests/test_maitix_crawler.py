@@ -111,6 +111,7 @@ SITE_SCOPED_SITES = [
     ('BeijingConcertHallCrawler','bjyyt.maitix.com','bjyyt'),
     ('ChinaPuppetCrawler','zgmoys.maitix.com','zgmoys'),
     ('BeijingChildrenArtCrawler','bjetysjy.maitix.com','bjetysjy'),
+    ('BeijingRenminCrawler','bjrmjc.maitix.com','bjrmjc'),
 ]
 
 
@@ -186,6 +187,22 @@ def test_site_scoped_tenants_keep_identity_venue_and_tier_states():
     assert (tiers[1]['status'], tiers[1]['salable']) == ('onsale', True)
     assert (tiers[4]['price_kind'], tiers[4]['ticket_count']) == ('standard', None)  # a gift is not a package
     assert children.status_raw == 'onsale'
+
+
+def test_beijing_people_theatre_keeps_the_list_address_and_verbatim_title():
+    record = load('renmin_list.json')['data']['dataList'][0]
+    item = crawler('BeijingRenminCrawler').parse_item(record, load('renmin_detail.json')['data'])
+    assert (item.source.value, item.source_id) == ('bjrmjc', '242211004')
+    assert item.title == record['projectName'] and record['projectName'].startswith(' ')  # stripped by normalize
+    # The detail omits siteAddress; the list record carries the venue address.
+    assert (item.city, item.venue_name, item.venue_address, item.category) == (
+        '北京', '北京人民剧场', '北京市西城区护国寺大街74号', '地方戏')
+    assert item.url == 'https://bjrmjc.maitix.com/#/allEvents/detail?projectId=242211004'
+    assert len(item.sessions_raw) == 1
+    tiers = item.sessions_raw[0]['ticket_tiers']
+    assert [t['price'] for t in tiers] == [60.0, 100.0, 160.0, 280.0]
+    assert {t['price_kind'] for t in tiers} == {'standard'} and {t['status'] for t in tiers} == {'onsale'}
+    assert item.raw_payload['detail']['detail_complete'] is True
 
 
 @pytest.mark.parametrize(('max_pages','count'), [(1,4),(0,5)])

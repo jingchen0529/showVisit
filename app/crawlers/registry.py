@@ -9,8 +9,9 @@ from app.crawlers.damai import DamaiCrawler
 from app.crawlers.maoyan import MaoyanCrawler
 from app.crawlers.showstart import ShowstartCrawler
 from app.crawlers.maitix.crawler import (BeijingRenyiCrawler, BeijingConcertHallCrawler,
-                                         BeijingChildrenArtCrawler, ChangAnCrawler, ChinaOperaCrawler,
-                                         ChinaPuppetCrawler, JixiangCrawler, MeilanfangCrawler)
+                                         BeijingChildrenArtCrawler, BeijingRenminCrawler, ChangAnCrawler,
+                                         ChinaOperaCrawler, ChinaPuppetCrawler, JixiangCrawler,
+                                         MeilanfangCrawler)
 from app.crawlers.ncpa.crawler import NcpaCrawler
 from app.crawlers.poly import PolyCrawler, ZhongshanCrawler
 from app.crawlers.daeyes import DaeyesCrawler
@@ -40,6 +41,7 @@ _REGISTRY: dict[SourcePlatform, type[BaseCrawler]] = {
     SourcePlatform.ZGMOYS: ChinaPuppetCrawler,
     SourcePlatform.BJETYSJY: BeijingChildrenArtCrawler,
     SourcePlatform.CNTC: CntcCrawler,
+    SourcePlatform.BJRMJC: BeijingRenminCrawler,
 }
 
 

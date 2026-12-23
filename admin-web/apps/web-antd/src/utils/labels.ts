@@ -3,6 +3,7 @@
 export const SOURCE_LABELS: Record<string, string> = {
   bjetysjy: '北京儿童艺术剧院',
   bjmlfdjy: '梅兰芳大剧院',
+  bjrmjc: '北京人民剧场',
   bjry: '北京人艺',
   bjjxxys: '吉祥大戏院',
   bjyyt: '北京音乐厅',

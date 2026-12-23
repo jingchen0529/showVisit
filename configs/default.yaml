@@ -132,6 +132,9 @@ sources:
   cntc:
     base_url: https://eryi.cntc.org.cn
     enabled: true
+  bjrmjc:
+    base_url: https://bjrmjc.maitix.com
+    enabled: true
 storage:
   backend: sqlite
   db_path: data/daxi.sqlite3

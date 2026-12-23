@@ -23,6 +23,7 @@ pub const PUBLIC_SOURCES: &[&str] = &[
     "zgmoys",
     "bjetysjy",
     "cntc",
+    "bjrmjc",
 ];
 
 pub const ALL_SOURCES: &[&str] = &[
@@ -43,6 +44,7 @@ pub const ALL_SOURCES: &[&str] = &[
     "zgmoys",
     "bjetysjy",
     "cntc",
+    "bjrmjc",
 ];
 
 pub const DAMAI_HOT_CITIES: &[&str] = &[
@@ -72,6 +74,7 @@ pub fn source_label(source: &str) -> &'static str {
         "zgmoys" => "中国木偶艺术剧院",
         "bjetysjy" => "北京儿童艺术剧院",
         "cntc" => "中国儿童艺术剧院",
+        "bjrmjc" => "北京人民剧场",
         _ => "",
     }
 }
@@ -629,7 +632,7 @@ mod tests {
 
     #[test]
     fn lists_maitix_hall_puppet_and_children_sources_with_labels() {
-        for code in ["bjyyt", "zgmoys", "bjetysjy", "cntc"] {
+        for code in ["bjyyt", "zgmoys", "bjetysjy", "cntc", "bjrmjc"] {
             assert!(PUBLIC_SOURCES.contains(&code));
             assert!(ALL_SOURCES.contains(&code));
             assert!(!source_label(code).is_empty());
@@ -638,9 +641,10 @@ mod tests {
         assert_eq!(source_label("zgmoys"), "中国木偶艺术剧院");
         assert_eq!(source_label("bjetysjy"), "北京儿童艺术剧院");
         assert_eq!(source_label("cntc"), "中国儿童艺术剧院");
+        assert_eq!(source_label("bjrmjc"), "北京人民剧场");
         assert!(PUBLIC_SOURCES.iter().all(|s| ALL_SOURCES.contains(s)));
-        assert_eq!(ALL_SOURCES.len(), 17);
-        assert_eq!(resolve_sources("all").len(), 17);
+        assert_eq!(ALL_SOURCES.len(), 18);
+        assert_eq!(resolve_sources("all").len(), 18);
     }
 
     #[test]

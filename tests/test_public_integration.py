@@ -24,13 +24,13 @@ def test_new_sources_parse_via_cli_and_api_and_have_config():
     from app.cli import _parse_sources as cli_parse
     from app.routers.crawl import _parse_sources as api_parse
     expected={'ncpa','bjry','cadxy','bjjxxys','bjmlfdjy','chinaopera','poly','fcchbj','daeyes','tqpac',
-              'bjyyt','zgmoys','bjetysjy','cntc'}
+              'bjyyt','zgmoys','bjetysjy','cntc','bjrmjc'}
     assert expected <= {s.value for s in cli_parse('all')}
     assert expected <= {s.value for s in api_parse(['all'])}
     assert cli_parse('国家大剧院,bjry,bjry')==[SourcePlatform.NCPA,SourcePlatform.BJRY]
     assert api_parse(['天桥艺术中心'])==[SourcePlatform.TQPAC]
-    assert cli_parse('北京儿艺,北京音乐厅,中国木偶艺术剧院,中国儿艺')==[
-        SourcePlatform.BJETYSJY,SourcePlatform.BJYYT,SourcePlatform.ZGMOYS,SourcePlatform.CNTC]
+    assert cli_parse('北京儿艺,北京音乐厅,中国木偶艺术剧院,中国儿艺,人民剧场')==[
+        SourcePlatform.BJETYSJY,SourcePlatform.BJYYT,SourcePlatform.ZGMOYS,SourcePlatform.CNTC,SourcePlatform.BJRMJC]
     cfg=AppConfig()
     assert all(getattr(cfg.sources,s).enabled for s in expected)
 
@@ -109,7 +109,7 @@ def test_sold_out_session_does_not_inherit_project_onsale():
 
 @pytest.mark.parametrize('source', [
     'ncpa', 'bjry', 'cadxy', 'bjjxxys', 'bjmlfdjy', 'chinaopera',
-    'fcchbj', 'poly', 'daeyes', 'tqpac', 'bjyyt', 'zgmoys', 'bjetysjy', 'cntc',
+    'fcchbj', 'poly', 'daeyes', 'tqpac', 'bjyyt', 'zgmoys', 'bjetysjy', 'cntc', 'bjrmjc',
 ])
 def test_public_session_does_not_use_last_project_start_as_end(source):
     raw = sample(source, 'single')

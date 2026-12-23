@@ -11,6 +11,7 @@ SOURCE_LABELS = {
     "daeyes": "大眼睛票务", "tqpac": "北京天桥艺术中心",
     "bjyyt": "北京音乐厅", "zgmoys": "中国木偶艺术剧院", "bjetysjy": "北京儿童艺术剧院",
     "cntc": "中国儿童艺术剧院",
+    "bjrmjc": "北京人民剧场",
 }
 PUBLIC_SOURCES = frozenset(SOURCE_LABELS) - {"damai", "maoyan", "showstart"}
 SOURCE_URLS = {
@@ -21,13 +22,14 @@ SOURCE_URLS = {
     "daeyes": "https://show.daeyes.com", "tqpac": "https://www.tqpac.com",
     "bjyyt": "https://bjyyt.maitix.com", "zgmoys": "https://zgmoys.maitix.com",
     "bjetysjy": "https://bjetysjy.maitix.com", "cntc": "https://eryi.cntc.org.cn",
+    "bjrmjc": "https://bjrmjc.maitix.com",
 }
 
 
 def parse_sources(values: list[str]) -> list[SourcePlatform]:
     names = {name: key for key, name in SOURCE_LABELS.items()}
     names.update({"人艺": "bjry", "天桥艺术中心": "tqpac", "保利": "poly",
-                  "北京儿艺": "bjetysjy", "中国儿艺": "cntc"})
+                  "北京儿艺": "bjetysjy", "中国儿艺": "cntc", "人民剧场": "bjrmjc"})
     keys = [str(v).strip().lower() for v in values if str(v).strip()]
     if not keys or "all" in keys or "全部" in keys:
         return list(SourcePlatform)

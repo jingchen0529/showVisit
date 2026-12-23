@@ -36,7 +36,7 @@ def test_meta_all_platforms(tmp_path, monkeypatch):
     data = res.json()
     assert set(data) == {"damai", "maoyan", "showstart", "ncpa", "bjry", "cadxy",
                          "bjjxxys", "bjmlfdjy", "chinaopera", "fcchbj", "poly", "daeyes", "tqpac",
-                         "bjyyt", "zgmoys", "bjetysjy", "cntc"}
+                         "bjyyt", "zgmoys", "bjetysjy", "cntc", "bjrmjc"}
     for source in set(data) - {"damai", "maoyan", "showstart"}:
         assert any(c["name"] == "北京" for c in data[source]["cities"])
 
@@ -85,7 +85,7 @@ def test_meta_single_platform(tmp_path, monkeypatch):
     assert res2.json() == {}
 
 
-@pytest.mark.parametrize("platform", ["poly", "daeyes", "ncpa", "bjry", "fcchbj", "tqpac", "bjyyt", "cntc"])
+@pytest.mark.parametrize("platform", ["poly", "daeyes", "ncpa", "bjry", "fcchbj", "tqpac", "bjyyt", "cntc", "bjrmjc"])
 def test_dynamic_cities_use_latest_successful_snapshot_and_keep_disabled_rows(
     tmp_path, monkeypatch, platform,
 ):

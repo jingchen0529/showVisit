@@ -120,7 +120,7 @@ def _tier(price: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
 
 
 class MaitixCrawler(PublicHttpCrawler):
-    """Eight site-specific crawlers share transport and parsing, never source identity."""
+    """Nine site-specific crawlers share transport and parsing, never source identity."""
 
     origin: str
     default_city = '北京'
@@ -364,3 +364,8 @@ class ChinaPuppetCrawler(MaitixCrawler):
 class BeijingChildrenArtCrawler(MaitixCrawler):
     source = SourcePlatform.BJETYSJY
     origin = 'https://bjetysjy.maitix.com'
+
+
+class BeijingRenminCrawler(MaitixCrawler):
+    source = SourcePlatform.BJRMJC
+    origin = 'https://bjrmjc.maitix.com'
