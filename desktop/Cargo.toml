@@ -74,7 +74,7 @@ minimum-system-version = "13.0"
 [package.metadata.packager.dmg]
 background = "assets/dmg-background.png"
 window-size = { width = 800, height = 500 }
-window-position = { x = 400, y = 300 }
+windowPosition = { x = 400, y = 300 }
 app-position = { x = 220, y = 220 }
 application-folder-position = { x = 580, y = 220 }
 
