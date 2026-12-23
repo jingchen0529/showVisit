@@ -79,7 +79,7 @@ app-position = { x = 220, y = 220 }
 application-folder-position = { x = 580, y = 220 }
 
 [package.metadata.packager.nsis]
-install-mode = "perMachine"
+installMode = "perMachine"
 installer-icon = "assets/icons/icon.ico"
 preinstall-section = """
 Section "-StopLegacyBackend"
