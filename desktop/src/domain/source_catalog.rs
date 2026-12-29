@@ -24,6 +24,7 @@ pub const PUBLIC_SOURCES: &[&str] = &[
     "bjetysjy",
     "cntc",
     "bjrmjc",
+    "mahua",
 ];
 
 pub const ALL_SOURCES: &[&str] = &[
@@ -45,6 +46,7 @@ pub const ALL_SOURCES: &[&str] = &[
     "bjetysjy",
     "cntc",
     "bjrmjc",
+    "mahua",
 ];
 
 pub const DAMAI_HOT_CITIES: &[&str] = &[
@@ -75,6 +77,7 @@ pub fn source_label(source: &str) -> &'static str {
         "bjetysjy" => "北京儿童艺术剧院",
         "cntc" => "中国儿童艺术剧院",
         "bjrmjc" => "北京人民剧场",
+        "mahua" => "开心麻花",
         _ => "",
     }
 }
@@ -643,8 +646,8 @@ mod tests {
         assert_eq!(source_label("cntc"), "中国儿童艺术剧院");
         assert_eq!(source_label("bjrmjc"), "北京人民剧场");
         assert!(PUBLIC_SOURCES.iter().all(|s| ALL_SOURCES.contains(s)));
-        assert_eq!(ALL_SOURCES.len(), 18);
-        assert_eq!(resolve_sources("all").len(), 18);
+        assert_eq!(ALL_SOURCES.len(), 19);
+        assert_eq!(resolve_sources("all").len(), 19);
     }
 
     #[test]

@@ -27,7 +27,7 @@ from app.core.source_catalog import PUBLIC_SOURCES
 # These selectors show the latest available upstream snapshot; older rows
 # remain in the database so their enabled choices survive a later reappearance.
 DYNAMIC_CITY_PLATFORMS = PUBLIC_SOURCES
-THEATRE_CITY_PLATFORMS = PUBLIC_SOURCES - {"poly", "daeyes"}
+THEATRE_CITY_PLATFORMS = PUBLIC_SOURCES - {"poly", "daeyes", "mahua"}
 
 _META_SCHEMA = """
 CREATE TABLE IF NOT EXISTS platforms (

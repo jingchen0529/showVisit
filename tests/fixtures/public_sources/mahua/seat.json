@@ -1,0 +1,14 @@
+{
+  "status": "200",
+  "data": {
+    "grade": [
+      {"grade": "A", "price": "180.00", "status": 1},
+      {"grade": "B", "price": "280.00", "status": 0}
+    ],
+    "tickets": [
+      {"grade": "A", "ticket_status": "0"},
+      {"grade": "B", "ticket_status": "1"}
+    ],
+    "drama_id": 74718020
+  }
+}

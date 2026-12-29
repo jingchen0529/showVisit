@@ -12,6 +12,7 @@ SOURCE_LABELS = {
     "bjyyt": "北京音乐厅", "zgmoys": "中国木偶艺术剧院", "bjetysjy": "北京儿童艺术剧院",
     "cntc": "中国儿童艺术剧院",
     "bjrmjc": "北京人民剧场",
+    "mahua": "开心麻花",
 }
 PUBLIC_SOURCES = frozenset(SOURCE_LABELS) - {"damai", "maoyan", "showstart"}
 SOURCE_URLS = {
@@ -23,6 +24,7 @@ SOURCE_URLS = {
     "bjyyt": "https://bjyyt.maitix.com", "zgmoys": "https://zgmoys.maitix.com",
     "bjetysjy": "https://bjetysjy.maitix.com", "cntc": "https://eryi.cntc.org.cn",
     "bjrmjc": "https://bjrmjc.maitix.com",
+    "mahua": "http://h5.kaixinguopiao.com",
 }
 
 

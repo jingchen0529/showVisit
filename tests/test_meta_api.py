@@ -36,7 +36,7 @@ def test_meta_all_platforms(tmp_path, monkeypatch):
     data = res.json()
     assert set(data) == {"damai", "maoyan", "showstart", "ncpa", "bjry", "cadxy",
                          "bjjxxys", "bjmlfdjy", "chinaopera", "fcchbj", "poly", "daeyes", "tqpac",
-                         "bjyyt", "zgmoys", "bjetysjy", "cntc", "bjrmjc"}
+                         "bjyyt", "zgmoys", "bjetysjy", "cntc", "bjrmjc", "mahua"}
     for source in set(data) - {"damai", "maoyan", "showstart"}:
         assert any(c["name"] == "北京" for c in data[source]["cities"])
 

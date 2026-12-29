@@ -135,6 +135,10 @@ sources:
   bjrmjc:
     base_url: https://bjrmjc.maitix.com
     enabled: true
+  mahua:
+    # 开心麻花当前公开 H5 入口会从 HTTPS 重定向到 HTTP，适配器只读取公开演出数据。
+    base_url: http://h5.kaixinguopiao.com
+    enabled: true
 storage:
   backend: sqlite
   db_path: data/daxi.sqlite3

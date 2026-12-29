@@ -24,6 +24,7 @@ class SourcePlatform(str, Enum):
     BJETYSJY = "bjetysjy"
     CNTC = "cntc"
     BJRMJC = "bjrmjc"
+    MAHUA = "mahua"
 
 
 class ShowStatus(str, Enum):

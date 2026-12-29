@@ -17,6 +17,7 @@ from app.crawlers.poly import PolyCrawler, ZhongshanCrawler
 from app.crawlers.daeyes import DaeyesCrawler
 from app.crawlers.tqpac import TqpacCrawler
 from app.crawlers.cntc import CntcCrawler
+from app.crawlers.mahua import MahuaCrawler
 from app.models import SourcePlatform
 
 if TYPE_CHECKING:
@@ -42,6 +43,7 @@ _REGISTRY: dict[SourcePlatform, type[BaseCrawler]] = {
     SourcePlatform.BJETYSJY: BeijingChildrenArtCrawler,
     SourcePlatform.CNTC: CntcCrawler,
     SourcePlatform.BJRMJC: BeijingRenminCrawler,
+    SourcePlatform.MAHUA: MahuaCrawler,
 }
 
 

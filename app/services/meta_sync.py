@@ -275,6 +275,22 @@ async def _fetch_daeyes() -> tuple[list[tuple], list[tuple]]:
     return _public_city_rows("daeyes", payload.get("data"), "name", "cityId"), []
 
 
+async def _fetch_mahua() -> tuple[list[tuple], list[tuple]]:
+    """开心麻花公开 H5 首页内嵌城市编号，读取后用于城市选择器。"""
+    from app.crawlers.mahua.crawler import DEFAULT_BASE, parse_city_rows
+
+    async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, follow_redirects=True) as client:
+        response = await client.get(DEFAULT_BASE + "/home", headers={"Referer": DEFAULT_BASE + "/home"})
+        response.raise_for_status()
+    rows = parse_city_rows(response.text)
+    if not rows:
+        raise ValueError("开心麻花城市列表为空")
+    return [
+        ("mahua", name, city_id, _KNOWN_PINYIN.get(name, ""), False, index)
+        for index, (name, city_id) in enumerate(rows)
+    ], []
+
+
 async def _fetch_theatre_cities(platform: str) -> tuple[list[tuple], list[tuple]]:
     """Use the venue's own storefront, without loading project details."""
     from app.core.config import AppConfig
@@ -297,6 +313,7 @@ _FETCHERS = {
     "showstart": _fetch_showstart,
     "poly": _fetch_poly,
     "daeyes": _fetch_daeyes,
+    "mahua": _fetch_mahua,
     **{code: partial(_fetch_theatre_cities, code) for code in sorted(THEATRE_CITY_PLATFORMS)},
 }
 SUPPORTED_PLATFORMS = tuple(_FETCHERS)

@@ -1,0 +1,26 @@
+{
+  "status": "200",
+  "data": [
+    {
+      "id": "389",
+      "abb_id": "389",
+      "cycle": "5",
+      "city_id": "52",
+      "short_name": "出马",
+      "sub_title": "开心麻花《出马》",
+      "f_title": "【地质礼堂】开心麻花惊怂爆笑贺岁大戏《出马》",
+      "brief": "限时优惠",
+      "theater_name": "地质礼堂开心麻花剧场",
+      "theater_id": "11",
+      "lowest_price": "80.00",
+      "highest_price": "999.99",
+      "start_time": 1771327740,
+      "end_time": 1806159660,
+      "status": "1",
+      "poster_pic": "2026061511091802.jpg",
+      "mobile_list_pic": "202606151109581f.jpg"
+    }
+  ],
+  "keyword_type": 0,
+  "cycle_img_url": "http://mahuaimage.oss-cn-qingdao.aliyuncs.com/static/cycle/"
+}
