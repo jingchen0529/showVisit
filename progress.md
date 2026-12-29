@@ -175,3 +175,12 @@
 ### Notes
 - 文件范围包括 .env.example、.github/workflows/release.yml、admin-web/、app/、configs/、desktop/、docker-compose.yml、alembic.ini、pyproject.toml、scripts/upload_release_to_admin.py、server/、tests/、docs/architecture/central-platform-design.md 和 progress.md。
 - 本次汇总前本地回滚点为 63edf84，推送前远端回滚点为 e9effac。共享分支需要撤销时使用 git revert 指定汇总提交。
+
+## 2026-12-29 - Task: 管理后台桌面端 v1.0.37 发版准备
+### What was done
+- 正式服务地址配置为 https://daxi.idaolue.com，手动 Actions 支持按版本写入客户端、后端及更新地址。Linux 对上次失败的 AppRun 0744 权限修正后调用原打包工具。
+- 中国儿艺历史样本按实际采集日判断过期，保留原有六条断言。
+### Testing
+- 复现原样本失败及手动构建版本测试失败，修复后独立 DAXI_DATA_DIR 运行 .venv/bin/python -m pytest -q，940 通过、3 跳过。带正式地址的 cargo test --manifest-path desktop/Cargo.toml -q 为 27 通过。构建步骤 bash -n 及 git diff --check 通过。
+### Notes
+- 文件为 .github/workflows/release.yml、tests/test_release_workflow.py、tests/test_cntc_crawler.py、docs/architecture/central-platform-design.md 和 progress.md。发布分支基线 774ede0。构建及后台上线另行验收，后台可通过版本发布页撤回。

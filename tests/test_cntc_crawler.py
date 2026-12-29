@@ -7,6 +7,7 @@ States follow the official ShowDetailView chunk: a session with saleflag 2 is la
 import copy
 import json
 from importlib import import_module
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -390,6 +391,12 @@ async def test_detail_of_another_project_is_rejected():
 
 @pytest.mark.asyncio
 async def test_shared_lifecycle_persists_every_complete_project(monkeypatch):
+    from app.crawlers import public_http
+
+    # Evaluate expiry at capture time so the archived sessions are still upcoming.
+    captured = datetime.fromisoformat(fixture('provenance')['captured_at'])
+    discard = public_http.discard_reason
+    monkeypatch.setattr(public_http, 'discard_reason', lambda item: discard(item, now=captured))
     # crawl() opens its own client: route every request it makes to the fixtures.
     requested = []
 

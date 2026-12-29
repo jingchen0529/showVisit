@@ -12,6 +12,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "手动构建版本号（如 v1.0.37），留空沿用开发版本"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -118,11 +123,11 @@ jobs:
 
       # 必须在 PyInstaller 与桌面编译前同时写入桌面配置、Cargo.toml 和后端构建身份。
       - name: Stamp release identity from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
         shell: bash
         env:
           DAXI_ADMIN_SERVER_URL: ${{ secrets.DAXI_ADMIN_SERVER_URL }}
-          RELEASE_VERSION: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
           BACKEND_BUILD_ID: ${{ github.sha }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
@@ -226,7 +231,18 @@ jobs:
             exit 1
           fi
           cargo build --release --target ${{ matrix.rust_target }}
-          cargo packager --release --target ${{ matrix.rust_target }} --formats ${{ matrix.bundles }}
+          if ! cargo packager --release --target ${{ matrix.rust_target }} --formats ${{ matrix.bundles }}; then
+            # 某些 cargo-packager 版本复制出的 AppRun 权限为 0744，appimagetool 拒绝打包。
+            appdir=dist/.cargo-packager/appimage/daxi-desktop.AppDir
+            [[ "$RUNNER_OS" == Linux && -f "$appdir/AppRun" && "$(stat -c %a "$appdir/AppRun")" == 744 ]] || exit 1
+            chmod a+rx "$appdir/AppRun"
+            chmod -R a+rX "$appdir/usr/lib/daxi-desktop/backend/ms-playwright"
+            OUTPUT="$PWD/dist/daxi-desktop.AppImage" \
+              "$HOME/.cache/.cargo-packager/AppImage/linuxdeploy-x86_64.AppImage" \
+              --appimage-extract-and-run --appdir "$appdir" --output appimage
+            test -s dist/daxi-desktop.AppImage
+            test -n "$(find dist -maxdepth 2 -name '*.deb' -print -quit)"
+          fi
 
       # 收集两类产物并完成 minisign 签名：
       #   1) 面向人的安装包（dmg/exe/deb/AppImage）——客户手动下载安装那一次用。
@@ -235,11 +251,12 @@ jobs:
         shell: bash
         env:
           LABEL: ${{ matrix.label }}
+          RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME}"
+          version="${RELEASE_VERSION}"
           case "$version" in refs/*|"") version="dev" ;; esac
 
           dist="desktop/dist"

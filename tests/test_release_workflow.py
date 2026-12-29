@@ -55,3 +55,13 @@ def test_release_desktop_build_embeds_admin_origin_as_platform_url():
     assert env.get("DAXI_BUNDLED_SERVER_URL") == "${{ secrets.DAXI_ADMIN_SERVER_URL }}"
     assert "DAXI_BUNDLED_SERVER_URL" in str(package_step.get("run", ""))
     assert "https://*" in str(package_step.get("run", ""))
+
+
+def test_manual_build_stamps_version_and_names_assets_consistently():
+    steps = _load_workflow()["jobs"]["build"]["steps"]
+    stamp = next(s for s in steps if "scripts/stamp_release.py" in s.get("run", ""))
+    collect = next(s for s in steps if "scripts/sign_updater_artifact.py" in s.get("run", ""))
+    assert "inputs.version" in stamp["if"]
+    assert stamp["env"]["RELEASE_VERSION"] == "${{ inputs.version || github.ref_name }}"
+    assert collect["env"]["RELEASE_VERSION"] == stamp["env"]["RELEASE_VERSION"]
+    assert 'version="${RELEASE_VERSION}"' in collect["run"]
