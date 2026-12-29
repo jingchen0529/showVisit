@@ -214,3 +214,17 @@
 ### Notes
 - 范围为 .github/workflows/release.yml、docs/architecture/central-platform-design.md、tests/test_cntc_crawler.py、tests/test_release_workflow.py 及 progress.md。本机 Mac 产物保留在 Git 忽略的 desktop/dist/v1.0.37/。
 - 若要回退流程改动，在 main 上执行 git revert 5941fd4，保留历史验收日志。后台版本状态与 Git 分开管理。
+
+## 2026-12-29 - Task: 固定 Windows/Linux 云端构建、Mac 本机构建与统一后台草稿
+### What was done
+- main 提交 5d17684 将 Release 改为仅 workflow_dispatch，contents 只读。仅构建 Windows x64 和 Linux x64，Actions 产物保留 1 天。移除 GitHub Release、标签触发、GitHub 更新源与 OSS 回退。
+- 在本机运行 .venv/bin/python -m scripts.release_desktop vX.Y.Z，自动触发工作流，独立导出同一提交构建 Apple 芯片 Mac，收齐 5 份文件和 2 份签名，验证后统一上传后台草稿。上线由管理员确认。
+- 经确认，仅重建 qwhd 的 daxi server 容器启用专用上传令牌。令牌保留在服务器与 Mac 用户私有目录。既有数据库容器未重建，既有网站配置未改。
+### Testing
+- 独立 DAXI_DATA_DIR 执行 .venv/bin/python -m pytest -q，944 通过、3 跳过。cargo test --manifest-path desktop/Cargo.toml -q 通过 27 项，cargo build --release --manifest-path desktop/Cargo.toml 通过。bash -n 与 git diff --check 通过。
+- .venv/bin/python -m scripts.release_desktop v1.0.37 --verify-only 通过。GitHub Actions 52547663236 的测试、Linux 和 Windows 均成功，未运行 macOS 云端任务或创建 GitHub Release。Actions 提示若干旧版动作使用 Node 24 兼容运行。
+- 只读挂载新 DMG 启动，后端返回 5d17684、1.0.37、正式域名及已启用授权门禁。Windows 与 Mac 更新包均通过 minisign 和客户端验证逻辑。
+- 临时本地服务和独立 SQLite 实测上传本轮 5 个文件共 1818191786 字节，文件大小、SHA-256 与签名一致，状态 draft，latest.json 返回 404。正式 CI 接口只发空请求，未带令牌 401，正确令牌 422。正式库仍仅有 5941fd4 的 v1.0.37，5 个哈希未变，无新草稿。原网站登录页 200。
+### Notes
+- 文件为 .github/workflows/release.yml、desktop/release.json、scripts/build_macos.sh、scripts/release_desktop.py、scripts/upload_release_to_admin.py、tests/test_release_workflow.py、tests/test_server_releases.py、.env.example、README.md、BUILD.md、docs/architecture/central-platform-design.md 和 progress.md。
+- Git 回滚点 01716e5。回退前注意旧版工作流会恢复标签公开发布。服务器配置备份在 /opt/daxi/before-ci-20261229/，如需停用上传，核对后恢复其中 .env 和 compose.yaml，并在 /opt/daxi 执行 docker compose up -d --no-deps --wait server。
