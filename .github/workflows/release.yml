@@ -31,6 +31,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 5941fd4ef6463cea5b279a7b16b76db22a2d27c0
 
       - name: Install Linux system deps for CPUI Rust tests
         run: |
@@ -74,28 +76,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: windows-x86_64
-            os: windows-latest
-            rust_target: x86_64-pc-windows-msvc
-            bundles: nsis
-          # macOS 同时打 app + dmg：dmg 给客户首次安装，app 打包为 .app.tar.gz + .sig
-          # 供应用内自动更新器使用。
           - label: macos-aarch64
-            os: macos-15
+            os: macos-26
             rust_target: aarch64-apple-darwin
             bundles: app,dmg
-          # Intel Mac（macos-13）暂时下掉：runner 排队风险高，按需再恢复。
-          # - label: macos-x86_64
-          #   os: macos-13
-          #   rust_target: x86_64-apple-darwin
-          #   bundles: app,dmg
-          - label: linux-x86_64
-            os: ubuntu-22.04
-            rust_target: x86_64-unknown-linux-gnu
-            bundles: deb,appimage
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 5941fd4ef6463cea5b279a7b16b76db22a2d27c0
 
       - name: Install Linux system deps
         if: runner.os == 'Linux'
@@ -128,7 +117,7 @@ jobs:
         env:
           DAXI_ADMIN_SERVER_URL: ${{ secrets.DAXI_ADMIN_SERVER_URL }}
           RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
-          BACKEND_BUILD_ID: ${{ github.sha }}
+          BACKEND_BUILD_ID: 5941fd4ef6463cea5b279a7b16b76db22a2d27c0
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail

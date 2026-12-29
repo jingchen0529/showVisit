@@ -184,3 +184,11 @@
 - 复现原样本失败及手动构建版本测试失败，修复后独立 DAXI_DATA_DIR 运行 .venv/bin/python -m pytest -q，940 通过、3 跳过。带正式地址的 cargo test --manifest-path desktop/Cargo.toml -q 为 27 通过。构建步骤 bash -n 及 git diff --check 通过。
 ### Notes
 - 文件为 .github/workflows/release.yml、tests/test_release_workflow.py、tests/test_cntc_crawler.py、docs/architecture/central-platform-design.md 和 progress.md。发布分支基线 774ede0。构建及后台上线另行验收，后台可通过版本发布页撤回。
+
+## 2026-12-29 - Task: 单独补构建 macOS 安装包
+### What was done
+- 仅在补构建分支使用 macos-26，检出 5941fd4 的实际源码并保持该后端构建标识。
+### Testing
+- 原运行 52530572253 两次 macos-15 分配失败。Windows、Linux 已通过并完成后台草稿上传。补构建工作流契约测试 4 项通过。
+### Notes
+- 仅 .github/workflows/release.yml 和 progress.md，专用于本次补构建，不合并到 main。回滚点 5941fd4。
