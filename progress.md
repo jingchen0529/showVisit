@@ -184,3 +184,13 @@
 - 复现原样本失败及手动构建版本测试失败，修复后独立 DAXI_DATA_DIR 运行 .venv/bin/python -m pytest -q，940 通过、3 跳过。带正式地址的 cargo test --manifest-path desktop/Cargo.toml -q 为 27 通过。构建步骤 bash -n 及 git diff --check 通过。
 ### Notes
 - 文件为 .github/workflows/release.yml、tests/test_release_workflow.py、tests/test_cntc_crawler.py、docs/architecture/central-platform-design.md 和 progress.md。发布分支基线 774ede0。构建及后台上线另行验收，后台可通过版本发布页撤回。
+
+## 2026-12-29 - Task: daxi 管理后台发布 v1.0.37
+### What was done
+- GitHub Actions 52530572253 以源码 5941fd4 构建 Windows x64 EXE 与 Linux x64 DEB、AppImage。通过管理员接口上传并发布到 https://daxi.idaolue.com/release/list（版本记录 1），后台来源为“后台手动”。没有创建 GitHub Release 或 v1.0.37 标签。
+### Testing
+- 运行中 Python 与 Rust 验证通过。两个 Actions 压缩包对照 GitHub SHA-256 通过，解包核对三个客户端中的服务地址、更新清单和版本号。使用客户端校验逻辑与内置公钥验证 Windows 签名通过。
+- 后台浏览器登录显示 v1.0.37 线上生效，共 3 个文件。三份服务器文件 SHA-256 与本地一致，公网 Range 请求均返回 206 且首 4096 字节一致。latest.json 返回 Windows 更新地址及对应签名。原 qwhd 站点登录页 200。未在 Windows/Linux 实机安装。
+- macos-15 共 3 次、macos-26 补构建 52537365712 共 1 次均因 GitHub Apple 芯片构建机容量不足在排队阶段取消，两个工作流整体未通过。Mac 文件未发布，未启用强制升级。
+### Notes
+- 本轮仓库仅追加 progress.md。补包应使用源码 5941fd4，核实 Mac 包版本和签名后仅添加缺失文件。需要回滚可在后台版本发布页撤回 v1.0.37，这是本站首版，撤回后无生效版本。
