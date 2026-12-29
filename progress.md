@@ -194,3 +194,23 @@
 - macos-15 共 3 次、macos-26 补构建 52537365712 共 1 次均因 GitHub Apple 芯片构建机容量不足在排队阶段取消，两个工作流整体未通过。Mac 文件未发布，未启用强制升级。
 ### Notes
 - 本轮仓库仅追加 progress.md。补包应使用源码 5941fd4，核实 Mac 包版本和签名后仅添加缺失文件。需要回滚可在后台版本发布页撤回 v1.0.37，这是本站首版，撤回后无生效版本。
+
+## 2026-12-29 - Task: 本机补齐 v1.0.37 Apple 芯片 Mac 安装包和更新包
+### What was done
+- 从同版源码 5941fd4 独立导出，写入版本、构建号与 https://daxi.idaolue.com。用本机 arm64 PyInstaller、Rust 和 cargo-packager 0.11.8 构建，保留 Chromium 和 Python 依赖的符号链接，为应用做本地临时签名，用项目原有密钥签署更新包。
+- 仅在 daxi 管理后台版本 1 追加 DMG（产物 4）和带签名的 app.tar.gz（产物 5），更新下载说明。没有创建 GitHub Release。
+### Testing
+- hdiutil verify、codesign --verify --strict、minisign 及客户端自身签名校验通过。只读挂载 DMG 并以独立 DAXI_DATA_DIR 启动应用，确认随包后端 1.0.37、构建号 5941fd4、正式服务地址和授权门禁。未使用客户密钥激活，未验证 Apple 公证或跨版本自动安装。
+- 服务器 sha256sum 与本地一致，Windows/Linux 三个原文件哈希未变。两个新文件公网 Range 请求均返回 206，首段内容相同。后台页面显示 5 个文件，latest.json 包含 darwin-aarch64 和 windows-x86_64。
+### Notes
+- 本次补包仓库只追加 progress.md。钥匙串未发现 Developer ID 签名身份，未做 Apple 公证。回滚时可在版本管理页面仅移除产物 4、5 并恢复原下载说明，保留 Windows/Linux 文件。
+
+## 2026-12-29 - Task: 合并常规发布流程修复到 main
+### What was done
+- 以 774ede0 为基线快进合并 release/daxi-v1.0.37 至 4739205，保留手动版本输入、打包权限修复和测试时间固定。未合入临时 macOS 补构建分支，未推送发布标签。
+### Testing
+- 独立 DAXI_DATA_DIR 下 .venv/bin/python -m pytest -q 为 940 通过、3 跳过。设置 DAXI_BUNDLED_SERVER_URL 后 cargo test --manifest-path desktop/Cargo.toml -q 通过 27 项，cargo build --release --manifest-path desktop/Cargo.toml 成功。
+- 核对工作流三平台矩阵、无固定构建提交，构建 Bash 步骤通过 bash -n。git diff --check 通过。
+### Notes
+- 范围为 .github/workflows/release.yml、docs/architecture/central-platform-design.md、tests/test_cntc_crawler.py、tests/test_release_workflow.py 及 progress.md。本机 Mac 产物保留在 Git 忽略的 desktop/dist/v1.0.37/。
+- 若要回退流程改动，在 main 上执行 git revert 5941fd4，保留历史验收日志。后台版本状态与 Git 分开管理。
