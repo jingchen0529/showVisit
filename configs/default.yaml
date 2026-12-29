@@ -71,6 +71,11 @@ crawl:
 pipeline:
   dedupe: true
   drop_invalid: true
+cloud:
+  # 未完成授权激活前，桌面端所有业务接口均不可访问。
+  require_license: true
+  server_url: ''
+  timeout_seconds: 30.0
 sources:
   damai:
     base_url: https://www.damai.cn

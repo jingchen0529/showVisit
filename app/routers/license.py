@@ -14,6 +14,7 @@ from app.services.local_migration import (
     inspect_local_sqlite,
     migrate_local_sqlite_to_cloud,
 )
+from app.services.remote_config import sync_remote_captcha_config
 
 router = APIRouter(prefix="/api/license", tags=["license"])
 
@@ -43,11 +44,16 @@ def activate_desktop_license(body: ActivateDesktopLicenseRequest) -> dict[str, A
         hardware_source=local_dev.hardware_source,
     )
     try:
-        return get_license_client().activate(
+        result = get_license_client().activate(
             server_url=body.server_url,
             license_key=body.license_key,
             device=dev,
         )
+        try:
+            sync_remote_captcha_config()
+        except Exception as exc:
+            result["config_sync_error"] = str(exc)
+        return result
     except LicenseLockedError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
@@ -60,6 +66,10 @@ def verify_desktop_license() -> dict[str, Any]:
             status_code=403,
             detail=status.get("last_error") or "桌面端强联网授权校验未通过",
         )
+    try:
+        sync_remote_captcha_config()
+    except Exception as exc:
+        status["config_sync_error"] = str(exc)
     return status
 
 

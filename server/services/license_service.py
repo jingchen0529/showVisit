@@ -25,6 +25,7 @@ from server.security import (
     mask_license_key,
     normalize_license_key,
 )
+from server.services import release_service
 
 
 def to_naive_utc(value: datetime | str | None) -> datetime | None:
@@ -286,6 +287,21 @@ def activate_license(
         db.commit()
         raise HTTPException(status_code=403, detail="该密钥已过有效期")
 
+    ver_ok, ver_msg = release_service.check_client_version_allowed(db, app_version)
+    if not ver_ok:
+        db.add(
+            LicenseEvent(
+                license_id=lic.id,
+                event_type="reject_outdated_version",
+                device_fingerprint=fp,
+                device_name=device_name[:200],
+                ip=ip,
+                message=f"版本过低拦截（上报版本 {app_version.strip()}）：{ver_msg}",
+            )
+        )
+        db.commit()
+        raise HTTPException(status_code=403, detail=ver_msg)
+
     if lic.bound_device_fingerprint is None:
         # 首次激活：永久绑定本机硬件指纹
         lic.bound_device_fingerprint = fp
@@ -396,6 +412,23 @@ def verify_license(
         raise HTTPException(
             status_code=403, detail="该密钥已永久绑定其他设备，当前设备无权使用"
         )
+
+    ver_ok, ver_msg = release_service.check_client_version_allowed(db, app_version)
+    if not ver_ok:
+        if app_version.strip():
+            lic.bound_app_version = app_version.strip()[:64]
+        db.add(
+            LicenseEvent(
+                license_id=lic.id,
+                event_type="reject_outdated_version",
+                device_fingerprint=fp,
+                device_name=lic.bound_device_name,
+                ip=ip,
+                message=f"在线校验拦截过旧版本（{app_version.strip()}）：{ver_msg}",
+            )
+        )
+        db.commit()
+        raise HTTPException(status_code=403, detail=ver_msg)
 
     if app_version.strip():
         lic.bound_app_version = app_version.strip()[:64]

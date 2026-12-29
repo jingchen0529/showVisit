@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -326,4 +327,86 @@ class CloudCrawlRun(Base):
     payload: Mapped[dict[str, Any]] = mapped_column(JsonType, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=utc_now, index=True
+    )
+
+
+# ---------------------------------------------------------------------------
+# 5. 客户端版本发布管理（本地存储安装包 + latest.json + 最低版本策略）
+# ---------------------------------------------------------------------------
+
+
+class AppRelease(Base):
+    __tablename__ = "app_releases"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    version: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    tag: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # draft | published | archived | yanked
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", index=True)
+    is_prerelease: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # github_actions | manual
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
+    commit_sha: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    published_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    assets: Mapped[list["ReleaseAsset"]] = relationship(
+        back_populates="release",
+        cascade="all, delete-orphan",
+        order_by="ReleaseAsset.id.asc()",
+    )
+
+
+class ReleaseAsset(Base):
+    __tablename__ = "release_assets"
+    __table_args__ = (
+        UniqueConstraint("release_id", "file_name", name="uq_release_assets_release_filename"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    release_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("app_releases.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # darwin-aarch64 | darwin-x86_64 | windows-x86_64 | linux-x86_64 | other
+    platform: Mapped[str] = mapped_column(String(32), nullable=False, default="other", index=True)
+    # installer | updater
+    asset_kind: Mapped[str] = mapped_column(String(20), nullable=False, default="installer", index=True)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    storage_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    content_type: Mapped[str] = mapped_column(
+        String(120), nullable=False, default="application/octet-stream"
+    )
+    file_size: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    signature: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    download_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    release: Mapped["AppRelease"] = relationship(back_populates="assets")
+
+
+class SystemSetting(Base):
+    __tablename__ = "system_settings"
+
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    value_json: Mapped[dict[str, Any]] = mapped_column(JsonType, nullable=False, default=dict)
+    updated_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utc_now, onupdate=utc_now
     )

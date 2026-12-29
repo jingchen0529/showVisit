@@ -14,14 +14,19 @@ from server.db import get_db_manager
 from server.responses import vben_error
 from server.routers import (
     admin_auth,
+    admin_captcha,
     admin_cities,
     admin_dashboard,
     admin_licenses,
     admin_platforms,
+    admin_releases,
+    admin_settings,
     admin_shows,
     admin_system,
     client_data,
+    client_config,
     client_license,
+    releases_public,
 )
 
 
@@ -69,14 +74,19 @@ def create_app() -> FastAPI:
         return {"status": "ok", "service": "daxi-central-server"}
 
     app.include_router(admin_auth.router)
+    app.include_router(admin_captcha.router)
     app.include_router(admin_dashboard.router)
     app.include_router(admin_system.router)
     app.include_router(admin_licenses.router)
     app.include_router(admin_platforms.router)
+    app.include_router(admin_releases.router)
+    app.include_router(admin_settings.router)
     app.include_router(admin_shows.router)
     app.include_router(admin_cities.router)
+    app.include_router(releases_public.router)
     app.include_router(client_license.router)
     app.include_router(client_data.router)
+    app.include_router(client_config.router)
     return app
 
 

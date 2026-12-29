@@ -1,4 +1,4 @@
-"""初始化种子数据：默认超级管理员、RBAC 角色/菜单树与全部 13 个平台/城市/分类主数据。"""
+"""初始化种子数据：默认超级管理员、RBAC 角色/菜单树与平台/城市/分类主数据。"""
 
 from __future__ import annotations
 
@@ -109,6 +109,38 @@ _MENU_SEED: list[dict] = [
     },
     {
         "type": "catalog",
+        "name": "ReleaseCenter",
+        "title": "版本发布",
+        "path": "/release",
+        "component": "BasicLayout",
+        "redirect": "/release/list",
+        "icon": "lucide:package-check",
+        "auth_code": "release:manage",
+        "sort_order": 3,
+        "meta_json": {"hideChildrenInMenu": True},
+        "children": [
+            {
+                "type": "menu",
+                "name": "ReleaseList",
+                "title": "版本发布",
+                "path": "/release/list",
+                "component": "/release/list/index",
+                "icon": "lucide:rocket",
+                "auth_code": "release:list",
+                "sort_order": 1,
+                "children": [
+                    {"type": "button", "name": "ReleaseCreate", "title": "新建版本草稿", "auth_code": "release:create", "sort_order": 1},
+                    {"type": "button", "name": "ReleaseEdit", "title": "编辑版本说明", "auth_code": "release:edit", "sort_order": 2},
+                    {"type": "button", "name": "ReleaseUpload", "title": "上传安装包", "auth_code": "release:upload", "sort_order": 3},
+                    {"type": "button", "name": "ReleasePublish", "title": "发布与回滚版本", "auth_code": "release:publish", "sort_order": 4},
+                    {"type": "button", "name": "ReleaseDelete", "title": "删除版本与清理包", "auth_code": "release:delete", "sort_order": 5},
+                    {"type": "button", "name": "ReleasePolicy", "title": "配置最低版本门禁", "auth_code": "release:policy", "sort_order": 6},
+                ],
+            },
+        ],
+    },
+    {
+        "type": "catalog",
         "name": "LicenseCenter",
         "title": "授权管理",
         "path": "/license",
@@ -203,6 +235,16 @@ _MENU_SEED: list[dict] = [
                 "auth_code": "system:audit:list",
                 "sort_order": 4,
             },
+            {
+                "type": "menu",
+                "name": "SystemCaptcha",
+                "title": "系统配置",
+                "path": "/system/captcha",
+                "component": "/system/captcha/index",
+                "icon": "lucide:badge-check",
+                "auth_code": "system:captcha:manage",
+                "sort_order": 5,
+            },
         ],
     },
 ]
@@ -220,6 +262,7 @@ _LEGACY_MENU_TITLES: dict[str, set[str]] = {
     "SystemUser": {"管理员管理"},
     "SystemRole": {"角色与权限管理"},
     "SystemAudit": {"操作审计日志"},
+    "SystemCaptcha": {"大麦打码"},
 }
 
 
@@ -289,7 +332,7 @@ def seed_rbac(db: Session) -> None:
                 role.menus = [
                     m
                     for m in all_menus
-                    if m.auth_code.startswith(("dashboard:", "ticket:", "license:"))
+                    if m.auth_code.startswith(("dashboard:", "ticket:", "license:", "release:"))
                 ]
             elif code == "viewer":
                 role.menus = [

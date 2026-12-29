@@ -1,0 +1,177 @@
+## 2026-12-29 - Task: 统一管理后台侧栏与内容区配色
+### What was done
+- 将管理后台侧栏背景和边框改为复用右侧内容区的主题变量。
+- 将侧栏菜单切换为浅色主题，并同步品牌标题和副标题文字颜色。
+### Testing
+- `./node_modules/.bin/tsc --noEmit` 通过。
+- `./node_modules/.bin/vite build` 通过，构建仅提示现有大分包体积警告。
+- 已在运行中的管理后台热更新页面中目视确认侧栏与右侧主背景一致。
+### Notes
+- 改动文件为 `admin-web/src/styles/global.css` 和 `admin-web/src/layouts/AdminLayout.tsx`。
+- 回滚方式是将上述两个文件恢复到本任务前版本，恢复 `.admin-shell-sider` 的深色变量、`.ant-menu-dark` 选择器、品牌文字颜色以及 `Menu` 的 `theme="dark"`。
+
+## 2026-12-29 - Task: 平铺后台菜单并下发大麦打码配置
+### What was done
+- 管理端将动态菜单中的页面叶子统一平铺到一级侧栏，保留父级面包屑和原有权限树。
+- 新增后台 `/system/captcha` 配置页和接口，支持服务商、账号、密码、API Key、Soft ID、自动/人工、回退策略和水果滑块参数。密码和 API Key 在中央服务端加密保存，后台查询只返回配置状态。
+- 新增授权客户端配置接口。桌面端在启动、授权校验和开始采集前同步中央配置，云端模式以中央配置为准，本地模式继续无需激活。
+- 桌面端设置读取也会刷新已激活设备的中央打码缓存，后台保存后重新打开设置页即可看到最新状态。
+- 新增 `cryptography` 运行依赖和配置加密密钥设置项。
+### Testing
+- `./.venv/bin/python -m pytest tests/test_remote_config.py tests/test_server_platform.py -q` 通过，7 passed。
+- 临时 TestClient 验证管理端默认配置、加密保存、未授权客户端拒绝和已绑定客户端解密读取均通过。
+- `admin-web` 执行 `./node_modules/.bin/tsc --noEmit` 和 `./node_modules/.bin/vite build` 通过，构建仅保留现有大分包体积警告。
+- 全量 `./.venv/bin/python -m pytest -q` 为 902 passed、3 skipped、1 failed。失败是既有 `tests/test_cntc_crawler.py::test_shared_lifecycle_persists_every_complete_project` 的时间敏感夹具，夹具项目日期早于当前上海日期，被现有过期过滤逻辑排除，本次改动未触及该采集器。
+### Notes
+- 改动文件包括 `admin-web/src/layouts/AdminLayout.tsx`、`admin-web/src/api/system.ts`、`admin-web/src/pages/system/CaptchaPage.tsx`、`admin-web/src/router/AppRouter.tsx`、`app/services/remote_config.py`、`app/main.py`、`app/routers/license.py`、`app/routers/crawl.py`、`app/routers/settings.py`、`server/routers/admin_captcha.py`、`server/routers/client_config.py`、`server/services/captcha_config_service.py`、`server/seed.py`、`server/config.py`、`pyproject.toml`、`server/Dockerfile` 和本文件。
+- 回滚方式是恢复上述本任务文件，并移除 `captcha.damai` 配置记录。生产环境回滚前应先保留中央数据库备份，桌面端会继续使用上一次本地缓存配置。
+
+## 2026-12-29 - Task: 桌面端大麦打码配置只读化
+### What was done
+- 桌面端设置页将冰拓账号、密码、水果滑块类型和自动/人工模式改为只读展示，并提示配置来源是中央后台。
+- 桌面端不再请求本地明文密码接口，也不再向本地设置接口提交打码账号、密码或策略字段。主题和代理仍可单独保存。
+- 云端模式下本地设置接口拒绝打码字段写入，修改主题或代理时跳过打码配置写入，避免覆盖中央下发缓存。
+### Testing
+- `cargo test --manifest-path desktop/Cargo.toml` 通过，25 passed。
+- `cargo build --manifest-path desktop/Cargo.toml` 通过。
+- `./.venv/bin/python -m pytest tests/test_settings.py tests/test_remote_config.py tests/test_server_captcha_config.py tests/test_server_platform.py -q` 通过，38 passed。
+- 本地运行中的桌面进程已与 `127.0.0.1:8756` 建立连接。原生窗口自动化在当前环境超时，未完成截图级视觉验收。
+### Notes
+- 改动文件包括 `desktop/src/views/settings_view.rs`、`desktop/src/app.rs`、`desktop/src/events.rs`、`desktop/src/api.rs`、`desktop/src/models.rs`、`app/routers/settings.py`、`tests/test_settings.py` 和本文件。
+- 回滚方式是恢复上述桌面端与设置接口文件。回滚后桌面端会重新显示本地打码编辑控件，云端模式下的本地写入保护也会恢复到改动前状态。
+
+## 2026-12-29 - Task: 统一系统配置页面与大麦打码配置
+### What was done
+- 将后台入口标题统一为“系统配置”，保留 `/system/captcha` 旧路径，并增加 `/system/settings` 前端兼容路由。
+- 将大麦打码作为系统配置中的独立分组，改为摘要状态、服务连接、识别策略和单一保存入口，减少大面积提示和字段堆叠。
+- 新增 `/api/admin/system/settings` 分组接口，继续复用 `system_settings` 表的 `captcha.damai` 记录和敏感字段加密逻辑，不回显密码与 API Key。旧的大麦打码接口继续保留兼容。
+### Testing
+- `./.venv/bin/python -m pytest tests/test_server_system_settings.py tests/test_server_captcha_config.py tests/test_server_platform.py tests/test_settings.py -q` 通过，37 passed。
+- `cd admin-web && ./node_modules/.bin/tsc --noEmit` 通过。
+- `cd admin-web && ./node_modules/.bin/vite build` 通过，构建仅提示现有大分包体积警告。
+- 重启本地中央后台后，`GET /api/admin/system/settings` 返回 `captcha` 分组，后台菜单显示“系统配置”。
+### Notes
+- 改动文件包括 `admin-web/src/pages/system/CaptchaPage.tsx`、`admin-web/src/styles/global.css`、`admin-web/src/api/system.ts`、`admin-web/src/router/AppRouter.tsx`、`admin-web/src/utils/labels.ts`、`server/routers/admin_settings.py`、`server/main.py`、`server/seed.py`、`tests/test_server_system_settings.py`、`docs/architecture/central-platform-design.md` 和本文件。
+- 旧 `/api/admin/system/captcha` 接口和 `/system/captcha` 页面路径保留，便于已有书签和客户端兼容。回滚时恢复上述文件，并停止使用 `/api/admin/system/settings` 入口即可，现有 `captcha.damai` 数据无需迁移。
+
+## 2026-12-29 - Task: 强制桌面端密钥激活门禁
+### What was done
+- 桌面端授权配置默认开启强制门禁。未激活前只允许健康检查、授权状态、激活和在线复检接口，其余本地 API 统一返回 `403 LICENSE_REQUIRED`。
+- 桌面端启动后先检查授权状态，未确认 `unlocked=true` 前不加载采集、查询、设置、迁移和更新数据，并停留在授权解锁页面。激活或在线复检成功后才加载完整工作区。
+- 本地运行配置和随包模板均写入 `cloud.require_license: true`。测试夹具使用显式本地模式覆盖，仅用于保持历史业务单测的独立性，不影响实际运行配置。
+### Testing
+- `./.venv/bin/python -m pytest tests/test_license_required_default.py tests/test_server_platform.py tests/test_settings.py tests/test_remote_config.py -q` 通过，46 passed。
+- `./.venv/bin/python -m pytest -q` 通过 915 项、跳过 3 项。唯一失败是既有时间敏感夹具 `tests/test_cntc_crawler.py::test_shared_lifecycle_persists_every_complete_project`，与本次授权门禁无关。
+- `cargo test --manifest-path desktop/Cargo.toml` 通过，27 passed。
+- `DAXI_BUNDLED_SERVER_URL=https://platform.example.test cargo test --manifest-path desktop/Cargo.toml config::tests::bundled_server_url_matches_compiled_configuration -q` 通过，1 passed。
+- `DAXI_BUNDLED_SERVER_URL=https://platform.example.test cargo build --release --manifest-path desktop/Cargo.toml` 通过，且 release 二进制中可检索到该编译地址。
+- 重启本地后端时注入 `DAXI_SERVER_URL=http://127.0.0.1:8800 DAXI_REQUIRE_LICENSE=true`，实测授权状态为 `required=true, cloud_enabled=true, unlocked=false`，业务接口仍返回 `403 LICENSE_REQUIRED`；中央健康检查和管理后台页面均为 200。
+- `cargo build --manifest-path desktop/Cargo.toml` 通过。
+- 实际运行验证：`/api/license/status` 返回 `required=true, unlocked=false`，`/api/shows`、`/api/meta`、`/api/settings`、`/api/license/local-data` 返回 403 `LICENSE_REQUIRED`，`/api/health` 返回 200。中央后台 8800、管理后台 5173、本地后端 8756 和桌面端进程均已重启。
+### Notes
+- 改动文件包括 `app/core/config.py`、`app/main.py`、`configs/default.yaml`、`data/configs/default.yaml`、`desktop/src/app.rs`、`tests/test_license_required_default.py`、`tests/test_server_platform.py`、`tests/conftest.py`、`.env.example`、`docs/architecture/central-platform-design.md` 和本文件。
+- 回滚方式是恢复上述授权门禁文件，并将运行配置中的 `cloud.require_license` 改回 `false`。回滚后未配置中央服务器时会恢复本地免密模式，生产回滚前应先确认这符合授权要求。
+
+## 2026-12-29 - Task: 打包内置中央平台地址
+### What was done
+- 桌面端通过编译变量 `DAXI_BUNDLED_SERVER_URL` 内置中央平台地址，激活页移除可编辑的服务器地址输入，只保留授权密钥输入。
+- 随包 Python 后端启动时强制接收同一地址并开启授权门禁，用户数据目录中残留的旧 `DAXI_SERVER_URL` 或配置不会覆盖当前发布地址。
+- GitHub Actions 正式打包复用现有 `DAXI_ADMIN_SERVER_URL` Secret 注入平台地址，并在缺少 HTTPS 地址时直接阻止生成安装包。源码开发未注入时回落 `http://127.0.0.1:8800`。
+### Testing
+- `cargo test --manifest-path desktop/Cargo.toml` 通过，26 passed。
+- `./.venv/bin/python -m pytest tests/test_release_workflow.py -q` 通过，3 passed。
+- 未硬编码仓库中不存在的正式域名，正式包需要现有发布 Secret 提供实际地址。
+### Notes
+- 改动文件包括 `desktop/src/config.rs`、`desktop/build.rs`、`desktop/src/backend.rs`、`desktop/src/views/license_unlock.rs`、`.github/workflows/release.yml`、`.env.example`、`docs/architecture/central-platform-design.md` 和 `tests/test_release_workflow.py`。
+- 回滚方式是恢复这些文件，或移除发布步骤的 `DAXI_BUNDLED_SERVER_URL` 注入并恢复激活页的地址输入。回滚后桌面端将重新依赖用户填写或本地持久化的服务器地址。
+
+## 2026-12-29 - Task: 安装 Wireshark 并接入开心麻花公开演出源
+### What was done
+- 从 `/Users/zhangyang/Downloads/29122026_Wireshark 5.0.1.dmg` 安装 Wireshark 5.0.1 到 `/Applications/Wireshark.app`，安装并验证 `Install ChmodBPF.pkg`，当前用户已加入 `access_bpf`，`dumpcap -D` 可以枚举抓包接口。
+- 在授权接口上完成一次抓包。微信小程序流量主要位于加密的 `/mmtls/` 通道，未解密、未复用登录态或票务请求；从同一运行中确认了官方公开 H5 的城市、剧目、详情和票档接口。
+- 新增 `mahua` 来源和匿名 HTTP 采集器，读取 `http://h5.kaixinguopiao.com` 的城市、剧目、场次、票档和售罄状态，支持北京、上海以及首页动态城市。采集器不登录、不下单、不支付、不锁座，并且不保存上游无关的手机号字段。
+- 接入后端注册表、来源元数据、城市同步、配置模板、桌面来源目录、管理后台标签和公开来源文档，加入脱敏夹具与适配器回归测试。
+### Testing
+- `./.venv/bin/python -m pytest tests/test_mahua_crawler.py tests/test_public_integration.py tests/test_public_http.py tests/test_meta_api.py -q`：52 passed。
+- `./.venv/bin/python -m pytest -q`：919 passed、3 skipped、1 failed。失败是既有时间敏感夹具 `tests/test_cntc_crawler.py::test_shared_lifecycle_persists_every_complete_project`，其 2026-12-26 演出已相对当前日期 2026-12-29 过期，与本次开心麻花改动无关。
+- `cargo test --manifest-path desktop/Cargo.toml`：26 passed。
+- `cd admin-web && ./node_modules/.bin/tsc --noEmit`：通过。
+- 公开接口冒烟：`/home` 返回 32 个城市，北京列表返回《出马》，详情返回 7 场，首场票档接口返回 8 个票档和 1030 条票记录。
+- `cargo fmt --check` 未通过仓库已有的大量格式差异，未执行全量格式化，避免触碰无关改动。
+### Notes
+- 改动文件包括 `app/models/enums.py`、`app/core/source_catalog.py`、`app/core/config.py`、`app/core/platform_meta.py`、`app/core/cities.py`、`app/crawlers/registry.py`、`app/crawlers/mahua/`、`app/services/meta_sync.py`、`configs/default.yaml`、`desktop/src/domain/source_catalog.rs`、`admin-web/src/utils/labels.ts`、`tests/test_mahua_crawler.py`、`tests/fixtures/public_sources/mahua/`、相关公开来源测试、`docs/public-ticket-sources.md` 和本文件。原有工作区改动未清理或覆盖。
+- 公开 H5 当前 HTTPS 证书过期并重定向到 HTTP，配置暂按已验证的 HTTP 入口运行。官方恢复有效证书后，应先验证重定向和接口，再把 `sources.mahua.base_url` 切回 HTTPS。
+- 回滚时仅反向应用本任务的新增 `mahua` 差异，删除 `app/crawlers/mahua/`、`tests/test_mahua_crawler.py` 和 `tests/fixtures/public_sources/mahua/`，并从同名配置、目录、文档和测试文件移除对应行。不要对这些与既有工作共存的文件执行整文件 `git restore`。
+
+## 2026-12-29 - Task: 验证开心麻花系统端到端采集
+### What was done
+- 使用 CLI 通过注册表、统一编排和 JSON 后端执行 `mahua` 北京「出马」公开采集，验证不是只调用适配器单元代码。
+### Testing
+- `DAXI_DATA_DIR=<临时目录> ./.venv/bin/python -m app.cli crawl -s mahua -c 北京 -k 出马 -p 1 --backend json --no-enrich-detail`：真实公开接口返回 2 个项目，`by_source={'mahua': 2}`，`errors=0`。临时数据目录已删除。
+### Notes
+- 本次只读公开列表并关闭详情补全，避免在验收时重复请求所有场次；详情和票档已由上一轮公开接口冒烟及适配器测试覆盖。
+
+## 2026-12-29 - Task: 兼容平台排序元数据的本地 SQLite 迁移
+### What was done
+- 为本地 `platforms` 主表补充 `sort_order` 字段，并在旧数据库缺列时自动迁移。
+- 平台种子写入顺序同时落入 `sort_order`。旧表升级时按现有平台代码回填默认顺序，已有带排序字段的用户值继续保留。
+- 增加旧平台表迁移回归测试，覆盖缺列数据库的启动路径。
+### Testing
+- `./.venv/bin/python -m pytest tests/test_cities.py tests/test_admin_platforms.py tests/test_server_platform.py tests/test_meta_api.py tests/test_public_integration.py -q`：53 passed。
+### Notes
+- 改动文件为 `app/core/cities.py`、`tests/test_cities.py` 和本文件。
+- 回滚方式是恢复上述两个代码文件。回滚后本地元数据仓储查询需同步移除 `platforms.sort_order` 字段读取，旧数据库中的新增字段可保留且不影响旧代码。
+
+## 2026-12-29 - Task: 后台平台维护与桌面端元数据收口
+### What was done
+- 新增中央后台平台独立维护接口与权限菜单，支持平台名称、接口地址、启停状态和排序编辑，并返回城市数量、启用数量与最近同步时间。
+- 管理端新增 `/ticket/platforms` 平台表格，每个平台行提供“同步城市”按钮。城市维护页移除重复的平台卡片同步入口，改为按所属平台筛选城市。
+- 本地与云端 `/meta` 均下发平台名称、排序、城市和分类。桌面端的平台选项、城市列表和演出筛选从后台元数据生成，移除桌面端本地城市同步任务、重试入口和城市维护设置页。
+- 桌面端继续内部使用编译时内置中央地址完成授权激活，移除用户界面中的中央服务器地址展示。
+### Testing
+- `./.venv/bin/python -m pytest tests/test_cities.py tests/test_admin_platforms.py tests/test_server_platform.py tests/test_meta_api.py tests/test_public_integration.py -q`：53 passed。
+- `cargo test --manifest-path desktop/Cargo.toml -q`：27 passed。
+- `cd admin-web && ./node_modules/.bin/tsc --noEmit`：通过。
+- `git diff --check`：通过。
+### Notes
+- 改动文件包括 `app/core/cities.py`、`app/repositories/meta_repo.py`、`app/repositories/remote_meta_repo.py`、`app/routers/meta.py`、`desktop/src/api.rs`、`desktop/src/app.rs`、`desktop/src/domain/crawl_logic.rs`、`desktop/src/domain/source_catalog.rs`、`desktop/src/events.rs`、`desktop/src/models.rs`、`desktop/src/views/crawl_view.rs`、`desktop/src/views/license_unlock.rs`、`desktop/src/views/settings_view.rs`、`desktop/src/views/shows_view.rs`、`server/main.py`、`server/seed.py`、`server/services/meta_service.py`、`server/routers/admin_platforms.py`、`admin-web/src/api/platforms.ts`、`admin-web/src/pages/ticket/PlatformsPage.tsx`、`admin-web/src/pages/ticket/CitiesPage.tsx`、`admin-web/src/router/AppRouter.tsx`、`admin-web/src/utils/labels.ts`、相关测试文件和本文件。工作区中其他既有未提交改动未清理或覆盖。
+- 回滚时反向应用本轮平台接口、管理端页面、桌面元数据改动及对应测试。旧 SQLite 的 `sort_order` 字段可保留，不影响回滚后的旧代码。
+
+## 2026-12-29 - Task: 平台元数据收口复核
+### What was done
+- 删除桌面端未再使用的动态城市同步状态与元数据同步响应模型，保留后端同步接口供平台后台调用。
+- 更新架构文档与主数据注释，明确平台维护和城市同步入口归属中央后台。
+### Testing
+- `cargo test --manifest-path desktop/Cargo.toml -q`：27 passed。
+- `cd admin-web && ./node_modules/.bin/vite build`：构建通过，仅有现有大分包体积提示。
+### Notes
+- 改动文件为 `desktop/src/models.rs`、`desktop/src/api.rs`、`desktop/src/domain/source_catalog.rs`、`desktop/src/views/crawl_view.rs`、`app/core/cities.py`、`app/core/platform_meta.py`、`docs/architecture/central-platform-design.md` 和本文件。回滚时恢复这些文件对应的本轮差异即可。
+
+## 2026-12-29 - Task: 接入爱乐汇与通明湖中演大剧院小程序来源
+### What was done
+- 新增爱乐汇公开购票通采集器，读取匿名列表、项目详情、场次、票档和购票说明，兼容上游异常响应头，不登录、不下单、不支付、不锁座。
+- 新增通明湖中演大剧院 CYY/中演票+匿名采集器，按固定场馆 ID 过滤项目，读取详情、场次、动态售卖状态、票档和图片。动态场次接口失败时保留静态场次并标记该场次不完整。
+- 接入 Python 枚举、注册表、配置、来源目录、桌面端来源目录、管理端标签、CLI 帮助、元数据与公开来源文档。
+- 将用户提供的中国儿艺深链、天桥艺术中心小程序名称以及带【】的爱乐汇、通明湖原文映射到已有来源或新来源，加入脱敏夹具与回归测试。
+### Testing
+- `./.venv/bin/python -m pytest tests/test_ailehui_crawler.py tests/test_tongminghu_crawler.py tests/test_public_integration.py tests/test_public_http.py tests/test_meta_api.py tests/test_task_log_translation.py tests/test_router_sources.py tests/test_cities.py -q`：129 passed，1 warning。
+- `./.venv/bin/python -m pytest -q`：938 passed、3 skipped、1 failed。唯一失败为既有的 `tests/test_cntc_crawler.py::test_shared_lifecycle_persists_every_complete_project`，当前时间敏感夹具预期 6 项但返回 0 项，与本轮新增来源无关。
+- `cargo test --manifest-path desktop/Cargo.toml -q`：27 passed。
+- `cd admin-web && ./node_modules/.bin/tsc --noEmit`：通过。
+- `git diff --check`：通过。
+- 真实匿名接口冒烟：爱乐汇北京关键词列表 4 项，首项详情 3 场且票档完整；通明湖北京列表 4 项，首项详情 1 场且票档完整。
+### Notes
+- 本轮改动文件包括 `app/crawlers/ailehui/`、`app/crawlers/tongminghu/`、`tests/test_ailehui_crawler.py`、`tests/test_tongminghu_crawler.py`、对应 `tests/fixtures/public_sources/`，以及 `app/models/enums.py`、`app/core/source_catalog.py`、`app/core/config.py`、`app/crawlers/registry.py`、`app/cli.py`、`configs/default.yaml`、`desktop/src/domain/source_catalog.rs`、`admin-web/src/utils/labels.ts`、`docs/public-ticket-sources.md` 和相关测试文件。
+- 本轮未把微信登录态或小程序内部协议写入采集器，爱乐汇和通明湖采用已验证的匿名公开接口。回滚时只反向移除上述新增来源和对应目录、配置、目录登记、文档及测试行，不要整文件恢复，以免覆盖工作区中其他未提交改动。
+
+## 2026-12-29 - Task: 汇总 main 工作区改动并检查 qwhd 部署条件
+### What was done
+- 汇总当前工作区中央配置、版本管理、桌面激活、发布流程与旧版管理前端移除等已有变更。未纳入本机工具状态、构建缓存和截图。
+- 通过 SSH 只读核对 qwhd。现有 Nginx 服务 qwhd.idaolue.com，未安装 Docker，未发现 PostgreSQL 服务，未执行部署。
+### Testing
+- 独立 DAXI_DATA_DIR 下运行 .venv/bin/python -m pytest -q，937 通过、4 跳过、1 失败。tests/test_cntc_crawler.py::test_shared_lifecycle_persists_every_complete_project 在 63edf84 独立归档中同样返回 0 项，预期 6 项。
+- 服务端、发布、授权及配置相关 pytest 子集 54 通过、1 跳过。临时 SQLite 执行 alembic upgrade head，TestClient 请求 /api/health 返回 200。未验证生产 PostgreSQL。
+- cargo test --manifest-path desktop/Cargo.toml -q 通过 27 项，cargo build --release --manifest-path desktop/Cargo.toml 成功。admin-web 下 tsc --noEmit 与 vite build 通过。git diff --cached --check 通过。
+### Notes
+- 文件范围包括 .env.example、.github/workflows/release.yml、admin-web/、app/、configs/、desktop/、docker-compose.yml、alembic.ini、pyproject.toml、scripts/upload_release_to_admin.py、server/、tests/、docs/architecture/central-platform-design.md 和 progress.md。
+- 本次汇总前本地回滚点为 63edf84，推送前远端回滚点为 e9effac。共享分支需要撤销时使用 git revert 指定汇总提交。

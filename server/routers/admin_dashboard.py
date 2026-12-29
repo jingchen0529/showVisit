@@ -20,6 +20,7 @@ from server.models import (
     LicenseKey,
 )
 from server.responses import vben_ok
+from server.services import release_service
 
 router = APIRouter(prefix="/api/admin/dashboard", tags=["admin-dashboard"])
 
@@ -150,6 +151,7 @@ def dashboard_overview(
                 "citiesTotal": cities_total,
                 "citiesEnabled": cities_enabled,
             },
+            "releases": release_service.release_overview_summary(db),
             "recentRuns": [
                 {
                     "id": r.id,

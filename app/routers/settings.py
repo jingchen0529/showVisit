@@ -186,9 +186,30 @@ def _save_settings(settings: SettingsData) -> None:
         )
 
 
+def _sync_remote_config_for_read() -> None:
+    """读取桌面设置前刷新已激活设备的中央打码配置。"""
+
+    try:
+        from app.services.remote_config import sync_remote_captcha_config
+
+        sync_remote_captcha_config()
+    except Exception:
+        # 设置页仍可查看上一次本地缓存，采集开始前会再次严格同步。
+        pass
+
+
+def _captcha_is_cloud_managed() -> bool:
+    """判断大麦打码配置是否已经切换为中央后台托管。"""
+
+    from app.services.license_client import get_license_client
+
+    return get_license_client().is_cloud_enabled()
+
+
 @router.get("")
 def get_settings() -> dict:
     """获取当前系统设置。"""
+    _sync_remote_config_for_read()
     settings = _load_settings()
     return _public_settings(settings)
 
@@ -202,6 +223,17 @@ def update_settings(payload: Any = Body(...)) -> dict:
         # FastAPI 默认校验响应会附带原始 input；密码字段必须在进入
         # 框架错误序列化前由本路由截断。
         raise HTTPException(status_code=422, detail="设置格式无效") from None
+
+    cloud_managed = _captcha_is_cloud_managed()
+    if cloud_managed and any(
+        field in payload for field in ("bingtuo", "fruit_captcha_type", "captcha_mode")
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="大麦打码配置由中央后台托管，请在后台配置并下发",
+        )
+    if cloud_managed:
+        _sync_remote_config_for_read()
 
     try:
         settings = _merge_settings(_load_settings(), req)
@@ -221,38 +253,39 @@ def update_settings(payload: Any = Body(...)) -> dict:
         else:
             cfg_data = {}
 
-        # 更新冰拓凭据到 captcha.username 和 captcha.password
-        if "captcha" not in cfg_data:
-            cfg_data["captcha"] = {}
+        if not cloud_managed:
+            # 更新冰拓凭据到 captcha.username 和 captcha.password
+            if "captcha" not in cfg_data:
+                cfg_data["captcha"] = {}
 
-        cfg_data["captcha"]["username"] = settings.bingtuo.username
-        cfg_data["captcha"]["password"] = settings.bingtuo.password
+            cfg_data["captcha"]["username"] = settings.bingtuo.username
+            cfg_data["captcha"]["password"] = settings.bingtuo.password
 
-        # 如果填了冰拓账号，自动切换 provider 为 bingtop
-        credentials_complete = bool(
-            settings.bingtuo.username.strip() and settings.bingtuo.password.strip()
-        )
-        if credentials_complete:
-            cfg_data["captcha"]["provider"] = "bingtop"
-            # 自动模式首题直接交给冰拓；冰拓未返回有效距离时再走免费的
-            # 本地算法兜底，避免直接中止或再次调用付费接口。
-            cfg_data["captcha"]["fruit_strategy"] = "provider_first"
-            cfg_data["captcha"]["fruit_max_rounds"] = 3
-        elif str(cfg_data["captcha"].get("provider") or "").lower() in {
-            "bingtop",
-            "冰拓",
-            "bing",
-        }:
-            # 合并后的凭据不完整时停止选择冰拓，避免残缺持久态或局部
-            # 更新留下无效的付费 provider；其他 provider 配置不动。
-            cfg_data["captcha"]["provider"] = "local_slider"
-            cfg_data["captcha"]["fruit_strategy"] = "local_only"
+            # 如果填了冰拓账号，自动切换 provider 为 bingtop
+            credentials_complete = bool(
+                settings.bingtuo.username.strip() and settings.bingtuo.password.strip()
+            )
+            if credentials_complete:
+                cfg_data["captcha"]["provider"] = "bingtop"
+                # 自动模式首题直接交给冰拓；冰拓未返回有效距离时再走免费的
+                # 本地算法兜底，避免直接中止或再次调用付费接口。
+                cfg_data["captcha"]["fruit_strategy"] = "provider_first"
+                cfg_data["captcha"]["fruit_max_rounds"] = 3
+            elif str(cfg_data["captcha"].get("provider") or "").lower() in {
+                "bingtop",
+                "冰拓",
+                "bing",
+            }:
+                # 合并后的凭据不完整时停止选择冰拓，避免残缺持久态或局部
+                # 更新留下无效的付费 provider；其他 provider 配置不动。
+                cfg_data["captcha"]["provider"] = "local_slider"
+                cfg_data["captcha"]["fruit_strategy"] = "local_only"
 
-        # 同步水果滑块类型
-        cfg_data["captcha"]["fruit_captcha_type"] = settings.fruit_captcha_type
+            # 同步水果滑块类型
+            cfg_data["captcha"]["fruit_captcha_type"] = settings.fruit_captcha_type
 
-        # 过码模式：manual=手动过码（关闭自动，直接人工拖滑块）；auto=自动过码
-        cfg_data["captcha"]["auto"] = settings.captcha_mode != "manual"
+            # 过码模式：manual=手动过码（关闭自动，直接人工拖滑块）；auto=自动过码
+            cfg_data["captcha"]["auto"] = settings.captcha_mode != "manual"
 
         # 仅当用户配置了代理设置时同步 browser.proxy，避免无关设置改动污染原有 browser 字段。
         if settings.proxy is not None:
@@ -280,6 +313,7 @@ def update_settings(payload: Any = Body(...)) -> dict:
 @router.get("/bingtuo")
 def get_bingtuo_credentials() -> dict:
     """单独获取冰拓账号配置，不返回密码或密码掩码字段。"""
+    _sync_remote_config_for_read()
     settings = _load_settings()
     return _public_settings(settings)["bingtuo"]
 
@@ -287,6 +321,7 @@ def get_bingtuo_credentials() -> dict:
 @router.get("/bingtuo/password")
 def get_bingtuo_password() -> dict:
     """获取当前已保存的冰拓密码（供桌面客户端回显及密码显隐）。"""
+    _sync_remote_config_for_read()
     settings = _load_settings()
     return {"password": settings.bingtuo.password}
 
@@ -301,6 +336,7 @@ async def get_bingtuo_balance() -> dict:
     """
     import httpx
 
+    _sync_remote_config_for_read()
     settings = _load_settings()
     username = settings.bingtuo.username
     password = settings.bingtuo.password

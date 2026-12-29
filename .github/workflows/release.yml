@@ -121,18 +121,18 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
-          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
-          OSS_ENDPOINT: oss-cn-beijing.aliyuncs.com
+          DAXI_ADMIN_SERVER_URL: ${{ secrets.DAXI_ADMIN_SERVER_URL }}
           RELEASE_VERSION: ${{ github.ref_name }}
           BACKEND_BUILD_ID: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           version="${RELEASE_VERSION#v}"
-          if ! [[ "$OSS_BUCKET" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]]; then
-            echo "::error::OSS_BUCKET 缺失或不是合法的 OSS bucket 名"
-            exit 1
+          if [[ "${DAXI_ADMIN_SERVER_URL:-}" == https://* ]]; then
+            updater_url="${DAXI_ADMIN_SERVER_URL%/}/api/releases/latest.json"
+          else
+            updater_url="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json"
           fi
-          updater_url="https://${OSS_BUCKET}.${OSS_ENDPOINT}/releases/latest.json"
           python scripts/stamp_release.py \
             --version "$version" \
             --build-id "$BACKEND_BUILD_ID" \
@@ -216,8 +216,15 @@ jobs:
       - name: Build & package CPUI desktop
         working-directory: desktop
         shell: bash
+        env:
+          # 管理后台与中央授权服务共用同一公网入口，正式包把该地址编译进桌面壳。
+          DAXI_BUNDLED_SERVER_URL: ${{ secrets.DAXI_ADMIN_SERVER_URL }}
         run: |
           set -euxo pipefail
+          if [[ "${DAXI_BUNDLED_SERVER_URL:-}" != https://* ]]; then
+            echo "::error::桌面包必须配置 HTTPS 的 DAXI_ADMIN_SERVER_URL，以便内置中央平台地址"
+            exit 1
+          fi
           cargo build --release --target ${{ matrix.rust_target }}
           cargo packager --release --target ${{ matrix.rust_target }} --formats ${{ matrix.bundles }}
 
@@ -355,16 +362,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # 发版后分别组装 OSS / GitHub updater 清单并上传。客户端优先使用国内 OSS，
-  # GitHub Release 作为独立备用源；两个清单各自引用同源更新包。
+  # 发版后生成 GitHub 备用 latest.json，并将全部构建产物直接上传到自建管理后台本地存储（不再同步阿里云 OSS）。
   assemble-latest-json:
-    name: Assemble latest.json
+    name: Assemble GitHub latest.json & Upload to Admin
     needs: publish
     runs-on: ubuntu-22.04
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Download all release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -375,18 +385,14 @@ jobs:
           gh release download "$TAG" --dir dl --repo "$GITHUB_REPOSITORY"
           ls -la dl
 
-      - name: Generate latest.json
+      - name: Generate GitHub latest.json
         env:
           REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
-          # 与下方 Upload to OSS 步骤保持一致
-          OSS_ENDPOINT: oss-cn-beijing.aliyuncs.com
         run: |
           set -euo pipefail
           VERSION="${TAG#v}"
           PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          oss_base_url="https://${OSS_BUCKET}.${OSS_ENDPOINT}/releases"
           github_base_url="https://github.com/${REPO}/releases/download/${TAG}"
 
           mac_file=""; mac_sig=""
@@ -402,131 +408,59 @@ jobs:
             esac
           done
 
-          # 两个平台都应存在；缺一个也会让对应客户端在 check() 阶段失败。
           if [ -z "$mac_file" ] || [ -z "$mac_sig" ] || \
              [ -z "$win_file" ] || [ -z "$win_sig" ]; then
             echo "::error::latest.json 平台条目不完整——updater 产物或 .sig 缺失"
             exit 1
           fi
 
-          write_manifest() {
-            local base_url="$1"
-            local output="$2"
-            {
-              echo '{'
-              echo "  \"version\": \"$VERSION\","
-              echo "  \"notes\": \"Release $TAG\","
-              echo "  \"pub_date\": \"$PUB_DATE\","
-              echo '  "platforms": {'
-              printf '    "darwin-aarch64": {"signature": "%s", "url": "%s/%s"},\n' \
-                "$mac_sig" "$base_url" "$mac_file"
-              printf '    "windows-x86_64": {"signature": "%s", "url": "%s/%s"}\n' \
-                "$win_sig" "$base_url" "$win_file"
-              echo '  }'
-              echo '}'
-            } > "$output"
-          }
-
-          # 每个备用源都引用自身托管的更新包，OSS 整体不可用时 GitHub 才能真正兜底。
-          write_manifest "$github_base_url" latest.json
-          write_manifest "$oss_base_url" latest-oss.json
+          {
+            echo '{'
+            echo "  \"version\": \"$VERSION\","
+            echo "  \"notes\": \"Release $TAG\","
+            echo "  \"pub_date\": \"$PUB_DATE\","
+            echo '  "platforms": {'
+            printf '    "darwin-aarch64": {"signature": "%s", "url": "%s/%s"},\n' \
+              "$mac_sig" "$github_base_url" "$mac_file"
+            printf '    "windows-x86_64": {"signature": "%s", "url": "%s/%s"}\n' \
+              "$win_sig" "$github_base_url" "$win_file"
+            echo '  }'
+            echo '}'
+          } > latest.json
           echo "Generated GitHub latest.json:"
           cat latest.json
-          echo "Generated OSS latest.json:"
-          cat latest-oss.json
 
-      - name: Upload latest.json to release
+      - name: Upload latest.json to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euxo pipefail
           gh release upload "$GITHUB_REF_NAME" latest.json --clobber --repo "$GITHUB_REPOSITORY"
 
-      # 先把版本化更新包和 .sig 上传到阿里云 OSS，校验全部公网可访问后，
-      # 最后再覆盖 latest.json，避免中途上传失败导致客户端发现新版本却下载不到安装包。
-      - name: Upload updater assets to Aliyun OSS
-        env:
-          OSS_KEY_ID: ${{ secrets.OSS_KEY_ID }}
-          OSS_KEY_SECRET: ${{ secrets.OSS_KEY_SECRET }}
-          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
-          OSS_ENDPOINT: oss-cn-beijing.aliyuncs.com
-        run: |
-          set -euxo pipefail
-          # 下载 ossutil（官方静态二进制，无需 apt）
-          wget -q https://gosspublic.alicdn.com/ossutil/1.7.15/ossutil64 -O ossutil
-          chmod +x ossutil
+      - name: Setup Python 3.11 for admin uploader
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
-          # 先上传收集阶段重命名后的 updater 产物及其 .sig。
-          uploaded=0
-          shopt -s nullglob
-          for f in dl/*-macos-aarch64.app.tar.gz \
-                   dl/*-macos-aarch64.app.tar.gz.sig \
-                   dl/*-windows-x86_64.exe \
-                   dl/*-windows-x86_64.exe.sig; do
-            ./ossutil cp "$f" "oss://${OSS_BUCKET}/releases/$(basename "$f")" \
-              -e "$OSS_ENDPOINT" -i "$OSS_KEY_ID" -k "$OSS_KEY_SECRET" -f
-            echo "uploaded: $(basename "$f")"
-            uploaded=$((uploaded + 1))
-          done
-          if [ "$uploaded" -lt 4 ]; then
-            echo "::error::OSS 更新包或签名文件缺失（已上传 ${uploaded}/4）"
-            exit 1
+      - name: Upload release assets to self-hosted Admin Server
+        env:
+          DAXI_ADMIN_SERVER_URL: ${{ secrets.DAXI_ADMIN_SERVER_URL }}
+          DAXI_CI_UPLOAD_TOKEN: ${{ secrets.DAXI_CI_UPLOAD_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DAXI_ADMIN_SERVER_URL:-}" ] || [ -z "${DAXI_CI_UPLOAD_TOKEN:-}" ]; then
+            echo "::notice::未配置 DAXI_ADMIN_SERVER_URL 或 DAXI_CI_UPLOAD_TOKEN，跳过上传至自建管理后台"
+            exit 0
           fi
-
-      # 在发布 latest.json 之前，先校验所有平台安装包及其签名已可从公网 OSS 下载。
-      - name: Verify uploaded OSS updater assets
-        env:
-          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
-          OSS_ENDPOINT: oss-cn-beijing.aliyuncs.com
-          RELEASE_VERSION: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          EXPECTED_ORIGIN="https://${OSS_BUCKET}.${OSS_ENDPOINT}" python3 -c '
-          import json, os, sys
-          manifest = json.load(open("latest-oss.json", encoding="utf-8"))
-          expected_version = os.environ["RELEASE_VERSION"].lstrip("v")
-          actual_version = manifest.get("version")
-          if actual_version != expected_version:
-              sys.exit(f"清单版本 {actual_version} 与 {expected_version} 不一致")
-          origin = os.environ["EXPECTED_ORIGIN"]
-          for platform in ("darwin-aarch64", "windows-x86_64"):
-              entry = (manifest.get("platforms") or {}).get(platform) or {}
-              url, sig = entry.get("url"), entry.get("signature")
-              if not url or not sig:
-                  sys.exit(f"latest-oss.json 缺少 {platform} 的 URL 或签名")
-              if not url.startswith(f"{origin}/releases/"):
-                  sys.exit(f"{platform} 的下载地址与发布 OSS 不一致: {url}")
-              print(url)
-              print(url + ".sig")
-          ' > updater-urls.txt
-
-          while IFS= read -r url; do
-            curl --fail --silent --show-error --location --head \
-              --retry 5 --retry-all-errors --retry-delay 2 "$url"
-          done < updater-urls.txt
-
-      # 确认所有版本文件均可下载后，再原子切换 latest.json。
-      - name: Publish latest.json to Aliyun OSS
-        env:
-          OSS_KEY_ID: ${{ secrets.OSS_KEY_ID }}
-          OSS_KEY_SECRET: ${{ secrets.OSS_KEY_SECRET }}
-          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
-          OSS_ENDPOINT: oss-cn-beijing.aliyuncs.com
-        run: |
-          set -euxo pipefail
-          ./ossutil cp latest-oss.json "oss://${OSS_BUCKET}/releases/latest.json" \
-            -e "$OSS_ENDPOINT" -i "$OSS_KEY_ID" -k "$OSS_KEY_SECRET" -f
-
-      # 不只相信 ossutil 的上传退出码：从客户端实际访问的公网 URL 回读 latest.json，
-      # 校验清单内容与本地一致。
-      - name: Verify public updater feed
-        env:
-          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
-          OSS_ENDPOINT: oss-cn-beijing.aliyuncs.com
-        run: |
-          set -euo pipefail
-          manifest_url="https://${OSS_BUCKET}.${OSS_ENDPOINT}/releases/latest.json"
-          curl --fail --silent --show-error --location \
-            --retry 5 --retry-all-errors --retry-delay 2 \
-            "$manifest_url" -o uploaded-latest.json
-          cmp latest-oss.json uploaded-latest.json
+          pip install --quiet httpx
+          python3 scripts/render_release_notes.py \
+            --tag "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --output release-notes.md
+          python3 scripts/upload_release_to_admin.py \
+            --server-url "$DAXI_ADMIN_SERVER_URL" \
+            --token "$DAXI_CI_UPLOAD_TOKEN" \
+            --tag "$GITHUB_REF_NAME" \
+            --assets-dir dl \
+            --notes-file release-notes.md \
+            --commit-sha "$GITHUB_SHA"

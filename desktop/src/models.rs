@@ -164,7 +164,6 @@ pub struct PlatformMetaEntry {
 
 pub type PlatformMetaMap = BTreeMap<String, PlatformMetaEntry>;
 
-
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ShowstartSite {
     #[serde(default)]
@@ -574,12 +573,6 @@ pub struct UpdateSettingsResponse {
     pub success: bool,
     #[serde(default)]
     pub settings: Option<PublicSettings>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct BingtuoPasswordResponse {
-    #[serde(default)]
-    pub password: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

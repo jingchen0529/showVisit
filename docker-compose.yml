@@ -26,14 +26,33 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head && uvicorn server.main:app --host 0.0.0.0 --port 8800 --workers ${DAXI_SERVER_WORKERS:-2}"
     environment:
       DAXI_SERVER_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-daxi}:${POSTGRES_PASSWORD:-daxi_change_me}@postgres:5432/${POSTGRES_DB:-daxi}
       DAXI_SERVER_JWT_SECRET: ${DAXI_SERVER_JWT_SECRET:-change_this_to_a_long_random_secret_in_production}
       DAXI_SERVER_BOOTSTRAP_ADMIN_USER: ${DAXI_SERVER_BOOTSTRAP_ADMIN_USER:-admin}
       DAXI_SERVER_BOOTSTRAP_ADMIN_PASSWORD: ${DAXI_SERVER_BOOTSTRAP_ADMIN_PASSWORD:-Admin@123456}
-      DAXI_SERVER_CORS_ORIGINS: ${DAXI_SERVER_CORS_ORIGINS:-http://localhost:5555,http://127.0.0.1:5555,http://localhost:5173}
+      DAXI_SERVER_RELEASES_DIR: /app/data/releases
+      DAXI_SERVER_PUBLIC_BASE_URL: ${DAXI_SERVER_PUBLIC_BASE_URL:-}
+      DAXI_SERVER_CI_UPLOAD_TOKEN: ${DAXI_SERVER_CI_UPLOAD_TOKEN:-}
+      DAXI_SERVER_CORS_ORIGINS: ${DAXI_SERVER_CORS_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173}
+    volumes:
+      - releases_data:/app/data/releases
     ports:
       - "${DAXI_SERVER_PORT:-8800}:8800"
 
+  admin-web:
+    build:
+      context: ./admin-web
+      dockerfile: Dockerfile
+    container_name: daxi-admin-web
+    restart: unless-stopped
+    depends_on:
+      - server
+    ports:
+      - "${ADMIN_WEB_PORT:-8080}:80"
+
 volumes:
   pgdata:
+  releases_data:

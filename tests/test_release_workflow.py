@@ -15,7 +15,7 @@ def _load_workflow() -> dict:
 
 
 def test_release_publish_jobs_require_push_event_and_version_tag():
-    """Spec 11：手动 workflow_dispatch 仅构建产物，绝不触发 GitHub Release 或 OSS 发布。"""
+    """Spec 11：手动 workflow_dispatch 仅构建产物，绝不触发 GitHub Release 或后台自动上传。"""
     workflow = _load_workflow()
     for job_name in ("publish", "assemble-latest-json"):
         condition = str(workflow["jobs"][job_name].get("if") or "")
@@ -23,24 +23,35 @@ def test_release_publish_jobs_require_push_event_and_version_tag():
         assert "startsWith(github.ref, 'refs/tags/v')" in condition
 
 
-def test_oss_uploads_and_verifies_packages_before_publishing_latest_json():
-    """Spec 12：必须先上传安装包与签名并完成公网校验，最后才更新 OSS latest.json。"""
+def test_release_uploads_to_self_hosted_admin_without_oss():
+    """发版流水线不再同步阿里云 OSS，改为通过 upload_release_to_admin.py 上传至自建后台本地存储。"""
     workflow = _load_workflow()
     steps = workflow["jobs"]["assemble-latest-json"]["steps"]
-    names = [step.get("name", "") for step in steps]
+    all_runs = "\n".join(str(step.get("run", "")) for step in steps)
 
-    upload_assets_idx = next(
-        i for i, step in enumerate(steps) if "oss://" in str(step.get("run", "")) and ".app.tar.gz" in str(step.get("run", ""))
-    )
-    verify_assets_idx = next(
-        i for i, step in enumerate(steps) if "updater-urls.txt" in str(step.get("run", "")) and "--head" in str(step.get("run", ""))
-    )
-    publish_latest_idx = next(
-        i for i, step in enumerate(steps) if "oss://${OSS_BUCKET}/releases/latest.json" in str(step.get("run", ""))
-    )
-    verify_feed_idx = next(
-        i for i, step in enumerate(steps) if "uploaded-latest.json" in str(step.get("run", ""))
-    )
+    assert "oss://" not in all_runs
+    assert "ossutil" not in all_runs
 
-    assert upload_assets_idx < verify_assets_idx < publish_latest_idx < verify_feed_idx, names
-    assert "latest.json" not in str(steps[upload_assets_idx].get("run", ""))
+    upload_step = next(
+        step
+        for step in steps
+        if "scripts/upload_release_to_admin.py" in str(step.get("run", ""))
+    )
+    env = upload_step.get("env") or {}
+    assert "DAXI_ADMIN_SERVER_URL" in env
+    assert "DAXI_CI_UPLOAD_TOKEN" in env
+
+
+def test_release_desktop_build_embeds_admin_origin_as_platform_url():
+    """桌面安装包必须在编译期携带中央平台地址，不能交给用户手工填写。"""
+    workflow = _load_workflow()
+    steps = workflow["jobs"]["build"]["steps"]
+    package_step = next(
+        step
+        for step in steps
+        if "cargo packager --release" in str(step.get("run", ""))
+    )
+    env = package_step.get("env") or {}
+    assert env.get("DAXI_BUNDLED_SERVER_URL") == "${{ secrets.DAXI_ADMIN_SERVER_URL }}"
+    assert "DAXI_BUNDLED_SERVER_URL" in str(package_step.get("run", ""))
+    assert "https://*" in str(package_step.get("run", ""))

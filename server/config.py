@@ -24,14 +24,23 @@ class ServerSettings(BaseSettings):
     admin_refresh_token_days: int = 7
     # 桌面端强联网短令牌：到期或重启必须重新向中央服务端校验
     client_token_minutes: int = 60
+    # 用于加密中央配置中的打码平台凭据；未显式设置时从 JWT 密钥派生。
+    config_encryption_key: str = ""
 
     bootstrap_admin_user: str = "admin"
     bootstrap_admin_password: str = "Admin@123456"
     bootstrap_admin_name: str = "超级管理员"
 
+    # 版本发布管理：本地包存储目录、公网访问基准地址、GitHub Actions 上传令牌
+    releases_dir: str = "data/releases"
+    public_base_url: str = ""
+    ci_upload_token: str = ""
+    max_release_asset_bytes: int = 1024 * 1024 * 1024  # 1 GiB
+
     cors_origins: str = (
         "http://localhost:5555,http://127.0.0.1:5555,"
         "http://localhost:5173,http://127.0.0.1:5173,"
+        "http://localhost:3000,http://127.0.0.1:3000,"
         "tauri://localhost,http://tauri.localhost"
     )
 
@@ -43,3 +52,7 @@ class ServerSettings(BaseSettings):
 @lru_cache(maxsize=1)
 def get_settings() -> ServerSettings:
     return ServerSettings()
+
+
+def clear_settings_cache() -> None:
+    get_settings.cache_clear()

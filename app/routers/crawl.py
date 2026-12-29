@@ -24,6 +24,7 @@ from app.models import CrawlJob, SourcePlatform
 from app.repositories.meta_repo import MetaRepository
 from app.repositories.remote_meta_repo import RemoteMetaRepository
 from app.services.license_client import get_license_client
+from app.services.remote_config import sync_remote_captcha_config
 from app.services.crawl_jobs import get_job_manager
 from app.services.damai_backfill import checkpoint_path_for, summarize_pending_damai
 
@@ -125,6 +126,12 @@ async def start_crawl(req: CrawlRequest) -> dict:
     from app.core.config import load_config
 
     cfg = load_config()
+    if get_license_client().is_cloud_enabled():
+        try:
+            sync_remote_captcha_config()
+            cfg = load_config()
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"后台采集配置同步失败: {exc}") from exc
     sources = _parse_sources(req.sources)
     cities = req.cities if req.cities else list(cfg.crawl.cities)
     city_scopes = None
@@ -213,6 +220,12 @@ async def resume_pending_crawl(req: ResumePendingRequest | None = None) -> dict:
 
     req = req or ResumePendingRequest()
     cfg = load_config()
+    if get_license_client().is_cloud_enabled():
+        try:
+            sync_remote_captcha_config()
+            cfg = load_config()
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"后台采集配置同步失败: {exc}") from exc
     summary = summarize_pending_damai(
         Path(cfg.storage.db_path),
         checkpoint_path_for(),

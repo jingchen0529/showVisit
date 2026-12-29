@@ -7,8 +7,8 @@ use serde_json::json;
 
 use crate::config::AppearancePref;
 use crate::models::{
-    BingtuoBalanceResponse, LicenseStatus, LocalMigrationInfo,
-    MigrationSummary, ProxyTestResponse, PublicSettings,
+    BingtuoBalanceResponse, LicenseStatus, LocalMigrationInfo, MigrationSummary, ProxyTestResponse,
+    PublicSettings,
 };
 use crate::theme::{
     THEME_PRESETS, accent_soft_bg, accent_soft_border, accent_text, color_to_hex, parse_hex_color,
@@ -36,7 +36,6 @@ pub enum UpdateStatus {
     UpToDate,
     Error,
 }
-
 
 pub struct SettingsViewState {
     pub active_section: SettingsSection,
@@ -115,14 +114,12 @@ impl SettingsViewState {
         }
     }
 
-    pub fn apply_loaded_settings(&mut self, settings: PublicSettings, password: Option<String>) {
+    pub fn apply_loaded_settings(&mut self, settings: PublicSettings) {
         self.bingtuo_user = settings.bingtuo.username;
         self.saved_bingtuo_user = self.bingtuo_user.clone();
         self.has_password_configured = settings.bingtuo.has_password;
         if self.has_password_configured {
-            let pass = password
-                .filter(|p| !p.is_empty())
-                .unwrap_or_else(|| "••••••••".to_string());
+            let pass = "••••••••".to_string();
             self.bingtuo_pass = pass.clone();
             self.saved_bingtuo_pass = pass;
         } else {
@@ -183,7 +180,6 @@ impl SettingsViewState {
         }
     }
 
-
     pub fn has_complete_bingtuo(&self) -> bool {
         !self.bingtuo_user.trim().is_empty()
             && (!self.bingtuo_pass.trim().is_empty() || self.has_password_configured)
@@ -196,23 +192,10 @@ impl SettingsViewState {
                 || (self.has_password_configured && self.bingtuo_pass.trim().is_empty()))
     }
 
-    pub fn build_save_payload(&self) -> (serde_json::Value, bool, String) {
-        let clearing_pass = self.has_password_configured && self.bingtuo_pass.trim().is_empty();
+    pub fn build_save_payload(&self) -> serde_json::Value {
         let clearing_proxy_pass = self.proxy_has_password && self.proxy_password.trim().is_empty();
-        let fruit_type = self
-            .fruit_captcha_type
-            .trim()
-            .parse::<i64>()
-            .unwrap_or(1358);
         let payload = json!({
-            "bingtuo": {
-                "username": self.bingtuo_user,
-                "password": self.bingtuo_pass,
-                "clear_password": clearing_pass,
-            },
-            "fruit_captcha_type": fruit_type,
             "theme_color": self.custom_hex,
-            "captcha_mode": self.captcha_mode,
             "proxy": {
                 "enabled": self.proxy_enabled,
                 "server": self.proxy_server.trim(),
@@ -221,7 +204,7 @@ impl SettingsViewState {
                 "clear_password": clearing_proxy_pass,
             }
         });
-        (payload, clearing_pass, self.bingtuo_pass.clone())
+        payload
     }
 }
 
@@ -234,7 +217,6 @@ pub enum SettingsAction {
     CheckBingtuoBalance,
     TestProxy(serde_json::Value),
     ThemeChanged { hex: String, appearance: AppearancePref },
-    SyncMeta(String),
     CheckUpdate { silent: bool },
     InstallUpdate,
     Warn(String),
@@ -390,7 +372,9 @@ impl SettingsViewState {
                                             .text_color(accent_text(&t));
                                         ui.text("配置提示").text_sm().font_semibold();
                                     });
-                                    ui.text("修改后点击「保存所有设置」写入后端并立即生效。")
+                                    ui.text(
+                                        "大麦打码配置由中央后台统一管理并下发，本页只读。代理和主题修改后点击保存即可生效。",
+                                    )
                                         .text_sm()
                                         .muted();
                                 });
@@ -665,7 +649,7 @@ impl SettingsViewState {
                 ui,
                 IconName::Key,
                 "冰拓 (Bingtuo) 平台打码凭据",
-                "配置大麦网演出数据采集自动滑动验证码的解算账号与密钥",
+                "账号和凭据由中央后台加密保存并下发，桌面端只显示当前配置",
                 None,
                 |ui| {
                     if ui
@@ -683,44 +667,32 @@ impl SettingsViewState {
 
             ui.separator();
 
-            let mut cred_changed = false;
             ui.field("冰拓账号").children(|ui| {
-                cred_changed |= ui
-                    .text_input(&mut self.bingtuo_user)
-                    .placeholder("请输入冰拓平台账号")
-                    .w_fill()
-                    .changed();
+                ui.text(if self.bingtuo_user.trim().is_empty() {
+                    "未下发"
+                } else {
+                    &self.bingtuo_user
+                })
+                .mono()
+                .w_fill();
             });
 
-            let pass_label = if self.has_password_configured {
-                "冰拓密码（已保存）"
-            } else {
-                "冰拓密码"
-            };
-            ui.field(pass_label).children(|ui| {
-                cred_changed |= ui
-                    .text_input(&mut self.bingtuo_pass)
-                    .password()
-                    .revealable()
-                    .placeholder(if self.has_password_configured {
-                        "已保存密码（如需修改请输入新密码，清空后保存可删除）"
-                    } else {
-                        "请输入冰拓平台密码"
-                    })
-                    .w_fill()
-                    .changed();
+            ui.field("冰拓密码").children(|ui| {
+                ui.text(if self.has_password_configured {
+                    "••••••••（已由后台下发）"
+                } else {
+                    "未配置"
+                })
+                .mono()
+                .w_fill();
             });
-            if cred_changed {
-                self.balance = None;
-                self.balance_error.clear();
-            }
 
-            ui.field("水果滑块类型 ID（默认 1358）").children(|ui| {
-                ui.text_input(&mut self.fruit_captcha_type)
-                    .placeholder("1358")
-                    .mono()
-                    .w_fill();
+            ui.field("水果滑块类型 ID").children(|ui| {
+                ui.text(&self.fruit_captcha_type).mono().w_fill();
             });
+
+            ui.alert("以上打码账号、密码和参数只能在后台配置，桌面端不会提交或覆盖这些值。")
+                .warning();
 
             // Balance widget
             let t = ui.theme();
@@ -816,32 +788,32 @@ impl SettingsViewState {
                 ui,
                 IconName::Shield,
                 "验证码处理模式",
-                "选择在采集大麦演出遇到拼图滑块时的解算策略",
+                "当前策略由中央后台下发，桌面端只读显示",
                 None,
                 |_| {},
             );
             ui.separator();
 
             let is_auto = self.captcha_mode != "manual";
-            if captcha_option_card(
+            let _ = captcha_option_card(
                 ui,
                 IconName::Sparkle,
                 "自动打码识别（推荐）",
                 "系统优先调用冰拓打码平台或本地算法解码，识别失败时自动弹窗人工兜底滑块",
                 is_auto,
-            ) {
-                self.captcha_mode = "auto".to_string();
-            }
+                true,
+            );
 
-            if captcha_option_card(
+            let _ = captcha_option_card(
                 ui,
                 IconName::Edit,
                 "纯人工拖动过码",
                 "不消耗打码平台点数，每次遇到拼图滑块直接弹出窗口，由人工手动滑动完成过码",
                 !is_auto,
-            ) {
-                self.captcha_mode = "manual".to_string();
-            }
+                true,
+            );
+            ui.alert("需要修改自动/人工模式时，请在中央后台的“大麦打码”页面保存后重新打开本页。")
+                .warning();
         });
     }
 
@@ -1253,6 +1225,7 @@ fn captcha_option_card(
     title: &str,
     description: &str,
     selected: bool,
+    readonly: bool,
 ) -> bool {
     let t = ui.theme();
     let card_bg = if selected {
@@ -1277,7 +1250,7 @@ fn captcha_option_card(
         .items_start()
         .bg(card_bg)
         .border(if selected { 2 } else { 1 }, card_border)
-        .when(!selected, |c| c.hover(|s| s.border(1, t.border_strong)))
+        .when(!selected && !readonly, |c| c.hover(|s| s.border(1, t.border_strong)))
         .children_with_response(|ui| {
             ui.column()
                 .size(34, 34)
@@ -1297,7 +1270,7 @@ fn captcha_option_card(
                 ui.text(description).text_sm().muted().w_fill();
             });
         });
-    resp.clicked()
+    resp.clicked() && !readonly
 }
 
 pub(crate) fn format_short_fingerprint(fp: &str) -> String {
@@ -1504,6 +1477,21 @@ mod tests {
         assert_eq!(format_short_fingerprint(""), "-");
         assert_eq!(format_short_fingerprint("-"), "-");
         assert_eq!(format_short_fingerprint("short-id"), "short-id");
+    }
+
+    #[test]
+    fn save_payload_excludes_centrally_managed_captcha_fields() {
+        let mut settings = SettingsViewState::new("#eb4f9a", AppearancePref::Light);
+        settings.bingtuo_user = "desktop-edit".to_owned();
+        settings.bingtuo_pass = "desktop-secret".to_owned();
+        settings.fruit_captcha_type = "1359".to_owned();
+        settings.captcha_mode = "manual".to_owned();
+
+        let payload = settings.build_save_payload();
+        assert!(payload.get("bingtuo").is_none());
+        assert!(payload.get("fruit_captcha_type").is_none());
+        assert!(payload.get("captcha_mode").is_none());
+        assert!(payload.get("proxy").is_some());
     }
 
     fn write_bmp(path: &std::path::Path, width: u32, height: u32, pixels: &[u32]) {

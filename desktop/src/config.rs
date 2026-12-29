@@ -7,6 +7,30 @@ use serde::{Deserialize, Serialize};
 
 const RELEASE_CONFIG_JSON: &str = include_str!("../release.json");
 
+/// 编译时写入桌面包的中央平台地址。
+///
+/// 正式包由发布流水线注入 `DAXI_BUNDLED_SERVER_URL`。源码开发没有注入时，
+/// 继续连接本机中央服务，便于本地联调。
+pub fn bundled_server_url() -> String {
+    option_env!("DAXI_BUNDLED_SERVER_URL")
+        .unwrap_or("http://127.0.0.1:8800")
+        .trim_end_matches('/')
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bundled_server_url;
+
+    #[test]
+    fn bundled_server_url_matches_compiled_configuration() {
+        let expected = option_env!("DAXI_BUNDLED_SERVER_URL")
+            .unwrap_or("http://127.0.0.1:8800")
+            .trim_end_matches('/');
+        assert_eq!(bundled_server_url(), expected);
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseConfig {

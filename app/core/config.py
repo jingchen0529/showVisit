@@ -328,7 +328,8 @@ class CloudConfig(BaseModel):
     """中央云端服务与桌面端一机一密授权配置。"""
 
     server_url: str = ""
-    require_license: bool = False
+    # 默认必须完成密钥激活。测试和明确的本地开发配置可显式关闭门禁。
+    require_license: bool = True
     timeout_seconds: float = Field(default=30.0, ge=3.0, le=300.0)
 
     @property

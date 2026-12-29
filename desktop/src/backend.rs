@@ -17,6 +17,7 @@ use serde::Deserialize;
 use sysinfo::{Pid, ProcessRefreshKind, RefreshKind, Signal, System, UpdateKind};
 
 use crate::device;
+use crate::config::bundled_server_url;
 
 pub const BACKEND_PORT: u16 = 8756;
 pub const BACKEND_SERVICE_ID: &str = "com.daxi.backend";
@@ -377,6 +378,9 @@ fn spawn_backend(desktop_version: &str) -> Result<Option<Child>, String> {
         .env("DAXI_DEVICE_FINGERPRINT", &identity.device_fingerprint)
         .env("DAXI_DEVICE_NAME", &identity.device_name)
         .env("DAXI_DEVICE_OS", &identity.device_os)
+        // 随包后端必须使用与桌面壳相同的中央平台地址，避免用户数据目录中的旧配置覆盖发布配置。
+        .env("DAXI_SERVER_URL", bundled_server_url())
+        .env("DAXI_REQUIRE_LICENSE", "true")
         .stdin(Stdio::piped());
 
     #[cfg(windows)]

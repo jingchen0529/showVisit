@@ -277,6 +277,55 @@ def test_malformed_password_validation_never_echoes_secret(settings_files):
     assert _read_yaml(config_path)["captcha"]["password"] == "stored-secret"
 
 
+def test_cloud_managed_captcha_update_is_rejected(settings_files, monkeypatch):
+    frontend_path, config_path = settings_files
+
+    class ManagedLicense:
+        @staticmethod
+        def is_cloud_enabled():
+            return True
+
+    monkeypatch.setattr(
+        "app.services.license_client.get_license_client",
+        lambda: ManagedLicense(),
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/settings",
+            json={"bingtuo": {"username": "desktop-edit", "password": "new-secret"}},
+        )
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "大麦打码配置由中央后台托管，请在后台配置并下发"
+    }
+    assert _read_yaml(frontend_path)["bingtuo"]["username"] == "stored-user"
+    assert _read_yaml(config_path)["captcha"]["username"] == "stored-user"
+
+
+def test_cloud_managed_unrelated_settings_do_not_rewrite_captcha(settings_files, monkeypatch):
+    frontend_path, config_path = settings_files
+
+    class ManagedLicense:
+        @staticmethod
+        def is_cloud_enabled():
+            return True
+
+    monkeypatch.setattr(
+        "app.services.license_client.get_license_client",
+        lambda: ManagedLicense(),
+    )
+
+    before = _read_yaml(config_path)["captcha"].copy()
+    with TestClient(app) as client:
+        response = client.post("/api/settings", json={"theme_color": "#123456"})
+
+    assert response.status_code == 200
+    assert _read_yaml(frontend_path)["theme_color"] == "#123456"
+    assert _read_yaml(config_path)["captcha"] == before
+
+
 def test_update_failure_never_echoes_exception_material(settings_files, monkeypatch):
     secret = "distinct-storage-error-secret-271828"
 

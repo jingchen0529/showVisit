@@ -111,11 +111,11 @@ def test_rbac_roles_menus_users_and_permission_enforcement(tmp_path: Path):
     with client:
         super_headers = _admin_login(client)
 
-        # 1. 超级管理员可以看到全部 4 个顶级目录和全量权限码
+        # 1. 超级管理员可以看到全部 5 个顶级目录和全量权限码
         menus_resp = client.get("/api/admin/menu/all", headers=super_headers)
         assert menus_resp.status_code == 200
         top_names = [m["name"] for m in menus_resp.json()["data"]]
-        assert top_names == ["Dashboard", "TicketData", "LicenseCenter", "System"]
+        assert top_names == ["Dashboard", "TicketData", "ReleaseCenter", "LicenseCenter", "System"]
 
         # 2. 获取完整菜单树，定位只读查看所需节点
         tree_resp = client.get("/api/admin/system/menus", headers=super_headers)
@@ -604,13 +604,10 @@ def test_local_sqlite_migration_desktop_admin_and_cli(
         set_license_client(lic_client)
         try:
             with TestClient(desktop_app) as desk:
-                # 1. 解锁前先检查本机历史库
-                info = desk.get("/api/license/local-data").json()
-                assert info["exists"] is True
-                assert info["shows"] == 2
-                assert info["raw_items"] == 1
-                assert info["crawl_runs"] == 1
-                assert info["already_migrated"] is False
+                # 1. 未解锁时连本地迁移信息也不可读取，桌面端功能统一锁定
+                blocked_info = desk.get("/api/license/local-data")
+                assert blocked_info.status_code == 403
+                assert blocked_info.json()["code"] == "LICENSE_REQUIRED"
 
                 # 解锁后执行桌面端一键上传
                 act = desk.post(
@@ -618,6 +615,13 @@ def test_local_sqlite_migration_desktop_admin_and_cli(
                     json={"server_url": "http://central.test", "license_key": issued["plaintextKey"]},
                 )
                 assert act.status_code == 200
+
+                info = desk.get("/api/license/local-data").json()
+                assert info["exists"] is True
+                assert info["shows"] == 2
+                assert info["raw_items"] == 1
+                assert info["crawl_runs"] == 1
+                assert info["already_migrated"] is False
 
                 mig1 = desk.post("/api/license/migrate-local")
                 assert mig1.status_code == 200, mig1.text

@@ -15,7 +15,7 @@ flowchart LR
     subgraph Cloud["中央平台"]
         Server["中央 FastAPI 服务 server/ (8800)\nRBAC鉴权 / 密钥授权 / 演出与城市主数据"]
         PG[("PostgreSQL 16+\n全局共享演出库 + 城市主数据\n+ 不可解绑密钥 + RBAC")]
-        AdminWeb["后台管理端 admin-web/\nvue-vben-admin v5 (web-antd)"]
+        AdminWeb["后台管理端 admin-web/\nReact 19 + TypeScript + Ant Design 6"]
         AdminWeb --> Server
         Server --> PG
     end
@@ -26,7 +26,9 @@ flowchart LR
 ### 核心职责边界
 - **桌面端本地运行态**：本机仅保留 `cookies/`、大麦断点 JSON、前端主题/列偏好以及已激活密钥与服务端地址配置（`license_state.json`）；不再将业务演出数据与城市主数据孤立存在本地 SQLite。
 - **中央服务端 (`server/`)**：统一托管 PostgreSQL 中的演出数据（`shows`、`raw_items`、`crawl_runs`）、平台/城市/分类主数据（`platforms`、`cities`、`categories`）、设备永久绑定密钥（`license_keys`、`license_events`）与后台 RBAC（`admin_users`、`admin_roles`、`admin_menus`、`admin_audit_logs`）。
-- **向后兼容**：本地未配置 `DAXI_SERVER_URL` 且未启用云端模式时，桌面端既有本地 SQLite 路径和全部 812 项既有后端测试继续完整兼容；一旦配置 `DAXI_SERVER_URL`（或打包生产环境开启 `DAXI_REQUIRE_LICENSE=true`），所有业务请求必须先完成设备密钥解锁并通过中央服务端读写数据。
+- **运行门禁**：桌面端默认强制授权，未完成设备密钥激活时，除健康检查和授权状态/激活/复检接口外的所有本地 API 均返回 `403 LICENSE_REQUIRED`。激活后才允许查询、采集、设置、导出和本地迁移等功能。
+- 当前开发运行态也按强制授权启动。没有有效密钥时桌面端只保留健康检查和授权解锁页，业务数据不会回退到本地免密模式。
+- 桌面端中央平台地址在编译时通过 `DAXI_BUNDLED_SERVER_URL` 写入桌面壳，激活页只要求输入授权密钥。正式发布沿用 GitHub Actions 的 `DAXI_ADMIN_SERVER_URL` 注入该地址，随包后端同时以 `DAXI_SERVER_URL` 强制使用它，避免用户数据目录中的旧配置覆盖平台地址。源码开发未注入时回落 `http://127.0.0.1:8800`。
 
 ## 2. 一机一密不可解绑机制
 
@@ -69,25 +71,34 @@ flowchart LR
   - `raw_items`：原始采集快照（`(source, source_id)` 唯一约束，防劣化保护）
   - `crawl_runs`：采集运行记录（附 `license_id` / `device_fingerprint` 溯源）
 
-## 4. 后台前端 (`admin-web/`) 对接约定
+## 4. 后台前端 (`admin-web/`) 与版本发布对接约定
 
-基于 `vue-vben-admin` v5 (`web-antd` Ant Design Vue 模板)，开启 `accessMode: 'backend'` 后端动态路由模式：
+基于 **React 19 + TypeScript + Vite + Ant Design 6** 构建轻量专业后台，开启后端驱动动态 RBAC 路由与按钮级权限控制：
 - 统一响应包体：`{ "code": 0, "data": ..., "error": null, "message": "ok" }`
 - 核心认证与菜单接口：
   - `POST /api/admin/auth/login` → `{ accessToken, refreshToken }`
-  - `POST /api/admin/auth/refresh` → 刷新令牌
+  - `POST /api/admin/auth/refresh` → 刷新令牌（前端 Axios 拦截器单飞无感续期）
   - `POST /api/admin/auth/logout` → 退出登录
-  - `GET /api/admin/auth/codes` → 当前管理员按钮权限码数组（如 `["system:user:create", "license:revoke", ...]`）
+  - `GET /api/admin/auth/codes` → 当前管理员按钮权限码数组（如 `["system:user:create", "release:publish", "license:revoke", ...]`）
   - `GET /api/admin/user/info` → `{ userId, username, realName, roles, homePath, avatar }`
-  - `GET /api/admin/menu/all` → Vben v5 标准动态路由树
+  - `GET /api/admin/menu/all` → 后端动态权限菜单树
 - 业务模块路由：
-  - `/dashboard/overview`：总览大盘（演出数、城市数、活跃密钥、近期采集）
-  - `/system/user`：管理员管理
-  - `/system/role`：角色与权限管理
-  - `/system/menu`：菜单与按钮权限管理
-  - `/system/audit`：操作审计日志
-  - `/license/list`：桌面端密钥管理（批量生成、一次性导出明文、设备绑定详情、停用/吊销，无解绑操作）
-  - `/ticket/shows`：云端演出数据管理（跨渠道查询、筛选、详情、删除预览与清理、CSV/Excel 导出）
+  - `/dashboard/overview`：总览大盘（演出数、城市数、活跃密钥、当前线上版本与终端版本分布）
+  - `/ticket/shows`：云端演出数据管理（跨渠道查询、筛选、详情、SQLite 导入、删除预览与清理、CSV/Excel 导出）
   - `/ticket/platforms`：票务平台主数据维护（平台名称、接口地址、启停、排序与每个平台的城市同步按钮）
   - `/ticket/cities`：城市主数据维护（按平台筛选、启停、热门标记和排序）
-  - 平台与城市主数据统一由中央后台维护，桌面端从 `/api/client/meta` 或本地兼容的 `/api/meta` 获取平台名称、排序、城市和分类。
+  - `/release/list`：客户端版本发布管理（GitHub Actions `POST /api/ci/releases*` 自动上传或后台手动上传安装包至服务器本地磁盘、编辑更新说明、一键发布/回滚/撤回、标准 `/api/releases/latest.json` 输出、最低兼容版本强更门禁、终端版本分布监控）
+  - `/license/list`：桌面端密钥管理（批量生成、一次性导出明文、设备绑定详情、停用/吊销，无解绑操作）
+  - `/system/user`：管理员管理
+  - `/system/role`：角色与树形菜单/按钮权限分配
+  - `/system/menu`：菜单与按钮权限树管理
+  - `/system/audit`：操作审计日志
+
+## 5. 菜单层级与大麦打码配置下发
+
+- 管理端侧栏只展示后端菜单树中的叶子页面，统一平铺为一级菜单。后端仍保留目录、页面和按钮权限树，因此父级面包屑、路由鉴权和按钮权限不受影响。
+- `/system/captcha`（菜单显示为“系统配置”，并兼容 `/system/settings`）用于维护大麦打码服务商、账号、密码、API Key、Soft ID、水果滑块类型、自动/人工模式、回退策略和最多尝试次数。服务端把密码和 API Key 加密后写入 `system_settings` 的 `captcha.damai` 记录，管理端查询只返回是否已配置，不回传明文。统一接口为 `/api/admin/system/settings`，按 `captcha` 分组读写。
+- 平台与城市主数据统一由中央后台维护。`GET /api/client/meta` 和本地兼容的 `GET /api/meta` 向桌面端下发平台名称、排序、城市和分类。桌面端不再提供城市同步维护页，也不内置可供用户选择的平台或城市清单。平台管理员在 `/ticket/platforms` 的平台表中逐行触发城市同步。
+- 已完成设备绑定且会话有效的桌面端通过 `/api/client/config/captcha` 获取解密配置。桌面端在启动、授权激活或校验成功，以及每次开始采集前同步配置到本地用户配置，采集时以中央下发值为准。未配置中央服务或未输入密钥时保持锁定，不允许回退到本地免密模式。
+- 桌面端系统设置中的冰拓账号、密码、水果滑块类型和自动/人工模式均为只读展示，保存主题或代理时不会携带或覆盖这些字段。云端模式下本地设置接口拒绝打码字段写入，修改必须回到中央后台完成。
+- 中央配置加密密钥使用 `DAXI_SERVER_CONFIG_ENCRYPTION_KEY`。未显式配置时从服务端 JWT 密钥派生，生产环境应固定显式密钥，避免更换 JWT 密钥后无法解密历史配置。

@@ -151,6 +151,12 @@ impl DaolueApp {
         self.initial_data_loaded = true;
         self.spawn_health_check();
         self.spawn_license_status();
+    }
+
+    fn bootstrap_unlocked_workspace(&mut self) {
+        if !self.license_status.as_ref().is_some_and(|status| status.unlocked) {
+            return;
+        }
         self.spawn_load_platform_meta();
         self.spawn_crawl_bingtuo_and_balance();
         self.spawn_refresh_stats();
@@ -224,6 +230,7 @@ impl DaolueApp {
             }
         });
     }
+
 
     fn spawn_load_showstart_options(&self) {
         self.emit_async(|api, tx, waker| {
@@ -350,12 +357,7 @@ impl DaolueApp {
     fn spawn_load_settings(&self) {
         self.emit_async(|api, tx, waker| {
             let settings = api.get_settings().map_err(|e| e.message);
-            let password = if settings.as_ref().is_ok_and(|s| s.bingtuo.has_password) {
-                api.get_bingtuo_password().ok().map(|r| r.password)
-            } else {
-                None
-            };
-            let _ = tx.send(AppEvent::SettingsLoaded { settings, password });
+            let _ = tx.send(AppEvent::SettingsLoaded { settings });
             if let Some(w) = waker {
                 w.wake();
             }
@@ -424,6 +426,7 @@ impl DaolueApp {
                     self.license_view.sync_from_status(&st);
                     let should_check_mig = st.cloud_enabled && st.unlocked;
                     self.license_status = Some(st);
+                    self.bootstrap_unlocked_workspace();
                     if should_check_mig {
                         self.spawn_local_migration_info();
                     }
@@ -438,6 +441,7 @@ impl DaolueApp {
                         self.license_view.error_message.clear();
                         self.push_toast(ToastMessage::success("桌面端授权激活成功"));
                         self.spawn_health_check();
+                        self.bootstrap_unlocked_workspace();
                         if should_check_mig {
                             self.spawn_local_migration_info();
                         }
@@ -456,6 +460,7 @@ impl DaolueApp {
                         self.license_status = Some(st);
                         self.license_view.error_message.clear();
                         self.push_toast(ToastMessage::success("在线授权校验通过"));
+                        self.bootstrap_unlocked_workspace();
                         if should_check_mig {
                             self.spawn_local_migration_info();
                         }
@@ -770,10 +775,10 @@ impl DaolueApp {
             },
 
             // Settings events
-            AppEvent::SettingsLoaded { settings, password } => {
+            AppEvent::SettingsLoaded { settings } => {
                 if let Ok(data) = settings {
                     let theme_from_server = data.theme_color.clone();
-                    self.settings_view.apply_loaded_settings(data, password);
+                    self.settings_view.apply_loaded_settings(data);
                     if !theme_from_server.is_empty()
                         && self.prefs.theme_color != theme_from_server
                     {
@@ -783,26 +788,10 @@ impl DaolueApp {
                     }
                 }
             }
-            AppEvent::SettingsSaved {
-                clearing_bingtuo_pass,
-                new_bingtuo_pass,
-                result,
-            } => {
+            AppEvent::SettingsSaved { result } => {
                 self.settings_view.is_saving = false;
                 match result {
                     Ok(resp) => {
-                        if clearing_bingtuo_pass {
-                            self.settings_view.has_password_configured = false;
-                            self.settings_view.bingtuo_pass.clear();
-                            self.settings_view.saved_bingtuo_pass.clear();
-                        } else if !new_bingtuo_pass.trim().is_empty()
-                            && new_bingtuo_pass != "••••••••"
-                        {
-                            self.settings_view.has_password_configured = true;
-                            self.settings_view.saved_bingtuo_pass = new_bingtuo_pass;
-                        }
-                        self.settings_view.saved_bingtuo_user =
-                            self.settings_view.bingtuo_user.clone();
                         if let Some(st) = resp.settings {
                             self.settings_view.proxy_enabled = st.proxy.enabled;
                             self.settings_view.proxy_server = st.proxy.server;
@@ -850,26 +839,6 @@ impl DaolueApp {
                     }
                 }
             }
-            AppEvent::MetaSynced { platform, result } => {
-                match &result {
-                    Ok(data) => {
-                        let msg = if data.cities.added > 0 {
-                            format!(
-                                "城市同步成功：新增 {} 个，共 {} 项",
-                                data.cities.added, data.cities.fetched
-                            )
-                        } else {
-                            format!("城市同步成功：{} 个城市已是最新", data.cities.fetched)
-                        };
-                        self.push_toast(ToastMessage::success(msg));
-                    }
-                    Err(e) => {
-                        self.push_toast(ToastMessage::error(format!("城市同步失败：{e}")));
-                    }
-                }
-                self.settings_view.apply_meta_sync(platform, result);
-            }
-
             // Updater events
             AppEvent::UpdateCheckFinished { silent, result } => match result {
                 Ok(Some(upd)) => {
@@ -1352,15 +1321,10 @@ impl DaolueApp {
             SettingsAction::None => {}
             SettingsAction::SaveAll => {
                 self.settings_view.is_saving = true;
-                let (payload, clearing_bingtuo_pass, new_bingtuo_pass) =
-                    self.settings_view.build_save_payload();
+                let payload = self.settings_view.build_save_payload();
                 self.emit_async(move |api, tx, waker| {
                     let result = api.update_settings(&payload).map_err(|e| e.message);
-                    let _ = tx.send(AppEvent::SettingsSaved {
-                        clearing_bingtuo_pass,
-                        new_bingtuo_pass,
-                        result,
-                    });
+                    let _ = tx.send(AppEvent::SettingsSaved { result });
                     if let Some(w) = waker {
                         w.wake();
                     }
@@ -1473,10 +1437,7 @@ impl App for DaolueApp {
         }
 
         // 2. Cloud license hard gate
-        let is_locked = self
-            .license_status
-            .as_ref()
-            .is_some_and(|s| s.required && !s.unlocked);
+        let is_locked = license_gate_is_locked(self.license_status.as_ref());
         if is_locked {
             match self.license_view.view(
                 ui,
@@ -1553,4 +1514,29 @@ fn handle_api_err(err: ApiError, tx: &Sender<AppEvent>) -> String {
         let _ = tx.send(AppEvent::LicenseLocked(err.message.clone()));
     }
     err.message
+}
+
+fn license_gate_is_locked(status: Option<&LicenseStatus>) -> bool {
+    !status.is_some_and(|state| state.unlocked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::license_gate_is_locked;
+    use crate::models::LicenseStatus;
+
+    #[test]
+    fn desktop_stays_locked_until_license_status_is_unlocked() {
+        assert!(license_gate_is_locked(None));
+        assert!(license_gate_is_locked(Some(&LicenseStatus {
+            required: true,
+            unlocked: false,
+            ..LicenseStatus::default()
+        })));
+        assert!(!license_gate_is_locked(Some(&LicenseStatus {
+            required: false,
+            unlocked: true,
+            ..LicenseStatus::default()
+        })));
+    }
 }

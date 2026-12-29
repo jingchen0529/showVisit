@@ -102,11 +102,8 @@ pub enum AppEvent {
     // Settings view
     SettingsLoaded {
         settings: Result<PublicSettings, String>,
-        password: Option<String>,
     },
     SettingsSaved {
-        clearing_bingtuo_pass: bool,
-        new_bingtuo_pass: String,
         result: Result<UpdateSettingsResponse, String>,
     },
     SettingsBalanceLoaded(Result<BingtuoBalanceResponse, String>),

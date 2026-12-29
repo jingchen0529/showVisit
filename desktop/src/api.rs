@@ -199,7 +199,6 @@ impl ApiClient {
         Ok(map)
     }
 
-
     pub fn get_showstart_options(&self) -> Result<ShowstartOptionsResponse, ApiError> {
         self.get_json("/sources/showstart/options")
     }
@@ -297,10 +296,6 @@ impl ApiClient {
 
     pub fn get_bingtuo_credentials(&self) -> Result<BingtuoPublicSettings, ApiError> {
         self.get_json("/settings/bingtuo")
-    }
-
-    pub fn get_bingtuo_password(&self) -> Result<BingtuoPasswordResponse, ApiError> {
-        self.get_json("/settings/bingtuo/password")
     }
 
     pub fn get_bingtuo_balance(&self) -> Result<BingtuoBalanceResponse, ApiError> {

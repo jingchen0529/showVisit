@@ -1,12 +1,13 @@
 """本地 FastAPI 服务装配。
 
-本地优先（local-first）：只监听 127.0.0.1，读本地固定 SQLite 库，
-前端页面从这里取数据。不面向公网，无鉴权。
+本地服务只监听 127.0.0.1，桌面端业务接口必须先完成中央授权密钥激活。
+健康检查和授权激活接口保持可访问，未激活时其余 API 统一返回 LICENSE_REQUIRED。
 """
 
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import asyncio
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,10 +18,16 @@ from app.routers import crawl, license as license_router, meta, settings, shows,
 from app.services.crawl_jobs import shutdown_job_manager
 from app.services.license_client import LicenseLockedError, get_license_client
 from app.services.remote_client import RemoteCloudError
+from app.services.remote_config import sync_remote_captcha_config
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    try:
+        await asyncio.to_thread(sync_remote_captcha_config)
+    except Exception:
+        # 未激活或中央服务暂不可用时保留启动流程，业务请求由授权门禁统一拒绝。
+        pass
     yield
     await shutdown_job_manager()
 
@@ -51,7 +58,12 @@ app.add_middleware(
 )
 
 
-_LICENSE_EXEMPT_PREFIXES = ("/api/health", "/api/license")
+_LICENSE_EXEMPT_PATHS = {
+    "/api/health",
+    "/api/license/status",
+    "/api/license/activate",
+    "/api/license/verify",
+}
 
 
 @app.middleware("http")
@@ -60,7 +72,7 @@ async def _license_gate_middleware(request: Request, call_next):
     if (
         request.method != "OPTIONS"
         and path.startswith("/api/")
-        and not path.startswith(_LICENSE_EXEMPT_PREFIXES)
+        and path not in _LICENSE_EXEMPT_PATHS
     ):
         client = get_license_client()
         if client.is_license_required() and not client.is_unlocked():
