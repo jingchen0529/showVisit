@@ -48,9 +48,9 @@ desktop/   Rust 原生 CPUI 桌面客户端（无浏览器/WebView 运行时）
   src/views/          crawl_view 采集 / shows_view 查询 / settings_view 设置 / license_unlock 授权
   src/api.rs          本地后端 REST 客户端（固定 127.0.0.1:8756）
   src/backend.rs      后端子进程托管、健康校验与优雅回收
-  src/updater.rs      原生自动更新器（OSS/GitHub latest.json + minisign 校验）
+  src/updater.rs      原生自动更新器（daxi latest.json + minisign 校验）
   release.json        桌面端版本号与更新源配置
-.github/workflows/release.yml   四平台并行打包 + 发 Release
+.github/workflows/release.yml   Windows 和 Linux 构建，Mac 负责汇总上传
 ```
 
 ## 本地开发
@@ -336,18 +336,7 @@ pytest
 
 ## 打包与发布
 
-推 tag 触发 `.github/workflows/release.yml`，四个 runner 并行原生打包并创建 Release：
-
-```bash
-git tag v1.0.0 && git push origin v1.0.0
-```
-
-| 产物 | runner | 安装包 |
-| --- | --- | --- |
-| windows-x86_64 | windows-latest | `.exe`（NSIS） |
-| macos-aarch64 | macos-15 | `.dmg` |
-| macos-x86_64 | macos-13 | `.dmg` |
-| linux-x86_64 | ubuntu-22.04 | `.deb` + `.AppImage` |
+在本机 Mac 运行 `.venv/bin/python -m scripts.release_desktop v1.0.38`，版本号按实际替换。GitHub Actions 构建 Windows 和 Linux，本机构建 macOS，全部通过后自动上传到 daxi 管理后台草稿。由管理员确认上线。详见 [BUILD.md](BUILD.md)。
 
 打包上有几条硬约束，改动前务必知道：
 
@@ -358,7 +347,7 @@ git tag v1.0.0 && git push origin v1.0.0
 - `desktop/Cargo.toml` 的 `[package.metadata.packager]` 声明了 `resources = [{ src = "../packaging/dist/daxi", target = "backend" }]`，具体格式由 CI 按平台传 `--formats`（Linux 不打 rpm，runner 没有 `rpmbuild`）。
 - 资源映射两侧要一起改：`Cargo.toml` 把后端映射到资源目录 `backend/`，`desktop/src/backend.rs:backend_exe()` 按 `backend` → `daxi` 顺序查找。这类不一致 CI 全绿、包能装，只在客户点开时表现为后端起不来。
 
-macOS 包目前**未签名未公证**（需要 Apple 开发者账号），客户首次打开要右键 → 打开。本地打包步骤与产物路径见 [BUILD.md](BUILD.md)。
+macOS 包采用本地临时签名和独立的更新包签名，尚未做 Apple Developer ID 签名和公证。
 
 ## 注意
 

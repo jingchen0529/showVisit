@@ -2,38 +2,31 @@
 
 桌面客户端已采用纯 Rust 原生 GUI 框架 **CPUI**（`desktop/`，CPU 渲染，无需 Node.js / WebView2 / WebKitGTK），通过 `cargo-packager` 生成各平台原生安装包。
 
-## 🚀 自动化打包（推荐）
+## 发布到 daxi 管理后台
 
-### 方式一：打 Tag 自动发布
+在 Apple 芯片 Mac 的仓库根目录运行，替换为要提交审核的新版本号。
+
 ```bash
-# 创建版本 tag（例如 v1.0.0）
-git tag v1.0.0
-git push origin v1.0.0
+.venv/bin/python -m scripts.release_desktop v1.0.38
 ```
 
-推送 tag 后，`Release` workflow 会自动：
-1. 在 Ubuntu 上运行 Python 后端单元测试和 Rust 桌面端单元测试（`verify`）
-2. 并行在 3 个 runner 上构建 PyInstaller 后端 + CPUI 原生桌面客户端（见下表）
-3. 使用 `minisign` 为 macOS `.app.tar.gz` 与 Windows `.exe` 生成单行 Base64 `.sig` 签名
-4. 创建 GitHub Release 并上传安装包与签名
-5. 组装并同步更新包与 `latest.json` 到阿里云 OSS 和 GitHub Release
+1. 入口要求本地 `main` 已提交并与 `origin/main` 一致。未跟踪的文件不会进入包。保持终端和网络可用。
+2. Mac 通过 `gh` 触发一次 `Release` 手动工作流。GitHub Actions 测试后原生构建 Windows x64 EXE 和 Linux x64 DEB、AppImage。GitHub 仅暂存一天的 Actions 产物，不创建 GitHub Release。推送标签不会触发此流程。
+3. 本机从相同提交独立导出源码，使用 PyInstaller、Rust、cargo-packager、ditto 和 hdiutil 生成 Apple 芯片 Mac 的 DMG 和 APP 更新包。使用本地临时签名，未做 Apple Developer ID 签名和公证。
+4. 入口核对运行编号、工作流、版本、提交、五个产物及 Windows 和 Mac 更新签名，保存在 `desktop/dist/<版本>/<运行编号>-*/assets/`。五个文件统一从本机上传，核对后台返回的文件大小、SHA-256 和签名。
+5. 在[后台版本发布页](https://daxi.idaolue.com/release/list)确认草稿的五个文件、两个更新平台及说明，人工点击发布后再检查 [latest.json](https://daxi.idaolue.com/api/releases/latest.json)。上传不会切换线上版本。回滚可在后台重新发布上一个已归档版本。
 
-| 产物 | runner | 安装包 |
-| --- | --- | --- |
-| windows-x86_64 | windows-latest | `.exe`（NSIS） |
-| macos-aarch64 | macos-15 | `.dmg` + `.app.tar.gz` |
-| linux-x86_64 | ubuntu-22.04 | `.deb` + `.AppImage` |
+### 验收与重试
 
-产物统一命名成 `Daolue-<tag>-<label>.<ext>`。
+- 只构建和验签，在命令后加 `--verify-only`，不读上传令牌、不创建草稿。
+- 只在 GitHub 页面运行工作流会得到两端产物。若网络或上传中断，或已在 GitHub 重跑失败任务，可用同一版本、同一提交追加 `--run-id 运行编号`，重新打包 Mac 并取回该次云端产物。产物过期则重新运行完整命令。
+- 上传按文件执行。若中途失败，后台可能已有部分文件，完成核对前不要发布。重试只用同一提交的同一草稿。更换源码或已上线后请用新版本号。
 
-> macOS 不打 universal 包：PyInstaller 后端是单架构的，universal 壳配单架构后端
-> 会在另一架构的机器上崩。所以只出 Apple Silicon 版 dmg。
+### 首次准备
 
-下载地址：`https://github.com/jingchen0529/ticket-lens/releases`
-
-### 方式二：手动触发打包
-GitHub Actions 页面手动运行 `Release`（`workflow_dispatch`）。手动触发只跑构建、
-产物留在 workflow artifacts 里，不创建 Release（创建 Release 只在 tag 推送时发生）。
+- 本机需已登录可操作此仓库的 GitHub CLI、Apple 开发工具、Rust、项目 Python 虚拟环境（含 PyInstaller 和 Playwright）、cargo-packager 0.11.8、minisign。脚本优先使用 `~/.local/share/daxi-release/bin`，其余工具来自 PATH。
+- Windows 签名沿用仓库密钥 `TAURI_SIGNING_PRIVATE_KEY`。本机使用 `~/.tauri/daolue_signing.key`，若有密码使用 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。两个签名均须通过 `desktop/release.json` 中的公钥验证。
+- 上传令牌保存在本机 `~/.config/daxi/ci-upload-token`（权限 600），内容须与服务端 `DAXI_SERVER_CI_UPLOAD_TOKEN` 一致。只使用后台 CI 上传权限，不将令牌放入 GitHub 或仓库。正式服务为 `https://daxi.idaolue.com`。
 
 ## 💻 本地开发与打包
 

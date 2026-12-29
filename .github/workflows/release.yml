@@ -1,29 +1,21 @@
 name: Release
+run-name: Desktop ${{ inputs.version }}
 
-# 打 tag（v*）自动在各平台打包并发布 GitHub Release；也可手动触发只跑构建。
-#
-# 关键约束（见 BUILD.md / 项目记忆）：
-# - PyInstaller 不能跨平台、也不能跨架构，所以每个目标平台/架构都要在对应 runner 上原生打后端。
-#   macOS 因此只出 arm64(macos-15) 原生包，不用 universal 壳（Intel 见 matrix 注释）。
-# - Playwright 的有头 Chromium 和无头 headless_shell 是两个不同二进制，两个都必须打进包。
-# - 桌面端已切换为原生 Rust CPUI（desktop/），不再依赖 Node.js / WebKitGTK / WebView2，
-#   统一由 cargo-packager 产出各平台原生安装包，并由 minisign 生成与 latest.json 兼容的 .sig。
+# 本机 Mac 触发并取回构建产物，统一上传后台草稿。
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
-        description: "手动构建版本号（如 v1.0.37），留空沿用开发版本"
-        required: false
+        description: "桌面版本号，例如 v1.0.38"
+        required: true
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ github.ref_name }}
-  cancel-in-progress: true
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
 
 jobs:
   verify:
@@ -69,6 +61,9 @@ jobs:
   build:
     name: Build ${{ matrix.label }}
     needs: verify
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      DAXI_BUNDLED_SERVER_URL: https://daxi.idaolue.com
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -78,17 +73,6 @@ jobs:
             os: windows-latest
             rust_target: x86_64-pc-windows-msvc
             bundles: nsis
-          # macOS 同时打 app + dmg：dmg 给客户首次安装，app 打包为 .app.tar.gz + .sig
-          # 供应用内自动更新器使用。
-          - label: macos-aarch64
-            os: macos-15
-            rust_target: aarch64-apple-darwin
-            bundles: app,dmg
-          # Intel Mac（macos-13）暂时下掉：runner 排队风险高，按需再恢复。
-          # - label: macos-x86_64
-          #   os: macos-13
-          #   rust_target: x86_64-apple-darwin
-          #   bundles: app,dmg
           - label: linux-x86_64
             os: ubuntu-22.04
             rust_target: x86_64-unknown-linux-gnu
@@ -107,10 +91,6 @@ jobs:
             libssl-dev libxkbcommon-dev libx11-dev libxcb1-dev \
             libwayland-dev libfontconfig1-dev libdbus-1-dev libfuse2
 
-      - name: Install minisign (macOS)
-        if: runner.os == 'macOS'
-        run: brew install minisign
-
       - name: Install minisign (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -121,30 +101,15 @@ jobs:
         with:
           python-version: "3.11"
 
-      # 必须在 PyInstaller 与桌面编译前同时写入桌面配置、Cargo.toml 和后端构建身份。
-      - name: Stamp release identity from tag
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+      - name: Stamp desktop and backend version
         shell: bash
-        env:
-          DAXI_ADMIN_SERVER_URL: ${{ secrets.DAXI_ADMIN_SERVER_URL }}
-          RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
-          BACKEND_BUILD_ID: ${{ github.sha }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          version="${RELEASE_VERSION#v}"
-          if [[ "${DAXI_ADMIN_SERVER_URL:-}" == https://* ]]; then
-            updater_url="${DAXI_ADMIN_SERVER_URL%/}/api/releases/latest.json"
-          else
-            updater_url="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json"
-          fi
+          [[ "$RELEASE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           python scripts/stamp_release.py \
-            --version "$version" \
-            --build-id "$BACKEND_BUILD_ID" \
-            --updater-url "$updater_url"
-          echo "stamped desktop/backend version: $version"
-          echo "stamped backend build id: $BACKEND_BUILD_ID"
-          echo "stamped updater endpoint: $updater_url"
+            --version "${RELEASE_VERSION#v}" \
+            --build-id "$GITHUB_SHA" \
+            --updater-url "${DAXI_BUNDLED_SERVER_URL}/api/releases/latest.json"
 
       - name: Install uv
         run: pip install uv
@@ -171,7 +136,6 @@ jobs:
 
       # 运行时 app/core/paths.py:setup_browser_env() 会把 PLAYWRIGHT_BROWSERS_PATH
       # 指向后端 exe 同级的 ms-playwright/。
-      # macOS 必须用 ditto：cp -R 会破坏 Chromium .app bundle 里的符号链接和权限。
       - name: Bundle Chromium into backend dist
         shell: bash
         run: |
@@ -179,13 +143,7 @@ jobs:
           src="pw-browsers"
           dst="packaging/dist/daxi/ms-playwright"
           mkdir -p "$dst"
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            for d in "$src"/*; do
-              ditto "$d" "$dst/$(basename "$d")"
-            done
-          else
-            cp -r "$src"/* "$dst"/
-          fi
+          cp -r "$src"/* "$dst"/
           ls -la "$dst"
 
       # 有头和无头是两个不同的 Chromium 二进制，客户场景两个都要用到，
@@ -216,20 +174,13 @@ jobs:
       - name: Install cargo-packager
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-packager
+          tool: cargo-packager@0.11.8
 
       - name: Build & package CPUI desktop
         working-directory: desktop
         shell: bash
-        env:
-          # 管理后台与中央授权服务共用同一公网入口，正式包把该地址编译进桌面壳。
-          DAXI_BUNDLED_SERVER_URL: ${{ secrets.DAXI_ADMIN_SERVER_URL }}
         run: |
           set -euxo pipefail
-          if [[ "${DAXI_BUNDLED_SERVER_URL:-}" != https://* ]]; then
-            echo "::error::桌面包必须配置 HTTPS 的 DAXI_ADMIN_SERVER_URL，以便内置中央平台地址"
-            exit 1
-          fi
           cargo build --release --target ${{ matrix.rust_target }}
           if ! cargo packager --release --target ${{ matrix.rust_target }} --formats ${{ matrix.bundles }}; then
             # 某些 cargo-packager 版本复制出的 AppRun 权限为 0744，appimagetool 拒绝打包。
@@ -244,84 +195,36 @@ jobs:
             test -n "$(find dist -maxdepth 2 -name '*.deb' -print -quit)"
           fi
 
-      # 收集两类产物并完成 minisign 签名：
-      #   1) 面向人的安装包（dmg/exe/deb/AppImage）——客户手动下载安装那一次用。
-      #   2) updater 产物（macOS *.app.tar.gz / Windows *-windows-x86_64.exe）及其单行 Base64 .sig。
-      - name: Collect and sign installers
+      - name: Collect Linux installers
+        if: runner.os == 'Linux'
         shell: bash
         env:
           LABEL: ${{ matrix.label }}
-          RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir release-assets
+          for ext in deb AppImage; do
+            src=$(find desktop/dist -maxdepth 2 -type f -name "*.$ext" -print -quit)
+            test -s "$src"
+            cp "$src" "release-assets/Daolue-${RELEASE_VERSION}-${LABEL}.$ext"
+          done
+
+      - name: Collect and sign Windows installer
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          LABEL: ${{ matrix.label }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          version="${RELEASE_VERSION}"
-          case "$version" in refs/*|"") version="dev" ;; esac
-
-          dist="desktop/dist"
-          out="release-assets"
-          mkdir -p "$out"
-
-          if [ ! -d "$dist" ]; then
-            echo "::error::未找到 cargo-packager 输出目录: $dist"
-            find desktop -maxdepth 3 || true
-            exit 1
-          fi
-
-          found=0
-
-          # 1) 收集安装包：dmg / msi / deb / AppImage / rpm
-          while IFS= read -r f; do
-            ext="${f##*.}"
-            cp "$f" "$out/Daolue-${version}-${LABEL}.${ext}"
-            echo "collected installer: Daolue-${version}-${LABEL}.${ext}"
-            found=$((found + 1))
-          done < <(find "$dist" -maxdepth 2 -type f \
-            \( -name '*.dmg' -o -name '*.msi' \
-               -o -name '*.deb' -o -name '*.AppImage' -o -name '*.rpm' \) | sort)
-
-          # 2) macOS updater: 将 .app 打包为 .app.tar.gz 并签名
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            app_dir=$(find "$dist" -maxdepth 2 -type d -name '*.app' | head -1 || true)
-            if [ -z "$app_dir" ]; then
-              echo "::error::未找到 macOS .app bundle（updater 产物需要它）"
-              find "$dist" -maxdepth 2 || true
-              exit 1
-            fi
-            tar_name="Daolue-${version}-${LABEL}.app.tar.gz"
-            COPYFILE_DISABLE=1 tar -czf "$out/$tar_name" \
-              -C "$(dirname "$app_dir")" "$(basename "$app_dir")"
-            echo "created updater tarball: $tar_name"
-            if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
-              python scripts/sign_updater_artifact.py "$out/$tar_name"
-            fi
-            found=$((found + 1))
-          fi
-
-          # 3) Windows NSIS 安装包同时作为 updater 产物并签名
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            exe_file=$(find "$dist" -maxdepth 2 -type f -name '*.exe' | head -1 || true)
-            if [ -z "$exe_file" ]; then
-              echo "::error::未找到 Windows NSIS 安装包 (.exe)"
-              find "$dist" -maxdepth 2 || true
-              exit 1
-            fi
-            win_name="Daolue-${version}-${LABEL}.exe"
-            cp "$exe_file" "$out/$win_name"
-            echo "collected windows installer/updater: $win_name"
-            if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
-              python scripts/sign_updater_artifact.py "$out/$win_name"
-            fi
-            found=$((found + 1))
-          fi
-
-          if [ "$found" -eq 0 ]; then
-            echo "::error::desktop/dist 里没有任何产物"
-            find "$dist" -maxdepth 3 || true
-            exit 1
-          fi
-          ls -la "$out"
+          mkdir release-assets
+          src=$(find desktop/dist -maxdepth 2 -type f -name '*.exe' -print -quit)
+          test -s "$src"
+          exe="release-assets/Daolue-${RELEASE_VERSION}-${LABEL}.exe"
+          cp "$src" "$exe"
+          python scripts/sign_updater_artifact.py "$exe"
+          test -s "$exe.sig"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -329,155 +232,4 @@ jobs:
           name: release-assets-${{ matrix.label }}
           path: release-assets/*
           if-no-files-found: error
-
-  publish:
-    name: Publish GitHub Release
-    needs: build
-    runs-on: ubuntu-22.04
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      contents: write
-    steps:
-      # 需要仓库内容来读 CHANGELOG 与 commit 历史；fetch-depth: 0 才能取到
-      # 上一个 tag，否则 commit 区间算不出来（浅克隆只有当前 tag 一个提交）。
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: release-assets-*
-          path: release-assets
-          merge-multiple: true
-
-      - name: List assets
-        run: ls -la release-assets
-
-      # 说明正文按本次实际变更生成：CHANGELOG 里有该版本段落就用人工撰写的描述，
-      # 缺失时降级为按 commit 前缀归类，保证 Release 页面不会只剩下载链接。
-      - name: Render release notes
-        run: |
-          set -euo pipefail
-          python3 scripts/render_release_notes.py \
-            --tag "$GITHUB_REF_NAME" \
-            --repo "$GITHUB_REPOSITORY" \
-            --output release-notes.md
-          echo "--- rendered release notes ---"
-          cat release-notes.md
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: Daolue ${{ github.ref_name }}
-          draft: false
-          prerelease: false
-          fail_on_unmatched_files: true
-          body_path: release-notes.md
-          files: release-assets/*
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  # 发版后生成 GitHub 备用 latest.json，并将全部构建产物直接上传到自建管理后台本地存储（不再同步阿里云 OSS）。
-  assemble-latest-json:
-    name: Assemble GitHub latest.json & Upload to Admin
-    needs: publish
-    runs-on: ubuntu-22.04
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Download all release assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euxo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          mkdir -p dl
-          gh release download "$TAG" --dir dl --repo "$GITHUB_REPOSITORY"
-          ls -la dl
-
-      - name: Generate GitHub latest.json
-        env:
-          REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          VERSION="${TAG#v}"
-          PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          github_base_url="https://github.com/${REPO}/releases/download/${TAG}"
-
-          mac_file=""; mac_sig=""
-          win_file=""; win_sig=""
-          shopt -s nullglob
-          for sig in dl/*.sig; do
-            base=${sig%.sig}
-            fname=$(basename "$base")
-            sig_content=$(tr -d '\r\n' < "$sig")
-            case "$fname" in
-              *macos-aarch64.app.tar.gz) mac_file="$fname"; mac_sig="$sig_content" ;;
-              *windows-x86_64.exe)       win_file="$fname"; win_sig="$sig_content" ;;
-            esac
-          done
-
-          if [ -z "$mac_file" ] || [ -z "$mac_sig" ] || \
-             [ -z "$win_file" ] || [ -z "$win_sig" ]; then
-            echo "::error::latest.json 平台条目不完整——updater 产物或 .sig 缺失"
-            exit 1
-          fi
-
-          {
-            echo '{'
-            echo "  \"version\": \"$VERSION\","
-            echo "  \"notes\": \"Release $TAG\","
-            echo "  \"pub_date\": \"$PUB_DATE\","
-            echo '  "platforms": {'
-            printf '    "darwin-aarch64": {"signature": "%s", "url": "%s/%s"},\n' \
-              "$mac_sig" "$github_base_url" "$mac_file"
-            printf '    "windows-x86_64": {"signature": "%s", "url": "%s/%s"}\n' \
-              "$win_sig" "$github_base_url" "$win_file"
-            echo '  }'
-            echo '}'
-          } > latest.json
-          echo "Generated GitHub latest.json:"
-          cat latest.json
-
-      - name: Upload latest.json to GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euxo pipefail
-          gh release upload "$GITHUB_REF_NAME" latest.json --clobber --repo "$GITHUB_REPOSITORY"
-
-      - name: Setup Python 3.11 for admin uploader
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Upload release assets to self-hosted Admin Server
-        env:
-          DAXI_ADMIN_SERVER_URL: ${{ secrets.DAXI_ADMIN_SERVER_URL }}
-          DAXI_CI_UPLOAD_TOKEN: ${{ secrets.DAXI_CI_UPLOAD_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${DAXI_ADMIN_SERVER_URL:-}" ] || [ -z "${DAXI_CI_UPLOAD_TOKEN:-}" ]; then
-            echo "::notice::未配置 DAXI_ADMIN_SERVER_URL 或 DAXI_CI_UPLOAD_TOKEN，跳过上传至自建管理后台"
-            exit 0
-          fi
-          pip install --quiet httpx
-          python3 scripts/render_release_notes.py \
-            --tag "$GITHUB_REF_NAME" \
-            --repo "$GITHUB_REPOSITORY" \
-            --output release-notes.md
-          python3 scripts/upload_release_to_admin.py \
-            --server-url "$DAXI_ADMIN_SERVER_URL" \
-            --token "$DAXI_CI_UPLOAD_TOKEN" \
-            --tag "$GITHUB_REF_NAME" \
-            --assets-dir dl \
-            --notes-file release-notes.md \
-            --commit-sha "$GITHUB_SHA"
+          retention-days: 1

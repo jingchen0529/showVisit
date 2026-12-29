@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -109,6 +110,8 @@ def upload_release(
                 f"创建/更新版本草稿失败 ({upsert_resp.status_code}): {upsert_resp.text}"
             )
         release_info = upsert_resp.json()
+        if release_info["release"]["status"] != "draft":
+            raise RuntimeError("后台返回的版本不是草稿，停止上传")
 
         uploaded: list[dict[str, Any]] = []
         for file_path, sig_text in assets:
@@ -131,6 +134,13 @@ def upload_release(
                     f"上传产物 {file_path.name} 失败 ({resp.status_code}): {resp.text}"
                 )
             item = resp.json()
+            with file_path.open("rb") as fp:
+                digest = hashlib.file_digest(fp, "sha256").hexdigest()
+            if (item.get("fileName") != file_path.name
+                    or item.get("fileSize") != file_path.stat().st_size
+                    or item.get("sha256") != digest
+                    or item.get("signature", "") != sig_text):
+                raise RuntimeError(f"{file_path.name} 上传后文件信息、SHA-256 或签名不匹配")
             uploaded.append(item)
             print(
                 f"uploaded: {file_path.name} "

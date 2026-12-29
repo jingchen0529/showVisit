@@ -28,7 +28,7 @@ flowchart LR
 - **中央服务端 (`server/`)**：统一托管 PostgreSQL 中的演出数据（`shows`、`raw_items`、`crawl_runs`）、平台/城市/分类主数据（`platforms`、`cities`、`categories`）、设备永久绑定密钥（`license_keys`、`license_events`）与后台 RBAC（`admin_users`、`admin_roles`、`admin_menus`、`admin_audit_logs`）。
 - **运行门禁**：桌面端默认强制授权，未完成设备密钥激活时，除健康检查和授权状态/激活/复检接口外的所有本地 API 均返回 `403 LICENSE_REQUIRED`。激活后才允许查询、采集、设置、导出和本地迁移等功能。
 - 当前开发运行态也按强制授权启动。没有有效密钥时桌面端只保留健康检查和授权解锁页，业务数据不会回退到本地免密模式。
-- 桌面端中央平台地址在编译时通过 `DAXI_BUNDLED_SERVER_URL` 写入桌面壳，激活页只要求输入授权密钥。正式发布沿用 GitHub Actions 的 `DAXI_ADMIN_SERVER_URL` 注入该地址，随包后端同时以 `DAXI_SERVER_URL` 强制使用它，避免用户数据目录中的旧配置覆盖平台地址。源码开发未注入时回落 `http://127.0.0.1:8800`。
+- 桌面端中央平台地址在编译时通过 `DAXI_BUNDLED_SERVER_URL` 写入桌面壳，激活页只要求输入授权密钥。正式构建使用 `https://daxi.idaolue.com`，随包后端同时以 `DAXI_SERVER_URL` 强制使用它，避免用户数据目录中的旧配置覆盖平台地址。源码开发未注入时回落 `http://127.0.0.1:8800`。
 
 ## 2. 一机一密不可解绑机制
 
@@ -87,7 +87,7 @@ flowchart LR
   - `/ticket/shows`：云端演出数据管理（跨渠道查询、筛选、详情、SQLite 导入、删除预览与清理、CSV/Excel 导出）
   - `/ticket/platforms`：票务平台主数据维护（平台名称、接口地址、启停、排序与每个平台的城市同步按钮）
   - `/ticket/cities`：城市主数据维护（按平台筛选、启停、热门标记和排序）
-  - `/release/list`：客户端版本发布管理（GitHub Actions `POST /api/ci/releases*` 自动上传或后台手动上传安装包至服务器本地磁盘、编辑更新说明、一键发布/回滚/撤回、标准 `/api/releases/latest.json` 输出、最低兼容版本强更门禁、终端版本分布监控）
+  - `/release/list`：客户端版本发布管理（本机汇总后通过 `POST /api/ci/releases*` 自动上传或后台手动上传安装包至服务器本地磁盘、编辑更新说明、一键发布/回滚/撤回、标准 `/api/releases/latest.json` 输出、最低兼容版本强更门禁、终端版本分布监控）
   - `/license/list`：桌面端密钥管理（批量生成、一次性导出明文、设备绑定详情、停用/吊销，无解绑操作）
   - `/system/user`：管理员管理
   - `/system/role`：角色与树形菜单/按钮权限分配
@@ -105,6 +105,4 @@ flowchart LR
 
 ### 仅向管理后台发布桌面包
 
-GitHub Actions 的 `Release` 手动构建可填写 `version`（例如 `v1.0.37`）。将仓库 Secret `DAXI_ADMIN_SERVER_URL` 设为 `https://daxi.idaolue.com` 后，桌面服务地址和首选更新清单使用同一域名。未填写版本的普通分支构建仍使用开发版身份。
-
-手动构建不会创建 GitHub Release。核对运行的提交号，下载同一次运行的三个平台产物，在后台版本管理创建草稿，上传安装包并为 Windows EXE 和 macOS 更新包附上对应签名。核对文件大小、SHA-256 和签名后发布，再检查 `/api/releases/latest.json`。推送 `v*` 标签会额外触发公开 GitHub Release。
+以 [BUILD.md](../../BUILD.md) 为准。本机 Mac 触发 GitHub Actions 构建 Windows 和 Linux，同时构建 Apple 芯片 Mac 包。所有平台按同一提交和版本汇总，签名和文件清单验证通过后，本机使用专用令牌上传到管理后台草稿。管理员确认发布后客户端才能获取该版本。GitHub Actions 仅暂存构建产物。

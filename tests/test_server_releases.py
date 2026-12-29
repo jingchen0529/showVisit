@@ -282,3 +282,43 @@ def test_ci_upload_disabled_when_token_unset(
     with client:
         r = client.post("/api/ci/releases", json={"version": "1.0.37"})
         assert r.status_code == 503
+
+
+def test_ci_desktop_upload_stays_draft(tmp_path, monkeypatch):
+    from scripts.release_desktop import check_files
+
+    _, client, _ = _make_server(tmp_path, monkeypatch)
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    for suffix in ("windows-x86_64.exe", "linux-x86_64.deb", "linux-x86_64.AppImage",
+                   "macos-aarch64.dmg", "macos-aarch64.app.tar.gz"):
+        path = assets / f"Daolue-v1.0.38-{suffix}"
+        path.write_text(suffix)
+        if suffix.endswith((".exe", ".tar.gz")):
+            Path(str(path) + ".sig").write_text("test-signature")
+    check_files(assets, "v1.0.38")
+    with client:
+        result = upload_release(server_url="http://testserver", token="ci-secret-token-123456",
+                                tag="v1.0.38", assets_dir=assets, commit_sha="abc", client=client)
+        assert len(result["assets"]) == 5
+        rel_id = result["release"]["release"]["id"]
+        rel = client.get(f"/api/admin/releases/{rel_id}", headers=_admin_headers(client)).json()["data"]
+        assert rel["status"] == "draft" and rel["commitSha"] == "abc"
+        assert rel["manifestPlatforms"] == ["darwin-aarch64", "windows-x86_64"]
+        assert client.get("/api/releases/latest.json").status_code == 404
+
+
+def test_ci_upload_checks_server_hash(tmp_path):
+    import httpx
+
+    (tmp_path / "example.deb").write_bytes(b"sample")
+
+    def reply(request):
+        if request.url.path == "/api/ci/releases":
+            return httpx.Response(200, json={"release": {"status": "draft"}})
+        return httpx.Response(200, json={"fileName": "example.deb", "fileSize": 6, "sha256": "wrong"})
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        with pytest.raises(RuntimeError, match="SHA-256"):
+            upload_release(server_url="http://testserver", token="test", tag="v1.0.38",
+                           assets_dir=tmp_path, client=client)
