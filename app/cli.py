@@ -87,7 +87,7 @@ def crawl(
         "all",
         "--sources",
         "-s",
-        help="数据源代码或中文名，逗号分隔；all=全部13个平台",
+        help="数据源代码或中文名，逗号分隔；all=全部21个平台",
     ),
     city: Optional[list[str]] = typer.Option(
         None,

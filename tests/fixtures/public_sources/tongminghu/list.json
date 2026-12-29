@@ -1,0 +1,12 @@
+{
+  "statusCode": 200,
+  "comments": "成功",
+  "data": {
+    "isLastPage": true,
+    "pagination": {"total": 2},
+    "searchData": [
+      {"showId":"show-1","showName":"【北京】《钦差大臣》","cityName":"北京市","cityId":"1101","showStatus":"ONSALE","minOriginalPrice":98,"posterUrl":"https://cdn.ticketmars.com/poster.jpg","venueId":"6b0524c7cee15c0001407776","venueName":"通明湖中演大剧院","backendCategory":{"displayName":"话剧"},"firstShowTime":1799407800000,"lastShowTime":1799407800000,"soldOut":false},
+      {"showId":"other-venue","showName":"其他剧院项目","cityName":"北京市","showStatus":"ONSALE","minOriginalPrice":50,"venueId":"other","venueName":"其他剧院","firstShowTime":1799407800000,"lastShowTime":1799407800000}
+    ]
+  }
+}

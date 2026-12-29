@@ -15,6 +15,8 @@ export const SOURCE_LABELS: Record<string, string> = {
   fcchbj: '中山公园音乐堂',
   maoyan: '猫眼演出',
   mahua: '开心麻花',
+  ailehui: '爱乐汇',
+  tongminghu: '通明湖中演大剧院',
   ncpa: '国家大剧院',
   poly: '保利票务',
   showstart: '秀动',

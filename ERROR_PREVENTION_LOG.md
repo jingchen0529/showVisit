@@ -67,3 +67,12 @@
 | 儿艺场次不可选时官方只灰显不标原因，场次级“售罄”与“已关闭”需要区分 | 状态按官方按钮逻辑映射：`saleflag=2` 已取消、`saleable=1` 在售、其余已过关闭时间记停售、未过记未知；项目级无可选场次按官方“已售罄” | `test_session_status_follows_the_official_session_chip`、`test_project_status_follows_the_official_buy_button`、`test_tier_status_follows_the_official_price_chip` |
 | 新适配器的端到端测试直接调用 `crawl()`，而基类在内部自建 HTTP 客户端，注入的 mock 未被使用，测试对线上发了未节流的真实请求 | 测试改为 monkeypatch 客户端工厂，使 `crawl()` 创建的客户端只走 mock 传输，并断言全部请求都经过 mock | `test_shared_lifecycle_persists_every_complete_project`（25 个请求全部命中 mock，耗时 0.2s） |
 | 来源需要在 Python 枚举、桌面端 Rust 目录、管理端 TS 标签三处分别登记，任一处遗漏都不会被现有测试发现 | 新增三端一致性测试与桌面端目录单测 | `test_source_catalog_is_the_same_in_backend_desktop_and_admin`、`source_catalog.rs` 的 `lists_maitix_hall_puppet_and_children_sources_with_labels` |
+
+## 2026-12-29：爱乐汇与通明湖中演大剧院公开来源接入
+
+| 问题与原因 | 修复 | 防复发证据 |
+|---|---|---|
+| 爱乐汇购票通详情偶发返回带非法空格的响应头，HTTP 客户端会在拿到 HTML 前抛出协议错误 | 详情页和票档请求保留标准 HTTP 路径，遇到该协议错误时使用同一公开 URL 的 urllib 回退，不引入登录态 | `test_ailehui_crawler.py` 的详情、票档与回退用例；真实详情 3 场完整 |
+| 通明湖列表包含其他场馆项目，直接按关键词会混入结果；动态场次或票档接口失败时丢失静态日历 | 按通明湖固定场馆 ID 过滤；静态场次始终保留，动态失败逐场标记不完整并阻止详情误报 complete | `test_tongminghu_crawler.py` 的场馆过滤、动态失败和票档回归；真实列表 4 项 |
+| `canBuyCount=999999` 是票星球库存哨兵，不能当作实际余票数 | 只用该字段判断售卖状态，不落实际库存数量 | 通明湖票档夹具与详情状态断言 |
+| 用户从微信分享复制的名称包含【】包装和小程序深链，单纯按精确中文名解析会漏源 | 增加品牌包含匹配、儿艺深链和天桥 URL 别名，并保留来源去重 | `test_public_integration.py` 覆盖 33 个来源解析用例 |

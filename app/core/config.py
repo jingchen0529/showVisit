@@ -306,6 +306,8 @@ class SourcesConfig(BaseModel):
     cntc: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://eryi.cntc.org.cn"))
     bjrmjc: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://bjrmjc.maitix.com"))
     mahua: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="http://h5.kaixinguopiao.com"))
+    ailehui: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="http://ayhyskj.goupiaotong.cn"))
+    tongminghu: SourceEndpointConfig = Field(default_factory=lambda: SourceEndpointConfig(base_url="https://m.piaoxingqiu.com"))
 
 
 class StorageConfig(BaseModel):

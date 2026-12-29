@@ -1,0 +1,9 @@
+{
+  "2099-01-01 19:30": {"code": 1, "list": [
+    {"priceID": "900011", "price": "180.00", "suit": "", "price_class": ""},
+    {"priceID": "900012", "price": "280.00", "suit": "早鸟", "price_class": "zhekou"}
+  ]},
+  "2099-01-02 19:30": {"code": 1, "list": [
+    {"priceID": "900013", "price": "380.00", "suit": "学生票", "price_class": ""}
+  ]}
+}

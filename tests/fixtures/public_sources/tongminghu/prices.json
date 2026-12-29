@@ -1,0 +1,1 @@
+{"statusCode":200,"data":{"seatPlans":[{"seatPlanId":"tier-98","seatPlanName":"98元(100*1)","originalPrice":98,"unitQty":1,"isCombo":true,"isStopSale":false,"saleStarted":true,"channelHideFlag":false},{"seatPlanId":"tier-180","seatPlanName":"180元","originalPrice":180,"unitQty":1,"isCombo":false,"isStopSale":false,"saleStarted":true,"channelHideFlag":false}]}}

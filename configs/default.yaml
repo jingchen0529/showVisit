@@ -26,7 +26,7 @@ crawl:
   - 上海
   keywords: []
   # 0 = 按各源分页信息遍历全部列表；正整数限制每个城市/关键词的列表页数。
-  # 新增10个公开来源建议显式指定北京（CLI: -c 北京）；配置中的上海保留给原有来源。
+  # 公开来源建议显式指定北京（CLI: -c 北京）；配置中的上海保留给原有来源。
   max_pages: 0
   request_delay_seconds: 1.5
   scroll_pause_ms: 800
@@ -138,6 +138,14 @@ sources:
   mahua:
     # 开心麻花当前公开 H5 入口会从 HTTPS 重定向到 HTTP，适配器只读取公开演出数据。
     base_url: http://h5.kaixinguopiao.com
+    enabled: true
+  ailehui:
+    # 爱乐汇公开页面由购票通托管，读取列表、详情、场次和票档，不使用微信登录态。
+    base_url: http://ayhyskj.goupiaotong.cn
+    enabled: true
+  tongminghu:
+    # 通明湖通过中演票+公开 CYY 接口提供匿名演出目录，不使用微信登录态。
+    base_url: https://m.piaoxingqiu.com
     enabled: true
 storage:
   backend: sqlite

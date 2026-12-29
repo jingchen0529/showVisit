@@ -24,12 +24,18 @@ def test_new_sources_parse_via_cli_and_api_and_have_config():
     from app.cli import _parse_sources as cli_parse
     from app.routers.crawl import _parse_sources as api_parse
     expected={'ncpa','bjry','cadxy','bjjxxys','bjmlfdjy','chinaopera','poly','fcchbj','daeyes','tqpac',
-              'bjyyt','zgmoys','bjetysjy','cntc','bjrmjc','mahua'}
+              'bjyyt','zgmoys','bjetysjy','cntc','bjrmjc','mahua','ailehui','tongminghu'}
     assert expected <= {s.value for s in cli_parse('all')}
     assert expected <= {s.value for s in api_parse(['all'])}
     assert cli_parse('国家大剧院,bjry,bjry')==[SourcePlatform.NCPA,SourcePlatform.BJRY]
     assert api_parse(['天桥艺术中心'])==[SourcePlatform.TQPAC]
     assert cli_parse('开心麻花') == [SourcePlatform.MAHUA]
+    assert cli_parse('爱乐汇') == [SourcePlatform.AILEHUI]
+    assert cli_parse('通明湖中演大剧院小程序') == [SourcePlatform.TONGMINGHU]
+    assert api_parse(['中国儿艺在线购票', '北京天桥艺术中心-小程序']) == [SourcePlatform.CNTC, SourcePlatform.TQPAC]
+    assert api_parse(['#小程序://中国儿艺在线购票/YJPKbkTosD5yxLu']) == [SourcePlatform.CNTC]
+    assert api_parse(['【爱乐汇】小程序', '【通明湖中演大剧院】小程序']) == [SourcePlatform.AILEHUI, SourcePlatform.TONGMINGHU]
+    assert api_parse(['【中国儿童艺术剧院】#小程序://中国儿艺在线购票/YJPKbkTosD5yxLu', '【北京天桥艺术中心-小程序】https://www.tqpac.com/list']) == [SourcePlatform.CNTC, SourcePlatform.TQPAC]
     assert cli_parse('北京儿艺,北京音乐厅,中国木偶艺术剧院,中国儿艺,人民剧场')==[
         SourcePlatform.BJETYSJY,SourcePlatform.BJYYT,SourcePlatform.ZGMOYS,SourcePlatform.CNTC,SourcePlatform.BJRMJC]
     cfg=AppConfig()
@@ -110,7 +116,7 @@ def test_sold_out_session_does_not_inherit_project_onsale():
 
 @pytest.mark.parametrize('source', [
     'ncpa', 'bjry', 'cadxy', 'bjjxxys', 'bjmlfdjy', 'chinaopera',
-    'fcchbj', 'poly', 'daeyes', 'tqpac', 'bjyyt', 'zgmoys', 'bjetysjy', 'cntc', 'bjrmjc', 'mahua',
+    'fcchbj', 'poly', 'daeyes', 'tqpac', 'bjyyt', 'zgmoys', 'bjetysjy', 'cntc', 'bjrmjc', 'mahua', 'ailehui', 'tongminghu',
 ])
 def test_public_session_does_not_use_last_project_start_as_end(source):
     raw = sample(source, 'single')

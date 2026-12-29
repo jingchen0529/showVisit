@@ -25,6 +25,8 @@ pub const PUBLIC_SOURCES: &[&str] = &[
     "cntc",
     "bjrmjc",
     "mahua",
+    "ailehui",
+    "tongminghu",
 ];
 
 pub const ALL_SOURCES: &[&str] = &[
@@ -47,6 +49,8 @@ pub const ALL_SOURCES: &[&str] = &[
     "cntc",
     "bjrmjc",
     "mahua",
+    "ailehui",
+    "tongminghu",
 ];
 
 pub const PRICE_UNAVAILABLE_TEXT: &str = "该渠道不支持购买";
@@ -73,6 +77,8 @@ pub fn source_label(source: &str) -> &'static str {
         "cntc" => "中国儿童艺术剧院",
         "bjrmjc" => "北京人民剧场",
         "mahua" => "开心麻花",
+        "ailehui" => "爱乐汇",
+        "tongminghu" => "通明湖中演大剧院",
         _ => "",
     }
 }
@@ -637,8 +643,8 @@ mod tests {
         assert_eq!(source_label("cntc"), "中国儿童艺术剧院");
         assert_eq!(source_label("bjrmjc"), "北京人民剧场");
         assert!(PUBLIC_SOURCES.iter().all(|s| ALL_SOURCES.contains(s)));
-        assert_eq!(ALL_SOURCES.len(), 19);
-        assert_eq!(resolve_sources("all").len(), 19);
+        assert_eq!(ALL_SOURCES.len(), 21);
+        assert_eq!(resolve_sources("all").len(), 21);
     }
 
     #[test]
