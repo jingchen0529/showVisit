@@ -151,35 +151,19 @@ pub struct MetaCategory {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct PlatformMetaEntry {
     #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub sort_order: i32,
+    #[serde(default)]
     pub cities: Vec<MetaCity>,
     #[serde(default)]
     pub categories: Vec<MetaCategory>,
-    /// 当后端返回了该键（即便值为 null）时表示该来源支持动态城市同步。
     #[serde(default)]
     pub cities_synced_at: Option<String>,
-    #[serde(skip)]
-    pub has_dynamic_cities: bool,
 }
 
 pub type PlatformMetaMap = BTreeMap<String, PlatformMetaEntry>;
 
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct MetaSyncCounts {
-    #[serde(default)]
-    pub fetched: u64,
-    #[serde(default)]
-    pub added: u64,
-    #[serde(default)]
-    pub updated: u64,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct MetaSyncResponse {
-    #[serde(default)]
-    pub cities: MetaSyncCounts,
-    #[serde(default)]
-    pub synced_at: String,
-}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ShowstartSite {

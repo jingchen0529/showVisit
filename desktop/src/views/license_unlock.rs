@@ -3,12 +3,12 @@
 use cpui::{IconName, Ui};
 
 use crate::device::DeviceIdentity;
+use crate::config::bundled_server_url;
 use crate::models::{ActivateLicenseRequest, LicenseStatus};
 use crate::theme::{accent_soft_bg, accent_soft_border, accent_text, tile_border, tile_surface};
 use crate::views::settings_view::format_short_fingerprint;
 
 pub struct LicenseUnlockState {
-    pub server_url: String,
     pub license_key: String,
     pub submitting: bool,
     pub verifying: bool,
@@ -19,7 +19,6 @@ pub struct LicenseUnlockState {
 impl Default for LicenseUnlockState {
     fn default() -> Self {
         Self {
-            server_url: "http://127.0.0.1:8800".to_string(),
             license_key: String::new(),
             submitting: false,
             verifying: false,
@@ -38,11 +37,6 @@ pub enum LicenseUnlockAction {
 
 impl LicenseUnlockState {
     pub fn sync_from_status(&mut self, status: &LicenseStatus) {
-        if !status.server_url.is_empty()
-            && (self.server_url.is_empty() || self.server_url == "http://127.0.0.1:8800")
-        {
-            self.server_url = status.server_url.clone();
-        }
         if !status.last_error.is_empty() && !self.submitting {
             self.error_message = status.last_error.clone();
         }
@@ -189,15 +183,6 @@ impl LicenseUnlockState {
                                     });
                             });
 
-                        // Form
-                        ui.field("中央服务器地址").children(|ui| {
-                            ui.text_input(&mut self.server_url)
-                                .placeholder("例如 http://127.0.0.1:8800 或 https://api.example.com")
-                                .mono()
-                                .w_fill()
-                                .disabled(self.submitting);
-                        });
-
                         let key_label = match status.filter(|s| !s.key_mask.is_empty()) {
                             Some(st) => format!("授权密钥（本机记录：{}）", st.key_mask),
                             None => "授权密钥".to_string(),
@@ -232,12 +217,9 @@ impl LicenseUnlockState {
                                 .disabled(self.submitting)
                                 .clicked();
                             if (clicked_activate || submitted_key) && !self.submitting {
-                                let target_url =
-                                    self.server_url.trim().trim_end_matches('/').to_string();
+                                let target_url = bundled_server_url();
                                 let raw_key = self.license_key.trim().to_uppercase();
-                                if target_url.is_empty() {
-                                    self.error_message = "请填写中央授权服务器地址".to_string();
-                                } else if raw_key.is_empty() {
+                                if raw_key.is_empty() {
                                     self.error_message = "请输入授权密钥".to_string();
                                 } else {
                                     self.error_message.clear();

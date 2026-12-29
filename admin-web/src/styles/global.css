@@ -1,0 +1,411 @@
+:root {
+  --daxi-bg: #f5f7fa;
+  --daxi-surface: #ffffff;
+  --daxi-border: #e8ecf2;
+  --daxi-text: #0f172a;
+  --daxi-text-muted: #64748b;
+  --daxi-sider-bg: var(--daxi-bg);
+  --daxi-sider-border: var(--daxi-border);
+}
+
+[data-theme='dark'] {
+  --daxi-bg: #0b1120;
+  --daxi-surface: #141c2f;
+  --daxi-border: #222e46;
+  --daxi-text: #f1f5f9;
+  --daxi-text-muted: #94a3b8;
+  --daxi-sider-bg: var(--daxi-bg);
+  --daxi-sider-border: var(--daxi-border);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background-color: var(--daxi-bg);
+  color: var(--daxi-text);
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family:
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono',
+    monospace;
+}
+
+/* 企业级后台骨架微调 */
+.admin-shell-sider {
+  background: var(--daxi-sider-bg) !important;
+  border-right: 1px solid var(--daxi-sider-border);
+}
+
+.admin-shell-sider .ant-menu {
+  background: transparent;
+}
+
+.admin-brand {
+  height: 56px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--daxi-sider-border);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.admin-brand-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
+  color: #fff;
+  font-weight: 700;
+  font-size: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  letter-spacing: -0.02em;
+}
+
+.admin-brand-title {
+  color: var(--daxi-text);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.admin-brand-sub {
+  color: var(--daxi-text-muted);
+  font-size: 11px;
+  line-height: 1;
+  margin-top: 2px;
+}
+
+.admin-header {
+  height: 56px !important;
+  line-height: 56px !important;
+  padding: 0 20px !important;
+  background: var(--daxi-surface) !important;
+  border-bottom: 1px solid var(--daxi-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+.admin-tabs-bar {
+  background: var(--daxi-surface);
+  border-bottom: 1px solid var(--daxi-border);
+  padding: 6px 16px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.admin-tabs-bar .ant-tabs {
+  flex: 1;
+  min-width: 0;
+}
+
+.admin-tabs-bar .ant-tabs-nav {
+  margin-bottom: 0 !important;
+}
+
+.admin-tabs-bar .ant-tabs-nav::before {
+  border-bottom: none !important;
+}
+
+.admin-content {
+  padding: 18px 20px 28px;
+  min-height: calc(100vh - 102px);
+}
+
+.page-card {
+  background: var(--daxi-surface);
+  border: 1px solid var(--daxi-border);
+  border-radius: 10px;
+}
+
+.kpi-card {
+  border-radius: 10px !important;
+  border: 1px solid var(--daxi-border) !important;
+}
+
+.kpi-value {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.filter-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.code-block {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow: auto;
+  max-height: 420px;
+}
+
+.system-config-page {
+  display: grid;
+  gap: 16px;
+}
+
+.system-config-header {
+  overflow: hidden;
+}
+
+.system-config-header-main {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.system-config-header-icon {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border: 1px solid #bfdbfe;
+  border-radius: 12px;
+  background: #eff6ff;
+  color: #2563eb;
+  font-size: 20px;
+}
+
+.system-config-eyebrow {
+  color: var(--daxi-text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+
+.system-config-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 24px -24px -24px;
+  border-top: 1px solid var(--daxi-border);
+}
+
+.system-config-stat {
+  min-width: 0;
+  padding: 15px 24px 16px;
+  border-right: 1px solid var(--daxi-border);
+}
+
+.system-config-stat:last-child {
+  border-right: 0;
+}
+
+.system-config-stat-label,
+.system-config-stat-detail {
+  display: block;
+  overflow: hidden;
+  color: var(--daxi-text-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.system-config-stat-value {
+  display: block;
+  overflow: hidden;
+  margin: 4px 0 2px;
+  color: var(--daxi-text);
+  font-size: 16px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.system-config-card .ant-card-head {
+  min-height: 56px;
+  border-bottom-color: var(--daxi-border);
+}
+
+.system-config-card .ant-card-head-title {
+  font-size: 15px;
+}
+
+.system-config-title-icon,
+.system-config-footer-icon {
+  color: #2563eb;
+}
+
+.system-config-security {
+  margin-bottom: 22px;
+  border-radius: 8px;
+}
+
+.system-config-security .ant-alert-message {
+  font-size: 13px;
+}
+
+.system-config-security .ant-alert-description {
+  font-size: 12px;
+}
+
+.system-config-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.system-config-section-heading > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.system-config-section-heading .ant-typography-secondary {
+  font-size: 12px;
+}
+
+.system-config-card .ant-form-item {
+  margin-bottom: 16px;
+}
+
+.system-config-card .ant-form-item-label {
+  padding-bottom: 5px;
+}
+
+.system-config-card .ant-form-item-label > label {
+  color: var(--daxi-text);
+  font-size: 13px;
+}
+
+.system-config-card .ant-form-item-extra {
+  min-height: 18px;
+  color: var(--daxi-text-muted);
+  font-size: 11px;
+}
+
+.system-config-inline-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--daxi-border);
+  border-radius: 7px;
+  color: var(--daxi-text-muted);
+  font-size: 12px;
+}
+
+.system-config-divider {
+  margin: 4px 0 22px;
+}
+
+.system-config-toggle-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.system-config-toggle-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--daxi-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--daxi-bg) 55%, var(--daxi-surface));
+}
+
+.system-config-toggle-item > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.system-config-toggle-item .ant-typography-secondary {
+  font-size: 11px;
+}
+
+.system-config-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 24px -24px -24px;
+  padding: 14px 24px;
+  border-top: 1px solid var(--daxi-border);
+  background: color-mix(in srgb, var(--daxi-bg) 45%, var(--daxi-surface));
+}
+
+@media (max-width: 900px) {
+  .system-config-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .system-config-stat:nth-child(2) {
+    border-right: 0;
+  }
+
+  .system-config-stat:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--daxi-border);
+  }
+
+  .system-config-toggle-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .system-config-header-main,
+  .system-config-footer {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .system-config-header-main > .ant-space:last-child {
+    justify-content: space-between;
+  }
+
+  .system-config-summary {
+    margin-right: -16px;
+    margin-left: -16px;
+  }
+
+  .system-config-stat {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .system-config-footer .ant-btn {
+    width: 100%;
+  }
+}

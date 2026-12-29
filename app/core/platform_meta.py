@@ -5,7 +5,7 @@
 - maoyan: frontEnd.config.cities 接口 + 爬虫内置 categoryId 映射
 - damai: search.damai.cn 搜索页城市面板与「分类/子类」筛选行（二次元来自首页频道）
 
-城市部分只作为首次安装的兜底：实际以设置页「城市分类同步」按钮拉取的线上数据
+城市部分只作为首次安装的兜底：实际以后台平台维护页「同步城市」按钮拉取的线上数据
 为准（见 app/services/meta_sync.py）。分类相反——线上接口不提供 categoryId 与
 ctl/tn 映射，这里就是权威来源，改动靠发版下发。
 """

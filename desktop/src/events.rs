@@ -57,10 +57,6 @@ pub enum AppEvent {
 
     // Crawl view
     PlatformMetaLoaded(Result<PlatformMetaMap, String>),
-    DynamicCitySynced {
-        platform: String,
-        result: Result<PlatformMetaMap, String>,
-    },
     ShowstartOptionsLoaded(Result<ShowstartOptionsResponse, String>),
     StatsLoaded(Result<StatsResponse, String>),
     JobsRefreshed {
@@ -115,10 +111,6 @@ pub enum AppEvent {
     },
     SettingsBalanceLoaded(Result<BingtuoBalanceResponse, String>),
     ProxyTested(Result<ProxyTestResponse, String>),
-    MetaSynced {
-        platform: String,
-        result: Result<MetaSyncResponse, String>,
-    },
 
     // Updater
     UpdateCheckFinished {

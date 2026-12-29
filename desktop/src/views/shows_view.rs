@@ -14,11 +14,12 @@ use crate::domain::show_mutations::{
     today_string,
 };
 use crate::domain::source_catalog::{
-    ALL_SOURCES, DAMAI_HOT_CITIES, clean_poster_url, format_performers, format_price_ladder,
-    format_show_time, format_utc_to_local, normalize_title, source_label,
+    clean_poster_url, format_performers, format_price_ladder, format_show_time, format_utc_to_local,
+    normalize_title,
 };
 use crate::image_cache::{ImageCache, ImageEntry};
-use crate::models::{ClearPreviewResponse, FacetsResponse, ShowItem};
+use crate::models::{ClearPreviewResponse, FacetsResponse, PlatformMetaMap, ShowItem};
+use crate::domain::crawl_logic::platform_options;
 use crate::theme::{accent_soft_bg, tile_surface};
 use crate::views::show_modals::*;
 
@@ -421,6 +422,7 @@ impl ShowsViewState {
         ui: &mut Ui<'_>,
         image_cache: &ImageCache,
         waker: &Waker,
+        platform_meta: Option<&PlatformMetaMap>,
     ) -> ShowsAction {
         let mut action = ShowsAction::None;
 
@@ -449,7 +451,7 @@ impl ShowsViewState {
         }
 
         ui.column().fill().p(16).gap(12).children(|ui| {
-            self.render_filter_card(ui, &mut action);
+            self.render_filter_card(ui, &mut action, platform_meta);
             self.render_table_card(ui, image_cache, waker, &mut action);
             self.render_pagination_bar(ui, &mut action);
         });
@@ -460,7 +462,13 @@ impl ShowsViewState {
         action
     }
 
-    fn render_filter_card(&mut self, ui: &mut Ui<'_>, action: &mut ShowsAction) {
+    fn render_filter_card(
+        &mut self,
+        ui: &mut Ui<'_>,
+        action: &mut ShowsAction,
+        platform_meta: Option<&PlatformMetaMap>,
+    ) {
+        let hot_cities: Vec<String> = self.facets.city.iter().take(21).cloned().collect();
         ui.card().w_fill().p(14).gap(10).children(|ui| {
             // Row 1: Classic 21 hot cities bar
             ui.row()
@@ -486,8 +494,8 @@ impl ShowsViewState {
                                     notify_refresh: false,
                                 };
                             }
-                            for &city in DAMAI_HOT_CITIES {
-                                let active = self.filters.city == city;
+                            for city in &hot_cities {
+                                let active = self.filters.city == *city;
                                 let b = ui.button(city).small();
                                 let clicked = if active {
                                     b.primary().clicked()
@@ -495,15 +503,14 @@ impl ShowsViewState {
                                     b.ghost().clicked()
                                 };
                                 if clicked {
-                                    self.filters.city = city.to_string();
+                                    self.filters.city = city.clone();
                                     self.commit_search();
                                     *action = ShowsAction::FetchShows {
                                         notify_refresh: false,
                                     };
                                 }
                             }
-                            if !all_active && !DAMAI_HOT_CITIES.contains(&self.filters.city.as_str())
-                            {
+                            if !all_active && !hot_cities.iter().any(|c| c == &self.filters.city) {
                                 ui.badge(&self.filters.city).primary();
                             }
                         });
@@ -785,15 +792,8 @@ impl ShowsViewState {
                 // Platform select
                 let mut plat_opts: Vec<(String, String)> =
                     vec![("all".to_string(), "全部平台".to_string())];
-                let mut plat_seen = HashSet::new();
-                for &s in ALL_SOURCES {
-                    plat_seen.insert(s.to_string());
-                    plat_opts.push((s.to_string(), source_label(s).to_string()));
-                }
-                for s in &self.facets.source {
-                    if plat_seen.insert(s.clone()) {
-                        plat_opts.push((s.clone(), s.clone()));
-                    }
+                if let Some(meta) = platform_meta {
+                    plat_opts.extend(platform_options(meta));
                 }
                 if ui
                     .select(&mut self.filters.source, &plat_opts)

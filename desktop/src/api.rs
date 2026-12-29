@@ -191,11 +191,7 @@ impl ApiClient {
         let mut map = BTreeMap::new();
         if let Some(obj) = raw.as_object() {
             for (k, v) in obj {
-                let has_dynamic = v
-                    .as_object()
-                    .is_some_and(|inner| inner.contains_key("cities_synced_at"));
-                if let Ok(mut entry) = serde_json::from_value::<PlatformMetaEntry>(v.clone()) {
-                    entry.has_dynamic_cities = has_dynamic;
+                if let Ok(entry) = serde_json::from_value::<PlatformMetaEntry>(v.clone()) {
                     map.insert(k.clone(), entry);
                 }
             }
@@ -203,10 +199,6 @@ impl ApiClient {
         Ok(map)
     }
 
-    pub fn sync_meta(&self, platform: &str) -> Result<MetaSyncResponse, ApiError> {
-        let path = format!("/meta/sync/{}", urlencoding::encode(platform));
-        self.post_empty(&path)
-    }
 
     pub fn get_showstart_options(&self) -> Result<ShowstartOptionsResponse, ApiError> {
         self.get_json("/sources/showstart/options")

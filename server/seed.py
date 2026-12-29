@@ -80,13 +80,26 @@ _MENU_SEED: list[dict] = [
             },
             {
                 "type": "menu",
+                "name": "TicketPlatforms",
+                "title": "平台管理",
+                "path": "/ticket/platforms",
+                "component": "/ticket/platforms/index",
+                "icon": "lucide:layers-3",
+                "auth_code": "ticket:platform:list",
+                "sort_order": 2,
+                "children": [
+                    {"type": "button", "name": "TicketPlatformEdit", "title": "编辑票务平台", "auth_code": "ticket:platform:edit", "sort_order": 1},
+                ],
+            },
+            {
+                "type": "menu",
                 "name": "TicketCities",
                 "title": "城市管理",
                 "path": "/ticket/cities",
                 "component": "/ticket/cities/index",
                 "icon": "lucide:map-pin",
                 "auth_code": "ticket:city:list",
-                "sort_order": 2,
+                "sort_order": 3,
                 "children": [
                     {"type": "button", "name": "TicketCityEdit", "title": "编辑与启停城市", "auth_code": "ticket:city:edit", "sort_order": 1},
                     {"type": "button", "name": "TicketCitySync", "title": "同步平台城市", "auth_code": "ticket:city:sync", "sort_order": 2},
@@ -103,7 +116,7 @@ _MENU_SEED: list[dict] = [
         "redirect": "/license/list",
         "icon": "lucide:key-round",
         "auth_code": "license:manage",
-        "sort_order": 3,
+        "sort_order": 4,
         "meta_json": {"hideChildrenInMenu": True},
         "children": [
             {
@@ -132,7 +145,7 @@ _MENU_SEED: list[dict] = [
         "redirect": "/system/user",
         "icon": "lucide:settings",
         "auth_code": "system:manage",
-        "sort_order": 4,
+        "sort_order": 5,
         "children": [
             {
                 "type": "menu",
@@ -289,6 +302,7 @@ def seed_rbac(db: Session) -> None:
                         "ticket:show:list",
                         "ticket:show:export",
                         "ticket:city:list",
+                        "ticket:platform:list",
                     }
                 ]
         roles[code] = role

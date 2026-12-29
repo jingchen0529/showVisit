@@ -102,3 +102,25 @@ def test_legacy_cities_table_migration(tmp_path):
     ).fetchone()[0]
     assert stats == len({c[1] for c in PRESET_CITIES if c[0] == "damai"})
     conn.close()
+
+
+def test_legacy_platforms_table_migration_adds_sort_order(tmp_path):
+    db = tmp_path / "legacy-platforms.sqlite3"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE platforms ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE NOT NULL, "
+        "name TEXT NOT NULL)"
+    )
+    conn.execute("INSERT INTO platforms (code, name) VALUES ('maoyan', '旧猫眼')")
+    conn.commit()
+
+    seed_platform_metadata(conn)
+
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(platforms)")}
+    assert "sort_order" in cols
+    rows = dict(conn.execute("SELECT code, sort_order FROM platforms"))
+    assert rows["damai"] == 0
+    assert rows["maoyan"] == 1
+    assert rows["showstart"] == 2
+    conn.close()

@@ -1,0 +1,283 @@
+import { useEffect, useMemo } from 'react';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import {
+  Avatar,
+  Breadcrumb,
+  Button,
+  Dropdown,
+  Layout,
+  Menu,
+  Space,
+  Tabs,
+  Tag,
+  Tooltip,
+  type MenuProps,
+} from 'antd';
+import {
+  CloseOutlined,
+  LogoutOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  MoonOutlined,
+  ReloadOutlined,
+  SunOutlined,
+  UserOutlined,
+} from '@ant-design/icons';
+import type { BackendMenuRoute } from '@/api/auth';
+import { renderMenuIcon } from '@/components/IconRenderer';
+import { useAuthStore } from '@/stores/authStore';
+import { useUiStore } from '@/stores/uiStore';
+
+const { Header, Sider, Content } = Layout;
+
+function buildAntdMenuItems(routes: BackendMenuRoute[]): MenuProps['items'] {
+  const items: NonNullable<MenuProps['items']> = [];
+
+  const appendLeaves = (nodes: BackendMenuRoute[], inheritedIcon?: string) => {
+    for (const r of nodes) {
+      if (r.meta?.hideInMenu) continue;
+      const icon = r.meta?.icon || inheritedIcon;
+      const visibleChildren = (r.children || []).filter((c) => !c.meta?.hideInMenu);
+      if (visibleChildren.length > 0) {
+        appendLeaves(visibleChildren, icon);
+      } else if (r.path) {
+        items.push({
+          key: r.path,
+          icon: renderMenuIcon(icon),
+          label: r.meta?.title || r.name,
+        });
+      }
+    }
+  };
+
+  appendLeaves(routes);
+  return items;
+}
+
+export function AdminLayout() {
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const user = useAuthStore((s) => s.user);
+  const menus = useAuthStore((s) => s.menus);
+  const flatMenus = useAuthStore((s) => s.flatMenus);
+  const logout = useAuthStore((s) => s.logout);
+
+  const collapsed = useUiStore((s) => s.collapsed);
+  const themeMode = useUiStore((s) => s.themeMode);
+  const tabs = useUiStore((s) => s.tabs);
+  const refreshKey = useUiStore((s) => s.refreshKey);
+  const toggleCollapsed = useUiStore((s) => s.toggleCollapsed);
+  const toggleTheme = useUiStore((s) => s.toggleTheme);
+  const ensureTab = useUiStore((s) => s.ensureTab);
+  const closeTab = useUiStore((s) => s.closeTab);
+  const closeOtherTabs = useUiStore((s) => s.closeOtherTabs);
+  const resetTabs = useUiStore((s) => s.resetTabs);
+  const bumpRefresh = useUiStore((s) => s.bumpRefresh);
+
+  const menuItems = useMemo(() => buildAntdMenuItems(menus), [menus]);
+
+  const currentMenu = useMemo(
+    () => flatMenus.find((m) => m.path === location.pathname),
+    [flatMenus, location.pathname],
+  );
+
+  // 初始化固定页签（如数据总览）并随路由切换自动记录页签
+  useEffect(() => {
+    for (const m of flatMenus) {
+      if (m.affixTab) {
+        ensureTab({ path: m.path, title: m.title, closable: false });
+      }
+    }
+  }, [flatMenus, ensureTab]);
+
+  useEffect(() => {
+    if (currentMenu) {
+      ensureTab({
+        path: currentMenu.path,
+        title: currentMenu.title,
+        closable: !currentMenu.affixTab,
+      });
+    } else if (location.pathname === '/profile') {
+      ensureTab({ path: '/profile', title: '个人中心', closable: true });
+    }
+  }, [currentMenu, location.pathname, ensureTab]);
+
+  const defaultOpenKeys = useMemo(() => {
+    if (!currentMenu) return [];
+    return currentMenu.parents.map((p) => p.path).filter(Boolean);
+  }, [currentMenu]);
+
+  const breadcrumbItems = useMemo(() => {
+    if (location.pathname === '/profile') {
+      return [{ title: '个人中心' }];
+    }
+    if (!currentMenu) {
+      return [{ title: '工作台' }];
+    }
+    return [
+      ...currentMenu.parents.map((p) => ({ title: p.title })),
+      { title: currentMenu.title },
+    ];
+  }, [currentMenu, location.pathname]);
+
+  const userDropdownItems: MenuProps['items'] = [
+    {
+      key: 'profile',
+      icon: <UserOutlined />,
+      label: '个人中心与密码',
+      onClick: () => navigate('/profile'),
+    },
+    { type: 'divider' },
+    {
+      key: 'logout',
+      icon: <LogoutOutlined />,
+      danger: true,
+      label: '退出登录',
+      onClick: async () => {
+        resetTabs();
+        await logout();
+        navigate('/login', { replace: true });
+      },
+    },
+  ];
+
+  const handleTabEdit = (
+    targetKey: React.MouseEvent | React.KeyboardEvent | string,
+    action: 'add' | 'remove',
+  ) => {
+    if (action === 'remove' && typeof targetKey === 'string') {
+      const next = closeTab(targetKey);
+      if (targetKey === location.pathname && next) {
+        navigate(next);
+      }
+    }
+  };
+
+  return (
+    <Layout style={{ minHeight: '100vh' }}>
+      <Sider
+        className="admin-shell-sider"
+        collapsible
+        trigger={null}
+        collapsed={collapsed}
+        width={232}
+        collapsedWidth={68}
+        style={{
+          position: 'sticky',
+          top: 0,
+          height: '100vh',
+          overflow: 'auto',
+          zIndex: 30,
+        }}
+      >
+        <div
+          className="admin-brand"
+          style={{ cursor: 'pointer' }}
+          onClick={() => navigate(user?.homePath || '/dashboard/overview')}
+        >
+          <span className="admin-brand-mark">DL</span>
+          {!collapsed && (
+            <div>
+              <div className="admin-brand-title">导略管理后台</div>
+              <div className="admin-brand-sub">Ticket-Lens Console</div>
+            </div>
+          )}
+        </div>
+
+        <Menu
+          theme="light"
+          mode="inline"
+          selectedKeys={[location.pathname]}
+          defaultOpenKeys={defaultOpenKeys}
+          items={menuItems}
+          onClick={({ key }) => {
+            if (key.startsWith('/')) {
+              navigate(key);
+            }
+          }}
+          style={{ borderInlineEnd: 0, padding: '8px 6px' }}
+        />
+      </Sider>
+
+      <Layout>
+        <Header className="admin-header">
+          <Space size={12}>
+            <Button
+              type="text"
+              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={toggleCollapsed}
+            />
+            <Breadcrumb items={breadcrumbItems} />
+          </Space>
+
+          <Space size={8}>
+            <Tooltip title="刷新当前页面">
+              <Button type="text" icon={<ReloadOutlined />} onClick={bumpRefresh} />
+            </Tooltip>
+            <Tooltip title={themeMode === 'dark' ? '切换浅色模式' : '切换暗色模式'}>
+              <Button
+                type="text"
+                icon={themeMode === 'dark' ? <SunOutlined /> : <MoonOutlined />}
+                onClick={toggleTheme}
+              />
+            </Tooltip>
+            <Dropdown menu={{ items: userDropdownItems }} placement="bottomRight">
+              <Space style={{ cursor: 'pointer', padding: '0 6px' }}>
+                <Avatar
+                  size={30}
+                  style={{ backgroundColor: '#2563eb', fontWeight: 600 }}
+                >
+                  {(user?.realName || user?.username || 'A').slice(0, 1).toUpperCase()}
+                </Avatar>
+                <span style={{ fontWeight: 500, fontSize: 13.5 }}>
+                  {user?.realName || user?.username}
+                </span>
+                {user?.isSuperuser && (
+                  <Tag color="gold" style={{ marginInlineEnd: 0 }}>
+                    超管
+                  </Tag>
+                )}
+              </Space>
+            </Dropdown>
+          </Space>
+        </Header>
+
+        {tabs.length > 0 && (
+          <div className="admin-tabs-bar">
+            <Tabs
+              type="editable-card"
+              hideAdd
+              size="small"
+              activeKey={location.pathname}
+              onChange={(key) => navigate(key)}
+              onEdit={handleTabEdit}
+              items={tabs.map((t) => ({
+                key: t.path,
+                label: t.title,
+                closable: t.closable,
+              }))}
+            />
+            {tabs.length > 1 && (
+              <Tooltip title="关闭其他页签">
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<CloseOutlined />}
+                  onClick={() => closeOtherTabs(location.pathname)}
+                  style={{ marginBottom: 6 }}
+                />
+              </Tooltip>
+            )}
+          </div>
+        )}
+
+        <Content className="admin-content">
+          <div key={`${location.pathname}-${refreshKey}`}>
+            <Outlet />
+          </div>
+        </Content>
+      </Layout>
+    </Layout>
+  );
+}

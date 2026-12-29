@@ -96,6 +96,8 @@ def get_desktop_meta(
         if plat.code in DYNAMIC_CITY_PLATFORMS:
             cities, stamp = _city_snapshot(db, plat)
             result[plat.code] = {
+                "name": plat.name,
+                "sort_order": plat.sort_order,
                 "cities": cities,
                 "categories": cat_list,
                 "cities_synced_at": stamp,
@@ -114,6 +116,8 @@ def get_desktop_meta(
                 .all()
             )
             result[plat.code] = {
+                "name": plat.name,
+                "sort_order": plat.sort_order,
                 "cities": [_format_city_for_desktop(c) for c in city_rows],
                 "categories": cat_list,
             }
@@ -162,6 +166,36 @@ def list_platforms_summary(db: Session) -> list[dict[str, Any]]:
         }
         for p in platforms
     ]
+
+
+def update_platform(
+    db: Session,
+    platform_id: int,
+    *,
+    name: str | None = None,
+    base_url: str | None = None,
+    enabled: bool | None = None,
+    sort_order: int | None = None,
+) -> dict[str, Any]:
+    """更新平台主数据，不修改平台 code，避免破坏演出来源关联。"""
+    platform = db.get(CloudPlatform, platform_id)
+    if platform is None:
+        raise HTTPException(status_code=404, detail="平台记录不存在")
+    if name is not None:
+        normalized_name = name.strip()
+        if not normalized_name:
+            raise HTTPException(status_code=422, detail="平台名称不能为空")
+        platform.name = normalized_name
+    if base_url is not None:
+        platform.base_url = base_url.strip()
+    if enabled is not None:
+        platform.enabled = enabled
+    if sort_order is not None:
+        platform.sort_order = sort_order
+    db.flush()
+    return next(
+        item for item in list_platforms_summary(db) if item["id"] == platform_id
+    )
 
 
 def serialize_city(city: CloudCity, platform_code: str, platform_name: str) -> dict[str, Any]:

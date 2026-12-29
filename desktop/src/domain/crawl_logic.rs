@@ -4,7 +4,6 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
-use crate::domain::source_catalog::{ALL_SOURCES, resolve_sources};
 use crate::models::PlatformMetaMap;
 
 fn unique_strings<I, S>(values: I) -> Vec<String>
@@ -39,9 +38,6 @@ pub fn supported_cities_for_platform(platform: &[String], meta_map: &PlatformMet
     let mut result = Vec::new();
     let mut seen = HashSet::new();
     for source in sources {
-        if !ALL_SOURCES.contains(&source.as_str()) {
-            continue;
-        }
         if let Some(entry) = meta_map.get(&source) {
             for city in &entry.cities {
                 let name = city.name.trim();
@@ -54,9 +50,43 @@ pub fn supported_cities_for_platform(platform: &[String], meta_map: &PlatformMet
     result
 }
 
+pub fn resolve_sources_from_meta(selection: &str, meta_map: &PlatformMetaMap) -> Vec<String> {
+    let value = selection.trim().to_ascii_lowercase();
+    if value == "all" {
+        return meta_map.keys().cloned().collect();
+    }
+    if meta_map.contains_key(&value) {
+        vec![value]
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn platform_options(meta_map: &PlatformMetaMap) -> Vec<(String, String)> {
+    let mut options: Vec<(i32, String, String)> = meta_map
+        .iter()
+        .map(|(code, entry)| {
+            (
+                entry.sort_order,
+                code.clone(),
+                if entry.name.trim().is_empty() {
+                    code.clone()
+                } else {
+                    entry.name.clone()
+                },
+            )
+        })
+        .collect();
+    options.sort_by(|a, b| a.cmp(b));
+    options
+        .into_iter()
+        .map(|(_, code, name)| (code, name))
+        .collect()
+}
+
 #[allow(dead_code)]
 pub fn supported_cities_for_selection(selection: &str, meta_map: &PlatformMetaMap) -> Vec<String> {
-    let sources = resolve_sources(selection);
+    let sources = resolve_sources_from_meta(selection, meta_map);
     supported_cities_for_platform(&sources, meta_map)
 }
 

@@ -5,7 +5,7 @@
 
 两类主数据的权威来源不同，seed 的行为也不一样：
 
-**城市 —— 只在空库时填充一次，之后由设置页的同步按钮维护。**
+**城市 —— 只在空库时填充一次，之后由后台平台维护页的同步按钮维护。**
 城市是会变的线上数据，打包时的快照没有权威性；每次启动都回写只会把客户刚
 同步到的结果按旧快照打回去。所以 seed 只负责「首次安装能立刻用」这一件事，
 某平台一旦有了城市行，seed 就再也不碰它。
@@ -33,7 +33,8 @@ _META_SCHEMA = """
 CREATE TABLE IF NOT EXISTS platforms (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     code TEXT UNIQUE NOT NULL,
-    name TEXT NOT NULL
+    name TEXT NOT NULL,
+    sort_order INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS categories (
@@ -99,7 +100,7 @@ def _create_cities_table(conn: sqlite3.Connection) -> None:
 def _seed_cities(conn: sqlite3.Connection, platform_ids: dict[str, int]) -> None:
     """只给还没有任何城市的平台填充种子，已有城市的平台完全不动。
 
-    城市的权威来源是设置页的同步按钮（app/services/meta_sync.py），
+    城市的权威来源是后台平台维护页的同步按钮（app/services/meta_sync.py），
     这里仅保证首次安装 / 空库时采集页不是空的。
     """
     seeded = {
@@ -172,15 +173,29 @@ def _seed_categories(conn: sqlite3.Connection, platform_ids: dict[str, int]) -> 
 
 def seed_platform_metadata(conn: sqlite3.Connection) -> None:
     """初始化 platforms / cities / categories 三表并补齐种子数据。"""
+    platform_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(platforms)")
+    }
     _migrate_categories_table(conn)
     conn.executescript(_META_SCHEMA)
     _create_cities_table(conn)
-    # 老库升级：两张表都可能缺 synced_at
+    # 老库升级：平台排序以及两张表的同步时间都可能缺失。
+    _ensure_column(conn, "platforms", "sort_order", "INTEGER DEFAULT 0")
     _ensure_column(conn, "cities", "synced_at", "TEXT DEFAULT ''")
     _ensure_column(conn, "categories", "synced_at", "TEXT DEFAULT ''")
 
+    platform_rows = [
+        (code, name, sort_order)
+        for sort_order, (code, name) in enumerate(PLATFORMS)
+    ]
+    if "sort_order" not in platform_columns:
+        conn.executemany(
+            "UPDATE platforms SET sort_order = ? WHERE code = ?",
+            [(sort_order, code) for sort_order, (code, _) in enumerate(PLATFORMS)],
+        )
     conn.executemany(
-        "INSERT OR IGNORE INTO platforms (code, name) VALUES (?, ?)", PLATFORMS
+        "INSERT OR IGNORE INTO platforms (code, name, sort_order) VALUES (?, ?, ?)",
+        platform_rows,
     )
     platform_ids = {
         row[1]: row[0]

@@ -17,6 +17,7 @@ from server.routers import (
     admin_cities,
     admin_dashboard,
     admin_licenses,
+    admin_platforms,
     admin_shows,
     admin_system,
     client_data,
@@ -71,6 +72,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_dashboard.router)
     app.include_router(admin_system.router)
     app.include_router(admin_licenses.router)
+    app.include_router(admin_platforms.router)
     app.include_router(admin_shows.router)
     app.include_router(admin_cities.router)
     app.include_router(client_license.router)

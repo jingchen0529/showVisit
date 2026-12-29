@@ -45,19 +45,25 @@ def get_meta(platform: str | None = Query(None)) -> dict:
     repo = _repo()
     if isinstance(repo, RemoteMetaRepository):
         return repo.get_all_meta(platform=platform)
-    known = {p["code"] for p in repo.platforms()}
-    platforms = [platform] if platform else sorted(known)
+    platform_rows = repo.platforms()
+    platform_info = {p["code"]: p for p in platform_rows}
+    known = set(platform_info)
+    platforms = [platform] if platform else [p["code"] for p in platform_rows]
     platforms = [p for p in platforms if p in known]
     result = {}
     for code in platforms:
         categories = repo.categories(code)
+        base = {
+            "name": platform_info[code].get("name") or code,
+            "sort_order": platform_info[code].get("sort_order", 0),
+        }
         if code in DYNAMIC_CITY_PLATFORMS:
             cities, stamp = repo.city_snapshot(code)
-            result[code] = {
+            result[code] = base | {
                 "cities": cities, "categories": categories, "cities_synced_at": stamp,
             }
         else:
-            result[code] = {"cities": repo.cities(code), "categories": categories}
+            result[code] = base | {"cities": repo.cities(code), "categories": categories}
     return result
 
 

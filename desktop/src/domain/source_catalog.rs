@@ -49,11 +49,6 @@ pub const ALL_SOURCES: &[&str] = &[
     "mahua",
 ];
 
-pub const DAMAI_HOT_CITIES: &[&str] = &[
-    "北京", "上海", "广州", "深圳", "武汉", "重庆", "成都", "长沙", "天津", "西安", "杭州", "南京",
-    "苏州", "郑州", "青岛", "福州", "厦门", "济南", "合肥", "沈阳", "无锡",
-];
-
 pub const PRICE_UNAVAILABLE_TEXT: &str = "该渠道不支持购买";
 pub const PRICE_PENDING_TEXT: &str = "票价待公布";
 
@@ -103,10 +98,6 @@ pub fn resolve_sources(selection: &str) -> Vec<String> {
     } else {
         Vec::new()
     }
-}
-
-pub fn needs_showstart_metadata(selection: &str) -> bool {
-    resolve_sources(selection).iter().any(|s| s == "showstart")
 }
 
 #[derive(Debug, Clone)]

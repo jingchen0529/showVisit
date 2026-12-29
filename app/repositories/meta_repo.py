@@ -34,7 +34,7 @@ class MetaRepository:
     def platforms(self) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, code, name FROM platforms ORDER BY id"
+                "SELECT id, code, name, sort_order FROM platforms ORDER BY sort_order, id"
             ).fetchall()
         return [dict(r) for r in rows]
 

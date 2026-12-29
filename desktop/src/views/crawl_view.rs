@@ -8,17 +8,14 @@ use serde_json::{Value, json};
 
 use crate::domain::crawl_logic::{
     CrawlPayloadInput, build_crawl_payload, parse_keyword_input, reconcile_selected_cities,
-    supported_cities_for_platform,
+    platform_options, resolve_sources_from_meta, supported_cities_for_platform,
 };
 use crate::domain::log_translator::{
     build_task_log_export, map_log_level, map_log_level_label, state_label, task_log_filename,
     translate_log_text,
 };
 use crate::domain::show_mutations::today_string;
-use crate::domain::source_catalog::{
-    ALL_SOURCES, format_log_time, needs_showstart_metadata, resolve_sources, source_label,
-    source_label_owned,
-};
+use crate::domain::source_catalog::format_log_time;
 use crate::models::{
     BingtuoBalanceResponse, CrawlJobRecord, PendingDamaiSummary, PlatformMetaMap,
     ShowstartOptionsResponse, StatsResponse,
@@ -74,8 +71,6 @@ pub struct CrawlViewState {
     pub selected_platform_tab: String,
     pub platform_meta: Option<PlatformMetaMap>,
     pub platform_meta_loading: bool,
-    pub city_catalog_errors: BTreeMap<String, String>,
-    pub city_catalog_loading: HashSet<String>,
 
     pub selected_damai_category: String,
     pub selected_damai_subcategory: String,
@@ -131,8 +126,6 @@ impl Default for CrawlViewState {
             selected_platform_tab: "all".to_string(),
             platform_meta: None,
             platform_meta_loading: true,
-            city_catalog_errors: BTreeMap::new(),
-            city_catalog_loading: HashSet::new(),
             selected_damai_category: "all".to_string(),
             selected_damai_subcategory: "all".to_string(),
             selected_maoyan_category: "all".to_string(),
@@ -175,7 +168,6 @@ pub enum CrawlAction {
     None,
     RefreshBingtuoBalance,
     LoadShowstartOptions,
-    RetryDynamicCitySync(Vec<String>),
     StartCrawl {
         payload: Value,
         success_hint: String,
@@ -195,7 +187,10 @@ pub enum CrawlAction {
 
 impl CrawlViewState {
     pub fn selected_platforms(&self) -> Vec<String> {
-        resolve_sources(&self.selected_platform_tab)
+        self.platform_meta
+            .as_ref()
+            .map(|meta| resolve_sources_from_meta(&self.selected_platform_tab, meta))
+            .unwrap_or_default()
     }
 
     pub fn is_crawling(&self) -> bool {
@@ -213,37 +208,6 @@ impl CrawlViewState {
 
     pub fn is_all_cities_selected(&self) -> bool {
         self.selected_cities.len() == 1 && self.selected_cities[0] == "全部"
-    }
-
-    pub fn dynamic_city_sources(&self) -> Vec<String> {
-        let Some(meta) = &self.platform_meta else {
-            return Vec::new();
-        };
-        ALL_SOURCES
-            .iter()
-            .filter(|&&src| meta.get(src).is_some_and(|e| e.has_dynamic_cities))
-            .map(|s| (*s).to_string())
-            .collect()
-    }
-
-    pub fn pending_dynamic_city_sources(&self) -> Vec<String> {
-        let Some(meta) = &self.platform_meta else {
-            return Vec::new();
-        };
-        self.dynamic_city_sources()
-            .into_iter()
-            .filter(|src| {
-                meta.get(src)
-                    .is_some_and(|e| e.cities_synced_at.as_deref().unwrap_or("").is_empty())
-            })
-            .collect()
-    }
-
-    pub fn is_loading_active_cities(&self) -> bool {
-        let selected = self.selected_platforms();
-        self.dynamic_city_sources()
-            .iter()
-            .any(|src| selected.contains(src) && self.city_catalog_loading.contains(src))
     }
 
     pub fn apply_stats(&mut self, stats: StatsResponse) {
@@ -789,13 +753,14 @@ impl CrawlViewState {
             ui.column().w_fill().gap(10).children(|ui| {
                 ui.text("1. 选择目标演艺平台 (Platform)").font_semibold();
                 ui.flow().w_fill().gap(8).children(|ui| {
-                    let mut choices: Vec<(&str, &str)> = vec![("all", "全部平台")];
-                    for &src in ALL_SOURCES {
-                        choices.push((src, source_label(src)));
+                    let mut choices: Vec<(String, String)> =
+                        vec![("all".to_string(), "全部平台".to_string())];
+                    if let Some(meta) = &self.platform_meta {
+                        choices.extend(platform_options(meta));
                     }
                     for (code, label) in choices {
                         let active = self.selected_platform_tab == code;
-                        let btn = ui.button(label).small();
+                        let btn = ui.button(&label).small();
                         let clicked = if active {
                             btn.primary().clicked()
                         } else {
@@ -807,7 +772,7 @@ impl CrawlViewState {
                             self.submit_error.clear();
                             self.active_letter = "ALL".to_string();
                             self.reconcile_cities(true);
-                            if needs_showstart_metadata(code) && !self.showstart_options_loaded {
+                            if code == "showstart" && !self.showstart_options_loaded {
                                 *action = CrawlAction::LoadShowstartOptions;
                             }
                         }
@@ -920,7 +885,7 @@ impl CrawlViewState {
         });
     }
 
-    fn render_city_selector(&mut self, ui: &mut Ui<'_>, action: &mut CrawlAction) {
+    fn render_city_selector(&mut self, ui: &mut Ui<'_>, _action: &mut CrawlAction) {
         let available = self.available_cities();
         let has_choices = available.len() > 1;
         let single_city = if available.len() == 1 {
@@ -928,7 +893,7 @@ impl CrawlViewState {
         } else {
             None
         };
-        let loading_cities = self.platform_meta_loading || self.is_loading_active_cities();
+        let loading_cities = self.platform_meta_loading;
         let selected_synced = self
             .platform_meta
             .as_ref()
@@ -950,7 +915,7 @@ impl CrawlViewState {
                         })
                         .font_semibold();
                         if loading_cities {
-                            ui.text("正在同步城市列表…").text_sm().muted();
+                            ui.text("正在加载城市列表…").text_sm().muted();
                         } else if self.platform_meta.is_none() {
                             ui.text("城市列表加载失败").text_sm().muted();
                         } else if let Some(city) = &single_city {
@@ -992,30 +957,6 @@ impl CrawlViewState {
                     }
                 });
 
-            // Sync errors notice
-            let selected_plats = self.selected_platforms();
-            let active_errs: Vec<String> = self
-                .dynamic_city_sources()
-                .into_iter()
-                .filter(|s| selected_plats.contains(s) && self.city_catalog_errors.contains_key(s))
-                .collect();
-            if !active_errs.is_empty() {
-                ui.row().gap(8).items_center().children(|ui| {
-                    let labels: Vec<String> =
-                        active_errs.iter().map(|s| source_label_owned(s)).collect();
-                    let warn_color = ui.theme().warning;
-                    ui.text(format!(
-                        "{}城市同步失败，当前显示本地城市。",
-                        labels.join("、")
-                    ))
-                    .text_sm()
-                    .text_color(warn_color);
-                    if ui.button("重试").link().small().clicked() {
-                        *action = CrawlAction::RetryDynamicCitySync(active_errs);
-                    }
-                });
-            }
-
             if !has_choices {
                 return;
             }
@@ -1038,6 +979,7 @@ impl CrawlViewState {
             // Build hot cities & A-Z groups
             let query = self.search_city_query.trim().to_lowercase();
             let avail_set: HashSet<&str> = available.iter().map(String::as_str).collect();
+            let selected_plats = self.selected_platforms();
             let mut hot_cities = Vec::new();
             let mut hot_seen = HashSet::new();
             let mut letters_by_city: HashMap<String, String> = HashMap::new();
@@ -1197,7 +1139,7 @@ impl CrawlViewState {
     fn render_execution_params(&mut self, ui: &mut Ui<'_>, action: &mut CrawlAction) {
         let includes_damai = self.selected_platforms().iter().any(|s| s == "damai");
         let is_crawling = self.is_crawling();
-        let loading_cities = self.is_loading_active_cities();
+        let loading_cities = self.platform_meta_loading;
 
         ui.column().w_fill().gap(12).children(|ui| {
             ui.text("3. 执行参数与任务控制 (Execution Parameters)")

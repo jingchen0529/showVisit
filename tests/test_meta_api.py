@@ -41,6 +41,8 @@ def test_meta_all_platforms(tmp_path, monkeypatch):
         assert any(c["name"] == "北京" for c in data[source]["cities"])
 
     damai = data["damai"]
+    assert damai["name"] == "大麦"
+    assert damai["sort_order"] == 0
     cities = damai["cities"]
     assert len(cities) == _expected_cities("damai")
     beijing = next(c for c in cities if c["name"] == "北京")
@@ -55,6 +57,8 @@ def test_meta_all_platforms(tmp_path, monkeypatch):
     assert any(c["param"] == "tn" for c in cats)
 
     maoyan = data["maoyan"]
+    assert maoyan["name"] == "猫眼"
+    assert maoyan["sort_order"] == 1
     assert len(maoyan["cities"]) == _expected_cities("maoyan")
     bj = next(c for c in maoyan["cities"] if c["name"] == "北京")
     assert bj["external_id"] == "1"

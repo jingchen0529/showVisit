@@ -12,7 +12,6 @@ use crate::api::{ApiClient, ApiError};
 use crate::backend::{BackendManager, BackendState};
 use crate::config::{DesktopPrefs, ReleaseConfig};
 use crate::device::{self, DeviceIdentity};
-use crate::domain::source_catalog::needs_showstart_metadata;
 use crate::events::{AppEvent, MainTab, ToastKind, ToastMessage};
 use crate::image_cache::ImageCache;
 use crate::models::{BingtuoBalanceResponse, HealthResponse, LicenseStatus, LocalMigrationInfo};
@@ -160,9 +159,6 @@ impl DaolueApp {
         self.spawn_load_facets();
         self.spawn_fetch_shows(false, false);
         self.spawn_load_settings();
-        if needs_showstart_metadata(&self.crawl_view.selected_platform_tab) {
-            self.spawn_load_showstart_options();
-        }
         if !self.silent_update_scheduled {
             self.silent_update_scheduled = true;
             let cfg = self.release_config.clone();
@@ -225,30 +221,6 @@ impl DaolueApp {
             let _ = tx.send(AppEvent::PlatformMetaLoaded(res));
             if let Some(w) = waker {
                 w.wake();
-            }
-        });
-    }
-
-    fn spawn_sync_dynamic_cities(&mut self, sources: Vec<String>) {
-        if sources.is_empty() {
-            return;
-        }
-        for s in &sources {
-            self.crawl_view.city_catalog_loading.insert(s.clone());
-        }
-        self.emit_async(move |api, tx, waker| {
-            for source in sources {
-                let result = match api.sync_meta(&source) {
-                    Ok(_) => api.get_meta(Some(&source)).map_err(|e| e.message),
-                    Err(e) => Err(e.message),
-                };
-                let _ = tx.send(AppEvent::DynamicCitySynced {
-                    platform: source,
-                    result,
-                });
-                if let Some(w) = &waker {
-                    w.wake();
-                }
             }
         });
     }
@@ -540,30 +512,9 @@ impl DaolueApp {
                     Ok(meta) => {
                         self.crawl_view.platform_meta = Some(meta);
                         self.crawl_view.reconcile_cities(false);
-                        let pending = self.crawl_view.pending_dynamic_city_sources();
-                        if !pending.is_empty() {
-                            self.spawn_sync_dynamic_cities(pending);
-                        }
                     }
                     Err(e) => {
                         self.push_toast(ToastMessage::error(format!("获取平台城市与分类失败：{e}")));
-                    }
-                }
-            }
-            AppEvent::DynamicCitySynced { platform, result } => {
-                self.crawl_view.city_catalog_loading.remove(&platform);
-                match result {
-                    Ok(updated_map) => {
-                        if let Some(meta) = &mut self.crawl_view.platform_meta {
-                            for (k, v) in updated_map {
-                                meta.insert(k, v);
-                            }
-                        }
-                        self.crawl_view.city_catalog_errors.remove(&platform);
-                        self.crawl_view.reconcile_cities(false);
-                    }
-                    Err(err) => {
-                        self.crawl_view.city_catalog_errors.insert(platform, err);
                     }
                 }
             }
@@ -1243,9 +1194,6 @@ impl DaolueApp {
             CrawlAction::LoadShowstartOptions => {
                 self.spawn_load_showstart_options();
             }
-            CrawlAction::RetryDynamicCitySync(sources) => {
-                self.spawn_sync_dynamic_cities(sources);
-            }
             CrawlAction::StartCrawl {
                 payload,
                 success_hint,
@@ -1463,15 +1411,6 @@ impl DaolueApp {
                 self.prefs.save();
                 self.theme_dirty = true;
             }
-            SettingsAction::SyncMeta(platform) => {
-                self.emit_async(move |api, tx, waker| {
-                    let result = api.sync_meta(&platform).map_err(|e| e.message);
-                    let _ = tx.send(AppEvent::MetaSynced { platform, result });
-                    if let Some(w) = waker {
-                        w.wake();
-                    }
-                });
-            }
             SettingsAction::CheckUpdate { silent } => {
                 self.spawn_check_update(silent);
             }
@@ -1588,7 +1527,9 @@ impl App for DaolueApp {
                     crawl_action = self.crawl_view.view(ui);
                 }
                 MainTab::Shows => {
-                    shows_action = self.shows_view.view(ui, &self.image_cache, &waker);
+                    shows_action = self
+                        .shows_view
+                        .view(ui, &self.image_cache, &waker, self.crawl_view.platform_meta.as_ref());
                 }
                 MainTab::Settings => {
                     settings_action = self.settings_view.view(

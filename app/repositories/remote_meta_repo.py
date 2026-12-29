@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.core.source_catalog import SOURCE_LABELS
 from app.services.remote_client import get_remote_client
 
 
@@ -20,8 +19,13 @@ class RemoteMetaRepository:
     def platforms(self) -> list[dict[str, Any]]:
         meta = self._fetch_meta()
         return [
-            {"id": idx + 1, "code": code, "name": SOURCE_LABELS.get(code, code)}
-            for idx, code in enumerate(sorted(meta.keys()))
+            {
+                "id": idx + 1,
+                "code": code,
+                "name": str((entry or {}).get("name") or code),
+                "sort_order": int((entry or {}).get("sort_order") or idx),
+            }
+            for idx, (code, entry) in enumerate(meta.items())
         ]
 
     def cities(self, platform: str) -> list[dict[str, Any]]:

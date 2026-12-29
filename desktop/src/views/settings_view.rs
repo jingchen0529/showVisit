@@ -1,15 +1,13 @@
 //! 系统设置与偏好视图（对应原 SettingsView.vue，保留全部 7 个分组与交互）。
 
-use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use cpui::{Color, IconName, Tone, Ui};
 use serde_json::json;
 
 use crate::config::AppearancePref;
-use crate::domain::source_catalog::{ALL_SOURCES, format_datetime_full, source_label};
 use crate::models::{
-    BingtuoBalanceResponse, LicenseStatus, LocalMigrationInfo, MetaSyncResponse,
+    BingtuoBalanceResponse, LicenseStatus, LocalMigrationInfo,
     MigrationSummary, ProxyTestResponse, PublicSettings,
 };
 use crate::theme::{
@@ -26,7 +24,6 @@ pub enum SettingsSection {
     Captcha,
     Proxy,
     Theme,
-    Meta,
     Update,
 }
 
@@ -40,14 +37,6 @@ pub enum UpdateStatus {
     Error,
 }
 
-#[derive(Debug, Clone)]
-pub struct MetaSyncEntryState {
-    pub fetched: u64,
-    pub added: u64,
-    pub updated: u64,
-    pub synced_at: String,
-    pub error: Option<String>,
-}
 
 pub struct SettingsViewState {
     pub active_section: SettingsSection,
@@ -80,9 +69,6 @@ pub struct SettingsViewState {
     pub custom_hex: String,
     pub picker_color: Color,
     pub appearance: AppearancePref,
-    // City meta sync
-    pub syncing_platform: String,
-    pub sync_results: BTreeMap<String, MetaSyncEntryState>,
     // Saving
     pub is_saving: bool,
     // Updater
@@ -121,8 +107,6 @@ impl SettingsViewState {
             custom_hex: theme_hex.to_string(),
             picker_color: color,
             appearance,
-            syncing_platform: String::new(),
-            sync_results: BTreeMap::new(),
             is_saving: false,
             update_status: UpdateStatus::Idle,
             update_progress: 0,
@@ -199,35 +183,6 @@ impl SettingsViewState {
         }
     }
 
-    pub fn apply_meta_sync(&mut self, platform: String, res: Result<MetaSyncResponse, String>) {
-        self.syncing_platform.clear();
-        match res {
-            Ok(data) => {
-                self.sync_results.insert(
-                    platform,
-                    MetaSyncEntryState {
-                        fetched: data.cities.fetched,
-                        added: data.cities.added,
-                        updated: data.cities.updated,
-                        synced_at: data.synced_at,
-                        error: None,
-                    },
-                );
-            }
-            Err(err) => {
-                self.sync_results.insert(
-                    platform,
-                    MetaSyncEntryState {
-                        fetched: 0,
-                        added: 0,
-                        updated: 0,
-                        synced_at: String::new(),
-                        error: Some(err),
-                    },
-                );
-            }
-        }
-    }
 
     pub fn has_complete_bingtuo(&self) -> bool {
         !self.bingtuo_user.trim().is_empty()
@@ -284,61 +239,6 @@ pub enum SettingsAction {
     InstallUpdate,
     Warn(String),
     CopiedFingerprint,
-}
-
-struct SyncPlatformMeta {
-    code: &'static str,
-    label: &'static str,
-    short: &'static str,
-    hint: &'static str,
-}
-
-fn sync_platforms() -> Vec<SyncPlatformMeta> {
-    let mut list = vec![
-        SyncPlatformMeta {
-            code: "damai",
-            label: "大麦网",
-            short: "大麦",
-            hint: "从大麦官方城市接口拉取热门与全部城市（含热门标记）",
-        },
-        SyncPlatformMeta {
-            code: "maoyan",
-            label: "猫眼演出",
-            short: "猫眼",
-            hint: "从猫眼前端配置接口拉取城市及其 ID 与拼音",
-        },
-        SyncPlatformMeta {
-            code: "showstart",
-            label: "秀动 (ShowStart)",
-            short: "秀动",
-            hint: "拉取秀动当前可采集的城市列表",
-        },
-        SyncPlatformMeta {
-            code: "poly",
-            label: "保利票务",
-            short: "保利城市",
-            hint: "从保利票务拉取当前可选城市",
-        },
-        SyncPlatformMeta {
-            code: "daeyes",
-            label: "大眼睛票务",
-            short: "大眼睛城市",
-            hint: "从大眼睛票务拉取当前可选城市",
-        },
-    ];
-    for &code in ALL_SOURCES {
-        if matches!(code, "damai" | "maoyan" | "showstart" | "poly" | "daeyes") {
-            continue;
-        }
-        let label = source_label(code);
-        list.push(SyncPlatformMeta {
-            code,
-            label,
-            short: label,
-            hint: "从这个剧院的官方售票入口核对可采集城市",
-        });
-    }
-    list
 }
 
 impl SettingsViewState {
@@ -464,12 +364,6 @@ impl SettingsViewState {
                                 "主题与视觉外观",
                             )
                             .icon(IconName::Palette);
-                            ui.sidebar_item(
-                                &mut self.active_section,
-                                SettingsSection::Meta,
-                                "城市数据同步",
-                            )
-                            .icon(IconName::Refresh);
                             let has_upd = self.update_status == UpdateStatus::Available;
                             ui.sidebar_item(
                                 &mut self.active_section,
@@ -531,9 +425,6 @@ impl SettingsViewState {
                     if show_all || self.active_section == SettingsSection::Theme {
                         self.render_theme_card(ui, &mut action);
                     }
-                    if show_all || self.active_section == SettingsSection::Meta {
-                        self.render_meta_sync_card(ui, &mut action);
-                    }
                     if show_all || self.active_section == SettingsSection::Update {
                         self.render_update_card(ui, current_version, &mut action);
                     }
@@ -559,9 +450,6 @@ impl SettingsViewState {
             .filter(|s| !s.key_mask.is_empty())
             .map(|s| s.key_mask.as_str())
             .unwrap_or(if required { "未绑定" } else { "本地免密模式" });
-        let server_url = license_status
-            .filter(|s| !s.server_url.is_empty())
-            .map(|s| s.server_url.as_str());
         let fp = license_status
             .and_then(|s| s.device.as_ref())
             .map(|d| d.device_fingerprint.as_str())
@@ -654,26 +542,6 @@ impl SettingsViewState {
                         ("免密", Tone::Neutral)
                     }),
                 );
-
-                if let Some(url) = server_url {
-                    info_tile(
-                        ui,
-                        "中央服务器",
-                        url,
-                        Some("当前已配置的中央授权与数据地址"),
-                        true,
-                        Some(("已配置", Tone::Success)),
-                    );
-                } else {
-                    info_tile(
-                        ui,
-                        "中央服务器",
-                        "未配置",
-                        Some("可在启动环境变量 DAXI_SERVER_URL 指定"),
-                        false,
-                        Some(("未配置", Tone::Neutral)),
-                    );
-                }
 
                 clicked_copy_fp = fingerprint_tile(ui, fp, copied_now);
             });
@@ -1216,94 +1084,6 @@ impl SettingsViewState {
                         hex: self.custom_hex.clone(),
                         appearance: self.appearance,
                     };
-                }
-            });
-        });
-    }
-
-    fn render_meta_sync_card(&mut self, ui: &mut Ui<'_>, action: &mut SettingsAction) {
-        ui.card().w_fill().p(20).gap(16).children(|ui| {
-            section_header(
-                ui,
-                IconName::Refresh,
-                "城市数据同步",
-                "从各平台的官方售票入口核对可选城市。采集页显示最新成功同步的范围，已设定的启用状态会保留。",
-                None,
-                |_| {},
-            );
-            ui.separator();
-
-            let t = ui.theme();
-            let row_bg = tile_surface(&t);
-            let row_border = tile_border(&t);
-            let accent_ink = readable_on(t.accent, row_bg, t.foreground);
-            let danger_ink = readable_on(t.danger, row_bg, t.foreground);
-
-            ui.column().w_fill().gap(8).children(|ui| {
-                for plat in sync_platforms() {
-                    ui.key(plat.code, |ui| {
-                        ui.column()
-                            .w_fill()
-                            .px(14)
-                            .py(11)
-                            .gap(6)
-                            .rounded_md()
-                            .bg(row_bg)
-                            .border(1, row_border)
-                            .children(|ui| {
-                                ui.row()
-                                    .w_fill()
-                                    .justify_between()
-                                    .items_center()
-                                    .gap(10)
-                                    .children(|ui| {
-                                        ui.column().w_fill().gap(2).children(|ui| {
-                                            ui.text(plat.label).font_semibold();
-                                            ui.text(plat.hint).text_sm().muted();
-                                        });
-                                        let is_this = self.syncing_platform == plat.code;
-                                        let label = if is_this {
-                                            "同步中…".to_string()
-                                        } else {
-                                            format!("同步{}", plat.short)
-                                        };
-                                        let btn = ui
-                                            .button(label)
-                                            .icon(IconName::Refresh)
-                                            .small()
-                                            .loading(is_this)
-                                            .disabled(!self.syncing_platform.is_empty());
-                                        let clicked = if is_this {
-                                            btn.primary().clicked()
-                                        } else {
-                                            btn.outline().clicked()
-                                        };
-                                        if clicked {
-                                            self.syncing_platform = plat.code.to_string();
-                                            *action =
-                                                SettingsAction::SyncMeta(plat.code.to_string());
-                                        }
-                                    });
-
-                                if let Some(res) = self.sync_results.get(plat.code) {
-                                    if let Some(err) = &res.error {
-                                        ui.text(format!("同步失败：{err}"))
-                                            .text_sm()
-                                            .text_color(danger_ink);
-                                    } else {
-                                        ui.text(format!(
-                                            "同步成功 · 城市 {} 项（新增 {} / 更新 {}）· {}",
-                                            res.fetched,
-                                            res.added,
-                                            res.updated,
-                                            format_datetime_full(Some(&res.synced_at))
-                                        ))
-                                        .text_sm()
-                                        .text_color(accent_ink);
-                                    }
-                                }
-                            });
-                    });
                 }
             });
         });

@@ -432,6 +432,8 @@ def test_desktop_cloud_roundtrip_gate_antidowngrade_and_cities(tmp_path: Path, m
                 assert add_city.status_code == 200
                 meta_resp = desk.get("/api/meta?platform=damai")
                 assert meta_resp.status_code == 200
+                assert meta_resp.json()["damai"]["name"] == "大麦"
+                assert meta_resp.json()["damai"]["sort_order"] == 0
                 city_names = [c["name"] for c in meta_resp.json()["damai"]["cities"]]
                 assert "云端测试市" in city_names
 
