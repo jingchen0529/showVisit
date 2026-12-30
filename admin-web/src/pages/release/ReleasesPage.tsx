@@ -41,7 +41,6 @@ import {
   PlusOutlined,
   ReloadOutlined,
   RocketOutlined,
-  RollbackOutlined,
   SafetyCertificateOutlined,
   StopOutlined,
   WarningOutlined,
@@ -66,7 +65,7 @@ import {
 const { Text, Paragraph } = Typography;
 
 export function ReleasesPage() {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = useState('releases');
@@ -104,6 +103,11 @@ export function ReleasesPage() {
         page,
         pageSize,
       }),
+  });
+
+  const { data: publishedRelease } = useQuery({
+    queryKey: ['releases-list', 'published'],
+    queryFn: async () => (await releasesApi.list({ status: 'published', pageSize: 1 })).items[0] ?? null,
   });
 
   const policyQuery = useQuery({
@@ -146,15 +150,8 @@ export function ReleasesPage() {
     queryClient.invalidateQueries({ queryKey: ['releases-list'] });
     queryClient.invalidateQueries({ queryKey: ['releases-policy'] });
     queryClient.invalidateQueries({ queryKey: ['releases-devices'] });
-    if (detailReleaseId !== null) {
-      queryClient.invalidateQueries({ queryKey: ['release-detail', detailReleaseId] });
-    }
+    queryClient.invalidateQueries({ queryKey: ['release-detail'] });
   };
-
-  const publishedRelease = useMemo(
-    () => (listQuery.data?.items || []).find((r) => r.status === 'published') || null,
-    [listQuery.data],
-  );
 
   const totalLocalSize = useMemo(
     () => (listQuery.data?.items || []).reduce((acc, r) => acc + (r.totalSize || 0), 0),
@@ -212,14 +209,46 @@ export function ReleasesPage() {
     }
   };
 
-  const handlePublish = async (rel: ReleaseItem) => {
-    try {
-      const res = await releasesApi.publish(rel.id);
-      message.success(res.message);
-      refreshAll();
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '发布失败');
-    }
+  const publishButton = (rel: ReleaseItem, inDrawer = false) => {
+    const pendingCI = rel.source === 'github_actions' &&
+      (rel.assetCount < 5 || !['windows-x86_64', 'darwin-aarch64'].every((p) => rel.manifestPlatforms.includes(p)));
+    const incomplete = pendingCI || !rel.assetCount || rel.assets.some((a) => !a.fileExists);
+    return (
+      <Tooltip title={incomplete ? '请先补齐安装包及所需的更新签名' : undefined}>
+        <Button
+          type={inDrawer ? 'primary' : 'link'}
+          size={inDrawer ? 'middle' : 'small'}
+          icon={<RocketOutlined />}
+          disabled={incomplete || uploading}
+          onClick={() => modal.confirm({
+            title: `确认发布 ${rel.tag}？`,
+            okText: '确认发布',
+            cancelText: '取消',
+            content: (
+              <>
+                <Paragraph>
+                  上线后将永久删除旧版安装包和更新包。
+                  {publishedRelease && `当前线上版本 ${publishedRelease.tag} 占用 ${formatBytes(publishedRelease.totalSize)}。`}
+                </Paragraph>
+                保留版本记录和其他草稿。回滚需重新上传原包。
+              </>
+            ),
+            onOk: async () => {
+              try {
+                const res = await releasesApi.publish(rel.id);
+                message.info(res.message, 6);
+              } catch (err) {
+                message.error(err instanceof Error ? err.message : '发布失败');
+              } finally {
+                refreshAll();
+              }
+            },
+          })}
+        >
+          {rel.status === 'draft' ? '发布上线' : '重新上线'}
+        </Button>
+      </Tooltip>
+    );
   };
 
   const handleYank = async (rel: ReleaseItem) => {
@@ -235,7 +264,7 @@ export function ReleasesPage() {
   const handlePurgeFiles = async (rel: ReleaseItem) => {
     try {
       const res = await releasesApi.purgeFiles(rel.id);
-      message.success(
+      message.info(
         `${res.message}（释放 ${formatBytes(res.data.freedBytes)}）`,
       );
       refreshAll();
@@ -368,13 +397,13 @@ export function ReleasesPage() {
 
         <Col xs={24} sm={12} xl={6}>
           <Card className="kpi-card" style={{ height: '100%' }} styles={{ body: { padding: '16px 20px' } }}>
-            <Text type="secondary">本地已存版本 / 体积</Text>
+            <Text type="secondary">版本记录 / 服务器占用</Text>
             <div className="kpi-value" style={{ marginTop: 6 }}>
               {listQuery.data?.total ?? 0} 个版本
             </div>
-            <div style={{ marginTop: 8 }}>
+            <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               <Tag color="blue">本页占用 {formatBytes(totalLocalSize)}</Tag>
-              <Tag>累计下载 {totalDownloads}</Tag>
+              <Tag>本页下载 {totalDownloads}</Tag>
             </div>
           </Card>
         </Col>
@@ -428,7 +457,7 @@ export function ReleasesPage() {
           activeKey={activeTab}
           onChange={setActiveTab}
           tabBarExtraContent={
-            <Space wrap>
+            <div className="toolbar-group">
               <Permission code="release:policy">
                 <Button
                   icon={<SafetyCertificateOutlined />}
@@ -446,7 +475,7 @@ export function ReleasesPage() {
                   新建版本草稿
                 </Button>
               </Permission>
-            </Space>
+            </div>
           }
           items={[
             {
@@ -544,9 +573,11 @@ export function ReleasesPage() {
                         ),
                       },
                       {
-                        title: '产物与自动更新就绪',
+                        title: '安装包与自动更新',
                         width: 215,
-                        render: (_: unknown, r: ReleaseItem) => (
+                        render: (_: unknown, r: ReleaseItem) => r.assets.length > 0 && !r.assetCount ? (
+                          <Text type="secondary">文件已清理 · 0 B</Text>
+                        ) : (
                           <Space orientation="vertical" size={2}>
                             <Text style={{ fontSize: 12.5 }}>
                               共 <strong>{r.assetCount}</strong> 个文件 ·{' '}
@@ -589,7 +620,6 @@ export function ReleasesPage() {
                       },
                       {
                         title: '操作',
-                        fixed: 'right',
                         width: 235,
                         render: (_: unknown, r: ReleaseItem) => (
                           <Space size={4} wrap>
@@ -615,29 +645,7 @@ export function ReleasesPage() {
 
                             <Permission code="release:publish">
                               {r.status !== 'published' ? (
-                                <Popconfirm
-                                  title={
-                                    r.status === 'draft'
-                                      ? `确认发布 ${r.tag} 为线上生效版本？`
-                                      : `确认回滚并重新上线 ${r.tag}？`
-                                  }
-                                  description="发布后 /api/releases/latest.json 将立即指向该版本，原线上版本将自动归档。"
-                                  onConfirm={() => handlePublish(r)}
-                                >
-                                  <Button
-                                    size="small"
-                                    type="link"
-                                    icon={
-                                      r.status === 'draft' ? (
-                                        <RocketOutlined />
-                                      ) : (
-                                        <RollbackOutlined />
-                                      )
-                                    }
-                                  >
-                                    {r.status === 'draft' ? '发布上线' : '一键回滚'}
-                                  </Button>
-                                </Popconfirm>
+                                publishButton(r)
                               ) : (
                                 <Popconfirm
                                   title={`确认撤回线上版本 ${r.tag}？`}
@@ -789,16 +797,7 @@ export function ReleasesPage() {
                 预览清单
               </Button>
               <Permission code="release:publish">
-                {detailQuery.data.status !== 'published' && (
-                  <Popconfirm
-                    title={`确认发布 ${detailQuery.data.tag} 上线？`}
-                    onConfirm={() => handlePublish(detailQuery.data!)}
-                  >
-                    <Button type="primary" icon={<RocketOutlined />}>
-                      发布上线
-                    </Button>
-                  </Popconfirm>
-                )}
+                {detailQuery.data.status !== 'published' && publishButton(detailQuery.data, true)}
               </Permission>
             </Space>
           )
@@ -975,6 +974,7 @@ export function ReleasesPage() {
                           size="small"
                           type="link"
                           icon={<CopyOutlined />}
+                          disabled={!a.fileExists}
                           onClick={() => copyText(a.downloadUrl, '已复制安装包下载链接')}
                         />
                       </Tooltip>

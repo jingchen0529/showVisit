@@ -145,7 +145,6 @@ export function AuditLogsPage() {
           {
             title: '详情',
             width: 75,
-            fixed: 'right',
             render: (_: unknown, r: AuditLogItem) => (
               <Button
                 size="small"

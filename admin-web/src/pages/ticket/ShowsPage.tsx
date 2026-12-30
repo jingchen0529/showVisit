@@ -230,11 +230,10 @@ export function ShowsPage() {
 
   return (
     <Card className="page-card">
-      <div className="filter-toolbar">
+      <div className="filter-toolbar show-filters">
         <Input.Search
           allowClear
           placeholder="搜索演出标题关键词"
-          style={{ width: 220 }}
           onSearch={(val) => {
             setKeyword(val.trim());
             setPage(1);
@@ -244,7 +243,6 @@ export function ShowsPage() {
           allowClear
           showSearch
           placeholder="票务来源"
-          style={{ width: 155 }}
           value={source}
           onChange={(v) => {
             setSource(v);
@@ -259,7 +257,6 @@ export function ShowsPage() {
           allowClear
           showSearch
           placeholder="城市"
-          style={{ width: 130 }}
           value={city}
           onChange={(v) => {
             setCity(v);
@@ -271,7 +268,6 @@ export function ShowsPage() {
           allowClear
           showSearch
           placeholder="分类"
-          style={{ width: 130 }}
           value={category}
           onChange={(v) => {
             setCategory(v);
@@ -282,7 +278,6 @@ export function ShowsPage() {
         <Select
           allowClear
           placeholder="售票状态"
-          style={{ width: 115 }}
           value={status}
           onChange={(v) => {
             setStatus(v);
@@ -296,7 +291,6 @@ export function ShowsPage() {
         <Select
           allowClear
           placeholder="演出进程"
-          style={{ width: 115 }}
           value={perfState}
           onChange={(v) => {
             setPerfState(v);
@@ -310,7 +304,6 @@ export function ShowsPage() {
         <Select
           allowClear
           placeholder="详情完整度"
-          style={{ width: 120 }}
           value={detailPending === undefined ? undefined : detailPending ? 'pending' : 'complete'}
           onChange={(v) => {
             setDetailPending(v === undefined ? undefined : v === 'pending');
@@ -336,26 +329,17 @@ export function ShowsPage() {
         </Space>
       </div>
 
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          marginBottom: 14,
-          flexWrap: 'wrap',
-          gap: 8,
-        }}
-      >
-        <Space wrap>
+      <div className="page-toolbar">
+        <div className="toolbar-group">
           <Button icon={<ReloadOutlined />} loading={listQuery.isFetching} onClick={refresh}>
             刷新
           </Button>
           {selectedRowKeys.length > 0 && (
             <Tag color="blue">已勾选 {selectedRowKeys.length} 条记录</Tag>
           )}
-        </Space>
+        </div>
 
-        <Space wrap>
+        <div className="toolbar-group">
           <Permission code="ticket:show:edit">
             <MigrationManager refresh={refresh} retry={(license) => {
               setImportLicense(license);
@@ -377,7 +361,7 @@ export function ShowsPage() {
               清除数据
             </Button>
           </Permission>
-        </Space>
+        </div>
       </div>
 
       <Table
@@ -385,7 +369,8 @@ export function ShowsPage() {
         size="middle"
         loading={listQuery.isLoading}
         dataSource={listQuery.data?.items || []}
-        scroll={{ x: 1200 }}
+        tableLayout="fixed"
+        scroll={{ x: 1040 }}
         rowSelection={{
           selectedRowKeys,
           onChange: (keys) => setSelectedRowKeys(keys),
@@ -413,7 +398,6 @@ export function ShowsPage() {
           {
             title: '演出标题',
             dataIndex: 'title',
-            width: 300,
             render: (title: string, r: ShowRecord) => (
               <div>
                 <Space size={6} wrap>
@@ -434,12 +418,12 @@ export function ShowsPage() {
           {
             title: '来源',
             dataIndex: 'source',
-            width: 125,
+            width: 100,
             render: (v: string) => <Tag color="geekblue">{SOURCE_LABELS[v] || v}</Tag>,
           },
           {
             title: '城市 / 分类',
-            width: 140,
+            width: 108,
             render: (_: unknown, r: ShowRecord) => (
               <div>
                 <div>{r.venue?.city || '-'}</div>
@@ -453,21 +437,21 @@ export function ShowsPage() {
             title: '演出时间',
             dataIndex: 'start_time',
             sorter: true,
-            width: 165,
+            width: 156,
             render: (v?: string) => <span className="tabular-nums">{fmtDateTime(v)}</span>,
           },
           {
             title: '票价区间',
             dataIndex: 'min_price',
             sorter: true,
-            width: 130,
+            width: 112,
             render: (_: unknown, r: ShowRecord) => (
               <span className="tabular-nums">{formatPrice(r.price)}</span>
             ),
           },
           {
             title: '状态',
-            width: 130,
+            width: 100,
             render: (_: unknown, r: ShowRecord) => {
               const st = SHOW_STATUS_META[r.status || 'unknown'] || SHOW_STATUS_META.unknown;
               const ps = r.perf_state ? PERF_STATE_META[r.perf_state] : null;
@@ -483,7 +467,7 @@ export function ShowsPage() {
             title: '最近确认时间',
             dataIndex: 'crawled_at',
             sorter: true,
-            width: 160,
+            width: 156,
             render: (_: unknown, r: ShowRecord) => (
               <span className="tabular-nums">
                 {fmtDateTime(r.last_confirmed_at || r.crawled_at)}
@@ -492,8 +476,7 @@ export function ShowsPage() {
           },
           {
             title: '操作',
-            fixed: 'right',
-            width: 130,
+            width: 144,
             render: (_: unknown, r: ShowRecord) => (
               <Space size={2}>
                 <Button

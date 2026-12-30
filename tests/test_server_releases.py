@@ -41,7 +41,7 @@ def _admin_headers(client: TestClient) -> dict[str, str]:
     return {"Authorization": f"Bearer {r.json()['data']['accessToken']}"}
 
 
-def test_ci_upload_publish_rollback_download_and_purge(
+def test_ci_upload_publish_download_and_auto_purge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _mgr, client, releases_dir = _make_server(tmp_path, monkeypatch)
@@ -68,6 +68,8 @@ def test_ci_upload_publish_rollback_download_and_purge(
             "MAC_MINISIGN_SIG_1037\n", encoding="utf-8"
         )
         (build_dir / "Daolue-v1.0.37-macos-aarch64.dmg").write_bytes(mac_dmg_bytes)
+        (build_dir / "Daolue-v1.0.37-linux-x86_64.deb").write_bytes(b"deb")
+        (build_dir / "Daolue-v1.0.37-linux-x86_64.AppImage").write_bytes(b"appimage")
         (build_dir / "Daolue-v1.0.37-windows-x86_64.exe").write_bytes(win_exe_bytes)
         (build_dir / "Daolue-v1.0.37-windows-x86_64.exe.sig").write_text(
             "WIN_MINISIGN_SIG_1037\n", encoding="utf-8"
@@ -83,7 +85,7 @@ def test_ci_upload_publish_rollback_download_and_purge(
             commit_sha="abcdef123456",
             client=client,  # type: ignore[arg-type]
         )
-        assert len(upload_result["assets"]) == 3
+        assert len(upload_result["assets"]) == 5
         rel_id = upload_result["release"]["release"]["id"]
         assert upload_result["release"]["release"]["status"] == "draft"
 
@@ -162,26 +164,154 @@ def test_ci_upload_publish_rollback_download_and_purge(
         assert pub2.status_code == 200
         assert client.get("/api/releases/latest.json").json()["version"] == "1.0.38"
 
-        # 旧版 1.0.37 自动进入 archived，可一键回滚重新上线
+        # 旧版本仅保留记录和下载统计，不再占用安装包空间或提供无效更新。
         old_state = client.get(f"/api/admin/releases/{rel_id}", headers=headers).json()["data"]
         assert old_state["status"] == "archived"
+        assert old_state["totalDownloads"] == 1
+        assert old_state["totalSize"] == old_state["assetCount"] == 0
+        assert len(old_state["assets"]) == 5
+        assert not any(a["fileExists"] for a in old_state["assets"])
+        assert not old_state["manifestPlatforms"] and not old_state["updaterReady"]
+        assert not (releases_dir / "v1.0.37").exists()
+        assert client.get(mac_asset["downloadUrl"]).status_code == 404
+        assert client.get(up2.json()["data"]["downloadUrl"]).content == b"fake-macos-1.0.38"
 
         rollback = client.post(f"/api/admin/releases/{rel_id}/publish", headers=headers)
-        assert rollback.status_code == 200
-        assert client.get("/api/releases/latest.json").json()["version"] == "1.0.37"
+        assert rollback.status_code == 400
+        assert client.get("/api/releases/latest.json").json()["version"] == "1.0.38"
 
-        # 归档的 1.0.38 可以清理本地磁盘大文件，并可删除版本记录
-        purge = client.post(f"/api/admin/releases/{rel2_id}/purge-files", headers=headers)
+        purge = client.post(f"/api/admin/releases/{rel_id}/purge-files", headers=headers)
         assert purge.status_code == 200
-        assert purge.json()["data"]["removedFiles"] == 1
-        assert not (releases_dir / "v1.0.38" / "Daolue-v1.0.38-macos-aarch64.app.tar.gz").exists()
+        assert purge.json()["data"]["removedFiles"] == 0
+        assert client.post(f"/api/admin/releases/{rel2_id}/purge-files", headers=headers).status_code == 400
+
+        # 补传同名但内容不同的文件不能沿用已清理文件的旧签名。
+        restored = client.post(
+            f"/api/admin/releases/{rel_id}/assets",
+            headers=headers,
+            files={"file": (mac_asset["fileName"], b"modified", "application/gzip")},
+        )
+        assert not restored.json()["data"]["hasSignature"]
 
         # 当前线上版本禁止删除
-        del_live = client.delete(f"/api/admin/releases/{rel_id}", headers=headers)
+        del_live = client.delete(f"/api/admin/releases/{rel2_id}", headers=headers)
         assert del_live.status_code == 400
 
-        del_old = client.delete(f"/api/admin/releases/{rel2_id}", headers=headers)
+        del_old = client.delete(f"/api/admin/releases/{rel_id}", headers=headers)
         assert del_old.status_code == 200
+
+
+def _draft(client, headers, version):
+    url = "/api/admin/releases"
+    created = client.post(url, headers=headers, json={"version": version})
+    release_id = created.json()["data"]["id"]
+    uploaded = client.post(
+        f"{url}/{release_id}/assets", headers=headers,
+        files={"file": ("desktop.deb", version.encode(), "application/octet-stream")},
+    )
+    assert uploaded.status_code == 200
+    return f"{url}/{release_id}", uploaded.json()["data"]["downloadUrl"]
+
+
+def test_draft_and_failed_publish_preserve_live_files(tmp_path, monkeypatch):
+    from sqlalchemy.orm import Session
+
+    _, client, root = _make_server(tmp_path, monkeypatch)
+    with client:
+        headers = _admin_headers(client)
+        live, old_file = _draft(client, headers, "1.0.0")
+        assert client.post(live + "/publish", headers=headers).status_code == 200
+        new, new_file = _draft(client, headers, "1.0.1")
+        _, draft_file = _draft(client, headers, "1.0.2")
+        assert client.get(old_file).content == b"1.0.0"
+        package = root / "v1.0.1" / "desktop.deb"
+        package.unlink()
+        assert client.post(new + "/publish", headers=headers).status_code == 400
+        package.write_bytes(b"bad")
+        assert client.post(new + "/publish", headers=headers).status_code == 400
+        package.write_bytes(b"1.0.1")
+
+        def fail_commit(self):
+            raise RuntimeError("commit failed")
+
+        with monkeypatch.context() as m:
+            m.setattr(Session, "commit", fail_commit)
+            with pytest.raises(RuntimeError, match="commit failed"):
+                client.post(new + "/publish", headers=headers)
+        assert client.get(old_file).content == b"1.0.0"
+        assert client.get(live, headers=headers).json()["data"]["status"] == "published"
+        assert client.post(new + "/publish", headers=headers).status_code == 200
+        assert client.get(old_file).status_code == 404
+        assert client.get(new_file).content == b"1.0.1"
+        assert client.get(draft_file).content == b"1.0.2"
+
+
+def test_incomplete_ci_upload_cannot_replace_live_release(tmp_path, monkeypatch):
+    _, client, _ = _make_server(tmp_path, monkeypatch)
+    with client:
+        headers = _admin_headers(client)
+        live, old_file = _draft(client, headers, "1.0.0")
+        assert client.post(live + "/publish", headers=headers).status_code == 200
+        new = client.post("/api/ci/releases", headers={"X-CI-Token": "ci-secret-token-123456"},
+                          json={"version": "1.0.1"}).json()["release"]
+        url = f"/api/admin/releases/{new['id']}"
+        for suffix in ("linux.deb", "linux.AppImage", "macos.dmg", "macos.app.tar.gz", "windows.exe"):
+            upload = client.post(url + "/assets", headers=headers,
+                                 files={"file": (suffix, b"test", "application/octet-stream")})
+            assert upload.status_code == 200
+            # 传输中、以及虽有五个文件但缺少签名时，仍不能切换。
+            assert client.post(url + "/publish", headers=headers).status_code == 400
+        assert client.get(old_file).content == b"1.0.0"
+        assert client.get(url, headers=headers).json()["data"]["status"] == "draft"
+
+
+def test_auto_purge_failure_does_not_undo_publish(tmp_path, monkeypatch):
+    _, client, root = _make_server(tmp_path, monkeypatch)
+    with client:
+        headers = _admin_headers(client)
+        old, old_file = _draft(client, headers, "2.0.0")
+        assert client.post(old + "/publish", headers=headers).status_code == 200
+        new, new_file = _draft(client, headers, "2.0.1")
+        original_unlink = Path.unlink
+
+        def deny_old_file(path, *args, **kwargs):
+            if path == root / "v2.0.0" / "desktop.deb":
+                raise PermissionError("in use")
+            return original_unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as m:
+            m.setattr(Path, "unlink", deny_old_file)
+            result = client.post(new + "/publish", headers=headers)
+        assert result.status_code == 200 and "清理失败" in result.json()["message"]
+        assert client.get(new_file).content == b"2.0.1"
+        assert client.get(new, headers=headers).json()["data"]["status"] == "published"
+        assert client.get(old_file).content == b"2.0.0"
+        retry = client.post(old + "/purge-files", headers=headers)
+        assert retry.json()["data"]["freedBytes"] == len(b"2.0.0")
+        assert client.get(old_file).status_code == 404
+
+
+def test_yanked_files_and_restored_archive(tmp_path, monkeypatch):
+    _, client, root = _make_server(tmp_path, monkeypatch)
+    with client:
+        headers = _admin_headers(client)
+        old, old_file = _draft(client, headers, "2.0.0")
+        new, new_file = _draft(client, headers, "2.0.1")
+        assert client.post(old + "/publish", headers=headers).status_code == 200
+        assert client.post(old + "/yank", headers=headers).status_code == 200
+        assert client.get(old_file).content == b"2.0.0"
+        other = root / "v2.0.0" / "unrelated.txt"
+        other.write_text("keep")
+        assert client.post(new + "/publish", headers=headers).status_code == 200
+        assert client.get(old_file).status_code == 404
+        assert other.read_text() == "keep"
+        assert client.post(old + "/publish", headers=headers).status_code == 400
+        restored = client.post(old + "/assets", headers=headers,
+                               files={"file": ("desktop.deb", b"2.0.0", "application/octet-stream")})
+        assert restored.status_code == 200
+        assert client.post(old + "/publish", headers=headers).status_code == 200
+        assert client.get(old_file).content == b"2.0.0"
+        assert client.get(new_file).status_code == 404
 
 
 def test_minimum_version_gate_and_device_version_distribution(

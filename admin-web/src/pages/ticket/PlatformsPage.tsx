@@ -129,7 +129,7 @@ export function PlatformsPage() {
           {
             title: '接口地址',
             dataIndex: 'baseUrl',
-            width: 250,
+            width: 200,
             ellipsis: true,
             render: (value: string) => <Text ellipsis={{ tooltip: value }}>{value || '-'}</Text>,
           },
@@ -170,7 +170,6 @@ export function PlatformsPage() {
           {
             title: '操作',
             width: 185,
-            fixed: 'right',
             render: (_: unknown, platform: PlatformItem) => (
               <Space size={2}>
                 <Permission code="ticket:city:sync">

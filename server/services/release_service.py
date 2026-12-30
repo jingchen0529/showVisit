@@ -160,12 +160,14 @@ def asset_download_url(asset: ReleaseAsset, base_url: str = "") -> str:
     return f"{base_url}{path}" if base_url else path
 
 
-def serialize_asset(asset: ReleaseAsset, *, base_url: str = "") -> dict[str, Any]:
-    file_exists = False
+def _asset_exists(asset: ReleaseAsset) -> bool:
     try:
-        file_exists = resolve_safe_asset_path(asset.storage_path).is_file()
-    except HTTPException:
-        file_exists = False
+        return resolve_safe_asset_path(asset.storage_path).is_file()
+    except (HTTPException, OSError):
+        return False
+
+
+def serialize_asset(asset: ReleaseAsset, *, base_url: str = "") -> dict[str, Any]:
     return {
         "id": asset.id,
         "releaseId": asset.release_id,
@@ -179,7 +181,7 @@ def serialize_asset(asset: ReleaseAsset, *, base_url: str = "") -> dict[str, Any
         "signature": asset.signature,
         "hasSignature": bool((asset.signature or "").strip()),
         "downloadCount": int(asset.download_count or 0),
-        "fileExists": file_exists,
+        "fileExists": _asset_exists(asset),
         "downloadUrl": asset_download_url(asset, base_url),
         "createdAt": asset.created_at.isoformat(),
         "updatedAt": asset.updated_at.isoformat(),
@@ -200,7 +202,7 @@ def _collect_manifest_platforms(
         sig = (asset.signature or "").strip()
         if not sig or asset.platform == "other":
             continue
-        if asset.platform in platforms:
+        if asset.platform in platforms or not _asset_exists(asset):
             continue
         # 仅将 updater 产物或带签名的 Windows .exe 纳入自动更新清单
         if asset.asset_kind == "updater" or (
@@ -231,7 +233,8 @@ def serialize_release(
 ) -> dict[str, Any]:
     assets = list(release.assets or [])
     manifest_platforms = _collect_manifest_platforms(release, base_url=base_url)
-    total_size = sum(int(a.file_size or 0) for a in assets)
+    files = [serialize_asset(a, base_url=base_url) for a in assets]
+    available = [a for a in files if a["fileExists"]]
     total_downloads = sum(int(a.download_count or 0) for a in assets)
     data: dict[str, Any] = {
         "id": release.id,
@@ -243,8 +246,8 @@ def serialize_release(
         "isPrerelease": bool(release.is_prerelease),
         "source": release.source,
         "commitSha": release.commit_sha,
-        "assetCount": len(assets),
-        "totalSize": total_size,
+        "assetCount": len(available),
+        "totalSize": sum(a["fileSize"] for a in available),
         "totalDownloads": total_downloads,
         "manifestPlatforms": sorted(manifest_platforms.keys()),
         "updaterReady": len(manifest_platforms) > 0,
@@ -255,7 +258,7 @@ def serialize_release(
         "updatedAt": release.updated_at.isoformat(),
     }
     if include_assets:
-        data["assets"] = [serialize_asset(a, base_url=base_url) for a in assets]
+        data["assets"] = files
     return data
 
 
@@ -475,9 +478,9 @@ async def save_uploaded_asset(
         existing.storage_path = storage_path
         existing.content_type = guessed_ct[:120]
         existing.file_size = written
-        existing.sha256 = sha256
-        if sig_clean:
+        if sig_clean or existing.sha256 != sha256:
             existing.signature = sig_clean
+        existing.sha256 = sha256
         db.flush()
         return existing
 
@@ -526,20 +529,40 @@ def publish_release(
     *,
     published_by: int | None = None,
 ) -> AppRelease:
-    """发布版本上线（若对历史 archived/yanked 版本执行，即一键回滚上线）。"""
+    """先完成版本切换，提交成功后再由发布入口清理历史安装包。"""
+    # 发布与清理按相同顺序锁定版本，避免清理期间旧版又被切回线上。
+    db.execute(select(AppRelease.id).order_by(AppRelease.id).with_for_update()).all()
     rel = get_release_or_404(db, release_id)
     if not rel.assets:
         raise HTTPException(status_code=400, detail="该版本尚未上传任何安装包产物，无法发布")
 
+    # CI 按文件逐个上传，刚创建的草稿可能还在传输中。
+    if rel.source == "github_actions":
+        required = (
+            ("windows-x86_64", ".exe"),
+            ("darwin-aarch64", ".dmg"),
+            ("darwin-aarch64", ".app.tar.gz"),
+            ("linux-x86_64", ".deb"),
+            ("linux-x86_64", ".appimage"),
+        )
+        complete = all(
+            any(a.platform == platform and a.file_name.lower().endswith(suffix) for a in rel.assets)
+            for platform, suffix in required
+        )
+        signed = _collect_manifest_platforms(rel)
+        if not complete or not {"windows-x86_64", "darwin-aarch64"}.issubset(signed):
+            raise HTTPException(status_code=400, detail="请等待三端五个安装包和两份更新签名上传完整后再发布")
+
     # 校验所有已登记产物仍在本地磁盘存在
     missing = []
     for asset in rel.assets:
-        if not resolve_safe_asset_path(asset.storage_path).is_file():
+        path = resolve_safe_asset_path(asset.storage_path)
+        if not path.is_file() or path.stat().st_size != asset.file_size:
             missing.append(asset.file_name)
     if missing:
         raise HTTPException(
             status_code=400,
-            detail=f"以下产物本地文件已丢失，无法发布或回滚：{', '.join(missing[:5])}",
+            detail=f"以下安装包缺失或大小不符，请重新上传后再发布：{', '.join(missing[:5])}",
         )
 
     other_published = (
@@ -568,32 +591,64 @@ def yank_release(db: Session, release_id: int) -> AppRelease:
     return rel
 
 
+def _purge_files(db: Session, releases: list[AppRelease]) -> dict[str, int]:
+    # 自定义 tag 可能共用目录。只删已登记且没有被其他版本引用的文件。
+    protected = set(db.scalars(
+        select(ReleaseAsset.storage_path).where(
+            ReleaseAsset.release_id.not_in([rel.id for rel in releases])
+        )
+    ))
+    root = releases_root_dir()
+    removed_files = 0
+    freed_bytes = 0
+    failed_files = 0
+    for rel in releases:
+        for asset in rel.assets:
+            if asset.storage_path in protected:
+                continue
+            try:
+                path = resolve_safe_asset_path(asset.storage_path)
+                if path != root / asset.storage_path:
+                    raise OSError("不清理符号链接指向的文件")
+                size = path.stat().st_size
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            except (HTTPException, OSError):
+                failed_files += 1
+                continue
+            removed_files += 1
+            freed_bytes += size
+            if path.parent != root:
+                try:
+                    path.parent.rmdir()  # 仅移除空目录
+                except OSError:
+                    pass
+    return {"removedFiles": removed_files, "freedBytes": freed_bytes, "failedFiles": failed_files}
+
+
+def purge_superseded_files(db: Session, published_id: int) -> dict[str, int]:
+    """仅处理曾上线的历史版本，保留所有草稿和文件元数据。"""
+    previous = db.scalars(
+        select(AppRelease)
+        .where(
+            AppRelease.id != published_id,
+            AppRelease.status.in_(("archived", "yanked")),
+            AppRelease.published_at.is_not(None),
+        )
+        .options(selectinload(AppRelease.assets))
+        .order_by(AppRelease.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    return _purge_files(db, list(previous))
+
+
 def purge_release_files(db: Session, release_id: int) -> dict[str, int]:
-    """清理历史归档或已撤回版本的本地大文件，保留数据库元数据审计记录。"""
     rel = get_release_or_404(db, release_id)
     if rel.status == "published":
         raise HTTPException(status_code=400, detail="当前线上已发布版本禁止清理本地安装包文件")
-
-    removed_files = 0
-    freed_bytes = 0
-    for asset in rel.assets:
-        try:
-            path = resolve_safe_asset_path(asset.storage_path)
-            if path.is_file():
-                freed_bytes += path.stat().st_size
-                path.unlink()
-                removed_files += 1
-        except HTTPException:
-            continue
-
-    rel_dir = releases_root_dir() / sanitize_filename(rel.tag or f"v{rel.version}")
-    if rel_dir.is_dir():
-        try:
-            if not any(rel_dir.iterdir()):
-                rel_dir.rmdir()
-        except OSError:
-            pass
-    return {"removedFiles": removed_files, "freedBytes": freed_bytes}
+    return _purge_files(db, [rel])
 
 
 def delete_release(db: Session, release_id: int) -> str:

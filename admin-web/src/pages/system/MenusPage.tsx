@@ -193,15 +193,7 @@ export function MenusPage() {
 
   return (
     <Card className="page-card">
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          marginBottom: 14,
-          flexWrap: 'wrap',
-          gap: 10,
-        }}
-      >
+      <div className="page-toolbar">
         <Button icon={<ReloadOutlined />} loading={menusQuery.isFetching} onClick={refresh}>
           刷新菜单树
         </Button>
@@ -220,12 +212,13 @@ export function MenusPage() {
         dataSource={menusQuery.data || []}
         pagination={false}
         expandable={{ defaultExpandAllRows: true }}
-        scroll={{ x: 1000 }}
+        tableLayout="fixed"
+        scroll={{ x: 1160 }}
         columns={[
           {
             title: '菜单名称',
             dataIndex: 'title',
-            width: 210,
+            width: 200,
             render: (title: string, r: SystemMenuNode) => (
               <Space size={6}>
                 {r.type !== 'button' && renderMenuIcon(r.icon)}
@@ -236,7 +229,7 @@ export function MenusPage() {
           {
             title: '类型',
             dataIndex: 'type',
-            width: 95,
+            width: 90,
             render: (t: 'catalog' | 'menu' | 'button') => (
               <Tag color={TYPE_META[t]?.color}>{TYPE_META[t]?.label || t}</Tag>
             ),
@@ -244,13 +237,13 @@ export function MenusPage() {
           {
             title: '权限标识（authCode）',
             dataIndex: 'authCode',
-            width: 175,
+            width: 220,
             render: (v: string) => (v ? <Tag className="mono">{v}</Tag> : '-'),
           },
           {
             title: '路由路径',
             dataIndex: 'path',
-            width: 160,
+            width: 170,
             render: (v: string) => <span className="mono">{v || '-'}</span>,
           },
           {
@@ -265,7 +258,7 @@ export function MenusPage() {
             title: '状态',
             width: 90,
             render: (_: unknown, r: SystemMenuNode) => (
-              <Space size={4}>
+              <Space size={4} wrap>
                 <Tag color={r.status === 1 ? 'green' : 'default'}>
                   {r.status === 1 ? '启用' : '停用'}
                 </Tag>
@@ -275,8 +268,7 @@ export function MenusPage() {
           },
           {
             title: '操作',
-            fixed: 'right',
-            width: 180,
+            width: 190,
             render: (_: unknown, r: SystemMenuNode) => (
               <Space size={2}>
                 <Permission code="system:menu:create">

@@ -179,16 +179,8 @@ export function RolesPage() {
 
   return (
     <Card className="page-card">
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 10,
-          marginBottom: 14,
-        }}
-      >
-        <Space wrap>
+      <div className="page-toolbar">
+        <div className="toolbar-group">
           <Input.Search
             allowClear
             placeholder="搜索角色名称或编码"
@@ -198,7 +190,7 @@ export function RolesPage() {
           <Button icon={<ReloadOutlined />} loading={rolesQuery.isFetching} onClick={refresh}>
             刷新
           </Button>
-        </Space>
+        </div>
 
         <Permission code="system:role:create">
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
@@ -212,7 +204,7 @@ export function RolesPage() {
         loading={rolesQuery.isLoading}
         dataSource={rolesQuery.data?.items || []}
         pagination={false}
-        scroll={{ x: 860 }}
+        scroll={{ x: 975 }}
         columns={[
           {
             title: '角色名称 / 编码',
@@ -263,7 +255,6 @@ export function RolesPage() {
           },
           {
             title: '操作',
-            fixed: 'right',
             width: 180,
             render: (_: unknown, r: SystemRoleItem) => (
               <Space size={4}>

@@ -68,7 +68,7 @@ export function AdminLayout() {
   const themeMode = useUiStore((s) => s.themeMode);
   const tabs = useUiStore((s) => s.tabs);
   const refreshKey = useUiStore((s) => s.refreshKey);
-  const toggleCollapsed = useUiStore((s) => s.toggleCollapsed);
+  const setCollapsed = useUiStore((s) => s.setCollapsed);
   const toggleTheme = useUiStore((s) => s.toggleTheme);
   const ensureTab = useUiStore((s) => s.ensureTab);
   const closeTab = useUiStore((s) => s.closeTab);
@@ -162,6 +162,8 @@ export function AdminLayout() {
         collapsible
         trigger={null}
         collapsed={collapsed}
+        breakpoint="lg"
+        onCollapse={setCollapsed}
         width={232}
         collapsedWidth={68}
         style={{
@@ -204,7 +206,7 @@ export function AdminLayout() {
             <Button
               type="text"
               icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-              onClick={toggleCollapsed}
+              onClick={() => setCollapsed(!collapsed)}
             />
             <Breadcrumb items={breadcrumbItems} />
           </Space>
@@ -228,7 +230,7 @@ export function AdminLayout() {
                 >
                   {(user?.realName || user?.username || 'A').slice(0, 1).toUpperCase()}
                 </Avatar>
-                <span style={{ fontWeight: 500, fontSize: 13.5 }}>
+                <span className="admin-account-name" style={{ fontWeight: 500, fontSize: 13.5 }}>
                   {user?.realName || user?.username}
                 </span>
                 {user?.isSuperuser && (

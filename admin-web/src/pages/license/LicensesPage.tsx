@@ -199,16 +199,8 @@ export function LicensesPage() {
       />
 
       <Card className="page-card">
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-            marginBottom: 14,
-          }}
-        >
-          <Space wrap>
+        <div className="page-toolbar">
+          <div className="toolbar-group">
             <Input.Search
               allowClear
               placeholder="搜索掩码 / 标签 / 设备名 / 指纹 / IP"
@@ -235,7 +227,7 @@ export function LicensesPage() {
             <Button icon={<ReloadOutlined />} loading={listQuery.isFetching} onClick={refresh}>
               刷新
             </Button>
-          </Space>
+          </div>
 
           <Permission code="license:create">
             <Button
@@ -252,7 +244,7 @@ export function LicensesPage() {
           rowKey="id"
           loading={listQuery.isLoading}
           dataSource={listQuery.data?.items || []}
-          scroll={{ x: 1180 }}
+          scroll={{ x: 1160 }}
           pagination={{
             current: page,
             pageSize,
@@ -267,7 +259,7 @@ export function LicensesPage() {
           columns={[
             {
               title: '密钥掩码 / 标签',
-              width: 220,
+              width: 190,
               render: (_: unknown, r: LicenseItem) => (
                 <div>
                   <Text strong className="mono">
@@ -282,7 +274,7 @@ export function LicensesPage() {
             {
               title: '当前状态',
               dataIndex: 'effectiveStatus',
-              width: 120,
+              width: 102,
               render: (v: string) => {
                 const m = LICENSE_STATUS_META[v] || { color: 'default', label: v };
                 return <Tag color={m.color}>{m.label}</Tag>;
@@ -290,7 +282,7 @@ export function LicensesPage() {
             },
             {
               title: '永久绑定设备（不可解绑）',
-              width: 250,
+              width: 214,
               render: (_: unknown, r: LicenseItem) =>
                 r.boundDeviceFingerprint ? (
                   <div>
@@ -319,7 +311,7 @@ export function LicensesPage() {
             },
             {
               title: '最近在线 / IP',
-              width: 165,
+              width: 150,
               render: (_: unknown, r: LicenseItem) => (
                 <div style={{ fontSize: 12 }} className="tabular-nums">
                   <div>{fmtDateTime(r.lastSeenAt)}</div>
@@ -330,7 +322,6 @@ export function LicensesPage() {
             { title: '备注', dataIndex: 'remark', ellipsis: true, render: (v) => v || '-' },
             {
               title: '操作',
-              fixed: 'right',
               width: 240,
               render: (_: unknown, r: LicenseItem) => (
                 <Space size={2}>

@@ -14,7 +14,13 @@
 2. Mac 通过 `gh` 触发一次 `Release` 手动工作流。GitHub Actions 测试后原生构建 Windows x64 EXE 和 Linux x64 DEB、AppImage。GitHub 仅暂存一天的 Actions 产物，不创建 GitHub Release。推送标签不会触发此流程。
 3. 本机从相同提交独立导出源码，使用 PyInstaller、Rust、cargo-packager、ditto 和 hdiutil 生成 Apple 芯片 Mac 的 DMG 和 APP 更新包。使用本地临时签名，未做 Apple Developer ID 签名和公证。
 4. 入口核对运行编号、工作流、版本、提交、五个产物及 Windows 和 Mac 更新签名，保存在 `desktop/dist/<版本>/<运行编号>-*/assets/`。五个文件统一从本机上传，核对后台返回的文件大小、SHA-256 和签名。
-5. 在[后台版本发布页](https://daxi.idaolue.com/release/list)确认草稿的五个文件、两个更新平台及说明，人工点击发布后再检查 [latest.json](https://daxi.idaolue.com/api/releases/latest.json)。上传不会切换线上版本。回滚可在后台重新发布上一个已归档版本。
+5. 在[后台版本发布页](https://daxi.idaolue.com/release/list)确认草稿的五个文件、两个更新平台及说明。点击「发布上线」并确认后，再检查 [latest.json](https://daxi.idaolue.com/api/releases/latest.json)。上传草稿或取消确认不会切换线上版本，也不会清理原包。
+
+### 确认发布后的文件清理
+
+- 新版成功上线后，服务器会永久删除其他曾上线版本的安装包和更新包，包括已归档和已撤回的版本。保留版本记录、文件信息、下载统计和其他草稿。页面的文件数和占用空间只统计仍在服务器上的文件。
+- 自动上传的草稿须集齐三端五个包和 Windows、macOS 两份更新签名。缺包或发布事务失败时旧包保留。若发布成功但清理失败，先核实在线版本，再从对应历史版本行重试清理。
+- 如需回滚，请提前保留本机 `desktop/dist/` 下的原包与签名。在历史版本的「产物」中用原文件名补传，恢复更新签名，检查清单后点击「重新上线」。这次切换同样会清理被替换的版本。仅恢复数据库无法恢复已删除的文件。
 
 ### 验收与重试
 

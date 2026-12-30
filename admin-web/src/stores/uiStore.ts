@@ -22,7 +22,7 @@ interface UiState {
   themeMode: ThemeMode;
   tabs: WorkspaceTab[];
   refreshKey: number;
-  toggleCollapsed: () => void;
+  setCollapsed: (collapsed: boolean) => void;
   toggleTheme: () => void;
   ensureTab: (tab: WorkspaceTab) => void;
   closeTab: (path: string) => string | null;
@@ -37,7 +37,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   tabs: [],
   refreshKey: 0,
 
-  toggleCollapsed: () => set((s) => ({ collapsed: !s.collapsed })),
+  setCollapsed: (collapsed) => set({ collapsed }),
 
   toggleTheme: () =>
     set((s) => {

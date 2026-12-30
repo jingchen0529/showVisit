@@ -169,16 +169,8 @@ export function UsersPage() {
 
   return (
     <Card className="page-card">
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 10,
-          marginBottom: 14,
-        }}
-      >
-        <Space wrap>
+      <div className="page-toolbar">
+        <div className="toolbar-group">
           <Input.Search
             allowClear
             placeholder="搜索用户名 / 姓名 / 邮箱 / 手机"
@@ -205,7 +197,7 @@ export function UsersPage() {
           <Button icon={<ReloadOutlined />} loading={usersQuery.isFetching} onClick={refresh}>
             刷新
           </Button>
-        </Space>
+        </div>
 
         <Permission code="system:user:create">
           <Button
@@ -225,7 +217,7 @@ export function UsersPage() {
         rowKey="id"
         loading={usersQuery.isLoading}
         dataSource={usersQuery.data?.items || []}
-        scroll={{ x: 960 }}
+        scroll={{ x: 1030 }}
         pagination={{
           current: page,
           pageSize,
@@ -240,7 +232,7 @@ export function UsersPage() {
         columns={[
           {
             title: '账号 / 姓名',
-            width: 190,
+            width: 160,
             render: (_: unknown, r: SystemUserItem) => (
               <div>
                 <Space size={6}>
@@ -256,7 +248,7 @@ export function UsersPage() {
           {
             title: '关联角色',
             dataIndex: 'roleNames',
-            width: 200,
+            width: 155,
             render: (roles: string[]) =>
               roles?.length ? (
                 <Space size={4} wrap>
@@ -272,7 +264,7 @@ export function UsersPage() {
           },
           {
             title: '联系方式',
-            width: 190,
+            width: 160,
             render: (_: unknown, r: SystemUserItem) => (
               <div style={{ fontSize: 12.5 }}>
                 <div>{r.email || '-'}</div>
@@ -302,7 +294,6 @@ export function UsersPage() {
           { title: '备注', dataIndex: 'remark', ellipsis: true, render: (v) => v || '-' },
           {
             title: '操作',
-            fixed: 'right',
             width: 210,
             render: (_: unknown, r: SystemUserItem) => (
               <Space size={2}>

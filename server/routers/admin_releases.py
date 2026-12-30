@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from server.deps import (
@@ -19,6 +21,7 @@ from server.responses import vben_ok
 from server.services import release_service
 
 router = APIRouter(prefix="/api/admin/releases", tags=["admin-releases"])
+logger = logging.getLogger(__name__)
 
 
 def _base_url(request: Request) -> str:
@@ -289,6 +292,11 @@ def publish_release(
 ) -> dict[str, Any]:
     rel = release_service.get_release_or_404(db, release_id)
     was_archived = rel.status in {"archived", "yanked"}
+    if rel.status == "published":
+        return vben_ok(
+            release_service.serialize_release(rel, base_url=_base_url(request)),
+            message=f"版本 {rel.tag} 已在线上",
+        )
     rel = release_service.publish_release(db, release_id, published_by=principal.user.id)
     record_audit(
         db,
@@ -300,12 +308,28 @@ def publish_release(
         ip=client_ip_from(request),
     )
     db.commit()
-    return vben_ok(
-        release_service.serialize_release(rel, base_url=_base_url(request)),
-        message=(
-            f"已回滚并上线版本 {rel.tag}" if was_archived else f"版本 {rel.tag} 已发布上线"
-        ),
-    )
+    data = release_service.serialize_release(rel, base_url=_base_url(request))
+    message = f"版本 {rel.tag} 已发布上线"
+    # 文件删除不可回滚。必须在发布事务提交后执行，清理失败也不能误报发布失败。
+    try:
+        result = release_service.purge_superseded_files(db, release_id)
+        if result["removedFiles"] or result["failedFiles"]:
+            record_audit(
+                db, principal, action="release.purge_files", target_type="app_release",
+                target_id=str(release_id), detail={"afterPublish": rel.version, **result},
+                ip=client_ip_from(request),
+            )
+        db.commit()
+        if result["removedFiles"]:
+            freed_mb = result["freedBytes"] / 1024**2
+            message += f"，已清理 {result['removedFiles']} 个旧文件，释放 {freed_mb:.1f} MB"
+        if result["failedFiles"]:
+            message += f"。{result['failedFiles']} 个旧文件清理失败，请在历史版本中重试"
+    except (SQLAlchemyError, OSError):
+        db.rollback()
+        logger.exception("发布后清理历史安装包失败，版本 ID %s", release_id)
+        message += "。旧文件清理失败，请检查历史版本并重试"
+    return vben_ok(data, message=message)
 
 
 @router.post("/{release_id}/yank")
@@ -350,7 +374,10 @@ def purge_release_files(
         ip=client_ip_from(request),
     )
     db.commit()
-    return vben_ok(result, message=f"已清理 {result['removedFiles']} 个本地安装包文件")
+    message = f"已清理 {result['removedFiles']} 个本地安装包文件"
+    if result["failedFiles"]:
+        message += f"，{result['failedFiles']} 个文件清理失败"
+    return vben_ok(result, message=message)
 
 
 @router.delete("/{release_id}")

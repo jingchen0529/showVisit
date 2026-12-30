@@ -262,3 +262,25 @@
 ### Notes
 - admin-web/index.html、admin-web/src/pages/login/LoginPage.tsx、admin-web/src/layouts/AdminLayout.tsx 更新名称和标识，admin-web/src/styles/global.css 移除不再使用的副标题样式。docs/architecture/central-platform-design.md 记录名称范围，progress.md 追加本次记录。
 - 源码回滚点为 acd683e。若仍使用本次静态目录，可在 qwhd 执行 `cd /var/www/daxi/acd683e && cmp index.html /opt/daxi/web-brand-20261230-1020/web/index.html && cp -p /opt/daxi/web-brand-20261230-1020/index.before.html .index-restore && mv .index-restore index.html` 恢复旧入口。
+
+## 2026-12-30 - Task: 采集平台后台工具栏、表格与窄屏间距优化
+### What was done
+- 统一列表工具栏间距、卡片内边距和页签间距，演出筛选器按内容宽度分列，窄屏自动折叠侧栏。操作列随表格滚动，避免遮挡旁边的标题和数据。
+### Testing
+- 使用独立 SQLite、FastAPI、Vite 与 Chromium 验证。1516px 下复现按钮间距 0、固定列覆盖相邻列 118px。调整后 768、1024、1366、1516px 下间距均为 12px，末两列覆盖宽度为 0，页面无横向溢出。迁移抽屉、导入弹窗、深色模式和其他 8 个列表页都实际打开检查过。
+- admin-web 运行 pnpm typecheck 与 pnpm exec vite build --outDir 临时目录通过。四种宽度的截图均通过平铺检查和独立视觉复核。
+### Notes
+- 改动 admin-web/src/layouts/AdminLayout.tsx、styles/global.css 以及 pages 下的 ticket/{Shows,Cities,Platforms}Page.tsx、license/LicensesPage.tsx、system/{Users,Roles,Menus,AuditLogs}Page.tsx、release/ReleasesPage.tsx 和 progress.md。布局回滚点 98220d6，回退上述布局差异即可。未操作线上环境。
+
+## 2026-12-30 - Task: 后台确认发布后自动清理旧安装包
+### What was done
+- 版本列表和详情共用确认框，说明旧包将被永久删除、其他草稿保留、恢复旧版需补传。发布事务提交成功后，清理其他曾上线的归档和撤回版本文件，保留版本信息、下载统计、审计记录和其他版本引用的文件。取消或发布失败不动原包。
+- 自动上传草稿须有三端五个包、两个签名平台，发布前校验已登记文件存在且大小一致。文件缺失时禁用重新上线，补传内容变更时不复用旧签名。已清理文件不计入占用空间。清理失败单独提示，可重试。未改数据库结构、鉴权或桌面更新地址。
+- 结合发布页验收继续调整 390px 下侧栏、页签、筛选器和演出操作按钮布局，避免首屏和切换页签时横向溢出。
+### Testing
+- 独立 DAXI_DATA_DIR 执行 .venv/bin/python -m pytest -q --tb=short -rs --disable-warnings，968 通过，3 跳过（缺少验证码及真实样本），7 个警告。覆盖上传中、缺签名、文件缺失或截断、提交失败、清理失败及重试、撤回、重新上传和恢复上线。
+- admin-web 执行 pnpm typecheck、pnpm exec vite build --outDir 临时目录通过。使用构建产物、Chromium、本机独立 PostgreSQL 18 和真实 FastAPI 接口，三组各五个合成包验证列表取消、抽屉确认、旧版 5 个下载返回 404、新版及独立草稿 10 个下载返回 200。补传首个文件时禁止切换，补齐后通过列表确认重新上线。两次清理审计各记录 5 个成功、0 个失败。
+- 复核 390、768、1024、1366、1516px。390px 下 9 个列表页均无整页横向溢出。最终确认弹窗、清理后列表和手机截图通过平铺及独立视觉复核。git diff --check 通过。临时服务和数据库已停止，未连接生产服务器、未执行正式发布。
+### Notes
+- server/services/release_service.py 负责文件校验、统计和清理，server/routers/admin_releases.py 负责发布提交、清理结果与审计，tests/test_server_releases.py 覆盖回归。admin-web/src/pages/release/ReleasesPage.tsx 更新发布交互，admin-web/src/layouts/AdminLayout.tsx、admin-web/src/stores/uiStore.ts 和 admin-web/src/styles/global.css 处理窄屏。BUILD.md、docs/architecture/central-platform-design.md 和 progress.md 说明使用及恢复步骤。
+- 回滚点 98220d6。回退发布逻辑需同步回退后台前后端。已删除的包不会随代码回退恢复，需要从本机 desktop/dist 保存的原包和签名补传，再确认上线。

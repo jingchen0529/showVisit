@@ -134,16 +134,8 @@ export function CitiesPage() {
           </Button>
         }
       >
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-            marginBottom: 14,
-          }}
-        >
-          <Space wrap>
+        <div className="page-toolbar">
+          <div className="toolbar-group">
             <Input.Search
               allowClear
               placeholder="搜索城市名称 / 拼音 / 外部 ID"
@@ -181,7 +173,7 @@ export function CitiesPage() {
                 { value: '0', label: '已停用' },
               ]}
             />
-          </Space>
+          </div>
 
           <Permission code="ticket:city:edit">
             <Button
@@ -231,7 +223,7 @@ export function CitiesPage() {
             {
               title: '热门',
               dataIndex: 'isHot',
-              width: 85,
+              width: 70,
               render: (v: boolean, r: CityItem) => (
                 <Switch
                   size="small"
@@ -244,7 +236,7 @@ export function CitiesPage() {
             {
               title: '启用',
               dataIndex: 'enabled',
-              width: 85,
+              width: 70,
               render: (v: boolean, r: CityItem) => (
                 <Switch
                   size="small"
@@ -264,7 +256,6 @@ export function CitiesPage() {
             {
               title: '操作',
               width: 120,
-              fixed: 'right',
               render: (_: unknown, r: CityItem) => (
                 <Permission code="ticket:city:edit">
                   <Space size={2}>
