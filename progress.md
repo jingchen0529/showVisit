@@ -369,3 +369,16 @@
 ### Notes
 - 改动文件包括 `server/config.py`、`server/deps.py`、`server/routers/admin_licenses.py`、`server/services/license_service.py`、`server/seed.py`、`admin-web/src/api/licenses.ts`、`admin-web/src/pages/license/LicensesPage.tsx`、`tests/test_license_permissions_quota.py`、`tests/test_account_data_isolation.py`、`docs/architecture/license-permission-and-quota.md`、`docs/architecture/central-platform-design.md`、`docs/README.md` 和本文件。
 - 本轮未提交、未推送、未部署。回滚时回退上述源码、测试和文档差异即可，数据库无需迁移，已有授权密钥和设备绑定不会被修改。若只需放宽角色菜单，可恢复 `server/seed.py` 中的默认角色权限并重新运行服务初始化。
+
+## 2026-12-30 - Task: 授权权限与配额改造部署上线
+### What was done
+- 将已推送的 `dc0491a32d4bddd1235b53cc3d5c63439adce072` 部署到 `qwhd`。后端切换为 `daxi-server:dc0491a-qwhd1`，前端静态资源切换为 `/var/www/daxi/dc0491a`，Nginx 与 compose 已更新并重载，未执行数据库结构迁移。
+- 普通后台账号通过线上浏览器强制刷新验收，授权页仅显示本人 1 把密钥和 `1 / 100` 配额，只有“流水”操作，没有签发、编辑、停用、恢复或吊销入口。
+- 部署前完整备份保存在 `/opt/daxi/backups/pre-dc0491a-20261230-074740`，包含环境配置、compose、Nginx 配置、PostgreSQL dump、全局角色脚本、容器检查信息和 SHA256 校验。
+### Testing
+- 本地既有验证保持通过：后端 `979 passed, 3 skipped`，`admin-web` `pnpm typecheck` 和 Vite 生产构建通过，授权权限/配额专项测试 `7 passed`。
+- 线上 `daxi-server-1` 与 `daxi-postgres-1` 均为 `healthy`；本机及公开 `https://daxi.idaolue.com/api/health` 均返回 200。
+- 公开首页已加载 `index-3kSdUgtT.js`，静态资源返回 200；未鉴权访问 `/api/admin/licenses` 返回 401。
+- 超级管理员的写操作未使用有效生产账号在浏览器中单独执行，已由本地接口测试覆盖 `require_super_admin`、单次上限、归属账号配额和拒绝审计路径。
+### Notes
+- 当前回滚点为 `/opt/daxi/backups/pre-dc0491a-20261230-074740`、镜像 `daxi-server:28d4e5d-qwhd1` 和静态目录 `/var/www/daxi/24ab2c8`。回滚时恢复备份中的 `compose.yaml` 与 `app.nginx`，执行 `docker compose up -d`，再运行 `nginx -t && systemctl reload nginx`。数据库无需回滚。
