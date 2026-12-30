@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { App, Button, Card, Form, Input, Space, Typography } from 'antd';
-import { LockOutlined, SafetyCertificateOutlined, UserOutlined } from '@ant-design/icons';
+import { DatabaseOutlined, LockOutlined, SafetyCertificateOutlined, UserOutlined } from '@ant-design/icons';
 import { useAuthStore } from '@/stores/authStore';
 
 const { Title, Text } = Typography;
@@ -49,11 +49,11 @@ export function LoginPage() {
         <Space orientation="vertical" size={6} style={{ width: '100%', marginBottom: 28 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span className="admin-brand-mark" style={{ width: 38, height: 38, fontSize: 17 }}>
-              DL
+              <DatabaseOutlined />
             </span>
             <div>
               <Title level={4} style={{ margin: 0 }}>
-                导略演出数据管理后台
+                采集平台
               </Title>
               <Text type="secondary" style={{ fontSize: 12.5 }}>
                 演出数据 · 版本发布 · 一机一密授权 · RBAC 权限中心

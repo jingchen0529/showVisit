@@ -15,6 +15,7 @@ import {
 } from 'antd';
 import {
   CloseOutlined,
+  DatabaseOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
@@ -176,13 +177,10 @@ export function AdminLayout() {
           style={{ cursor: 'pointer' }}
           onClick={() => navigate(user?.homePath || '/dashboard/overview')}
         >
-          <span className="admin-brand-mark">DL</span>
-          {!collapsed && (
-            <div>
-              <div className="admin-brand-title">导略管理后台</div>
-              <div className="admin-brand-sub">Ticket-Lens Console</div>
-            </div>
-          )}
+          <span className="admin-brand-mark">
+            <DatabaseOutlined />
+          </span>
+          {!collapsed && <div className="admin-brand-title">采集平台</div>}
         </div>
 
         <Menu

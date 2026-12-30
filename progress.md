@@ -252,3 +252,13 @@
 - 中央服务涉及 server/main.py、models.py、migrate_sqlite.py、migrations/versions/20261230_0002_history_migration.py、routers/admin_shows.py、client_data.py、migrations.py、services/migration_service.py、migration_jobs.py、show_service.py。后台涉及 admin-web/src/api/shows.ts、pages/ticket/ShowsPage.tsx 和 MigrationManager.tsx。
 - 测试为 tests/test_local_migration.py 和 tests/test_server_platform.py。文档为 docs/README.md、docs/历史数据迁移.md 及本机按项目约定不入库的 docs/客户使用手册.md。旧版只有人工改价具备明确标记，其他编辑随演出字段合并，不能还原完整编辑历史。
 - 程序回滚点为 ff84142。部署前先备份数据库，先更新服务端及后台再更新客户端。已导入业务数据须在新后台从后往前逐批回滚，保留后续改动。回退程序时先保留迁移表及回执，数据库降级不能撤销已导入数据，详见 docs/历史数据迁移.md。
+
+## 2026-12-30 - Task: 线上管理后台更名为采集平台
+### What was done
+- 将浏览器标题、登录页和登录后侧栏统一改为「采集平台」，用数据库图标替换 DL，移除侧栏英文副标题。仅更新 qwhd 的 daxi 静态前端，保留旧资源，未改管理员凭据、Nginx、后端、数据库或桌面包。
+### Testing
+- 改动前在 Chromium 复现登录页旧名。admin-web 下运行 pnpm typecheck、pnpm exec vite build --outDir 临时目录通过，打包产物在本地 Chromium 显示新名称，部署前后 6 个文件的 SHA-256 比对一致。
+- 线上 Chromium 实际登录成功，确认标签、首页侧栏、折叠和展开、版本发布页均符合预期。v1.0.38 仍为草稿，公开更新清单仍为 v1.0.37。原站登录页和 daxi 健康检查均返回 200，Nginx 配置哈希、后端和 PostgreSQL 容器 ID 未变。git diff --check 通过。
+### Notes
+- admin-web/index.html、admin-web/src/pages/login/LoginPage.tsx、admin-web/src/layouts/AdminLayout.tsx 更新名称和标识，admin-web/src/styles/global.css 移除不再使用的副标题样式。docs/architecture/central-platform-design.md 记录名称范围，progress.md 追加本次记录。
+- 源码回滚点为 acd683e。若仍使用本次静态目录，可在 qwhd 执行 `cd /var/www/daxi/acd683e && cmp index.html /opt/daxi/web-brand-20261230-1020/web/index.html && cp -p /opt/daxi/web-brand-20261230-1020/index.before.html .index-restore && mv .index-restore index.html` 恢复旧入口。

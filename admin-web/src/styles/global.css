@@ -89,13 +89,6 @@ body,
   letter-spacing: 0.01em;
 }
 
-.admin-brand-sub {
-  color: var(--daxi-text-muted);
-  font-size: 11px;
-  line-height: 1;
-  margin-top: 2px;
-}
-
 .admin-header {
   height: 56px !important;
   line-height: 56px !important;
