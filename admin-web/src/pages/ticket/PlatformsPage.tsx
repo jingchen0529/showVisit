@@ -4,11 +4,11 @@ import {
   App,
   Button,
   Card,
+  Empty,
   Form,
   Input,
   InputNumber,
   Modal,
-  Space,
   Switch,
   Table,
   Tag,
@@ -92,122 +92,150 @@ export function PlatformsPage() {
     }
   };
 
+  const platforms = platformsQuery.data || [];
+  const enabledCount = platforms.filter((p) => p.enabled).length;
+
   return (
-    <Card
-      className="page-card"
-      title="票务平台维护"
-      extra={
-        <Button icon={<ReloadOutlined />} loading={platformsQuery.isFetching} onClick={refresh}>
-          刷新
-        </Button>
-      }
-    >
-      <Table
-        rowKey="id"
-        loading={platformsQuery.isLoading}
-        dataSource={platformsQuery.data || []}
-        scroll={{ x: 980 }}
-        pagination={false}
-        columns={[
-          {
-            title: '平台',
-            width: 210,
-            render: (_: unknown, platform: PlatformItem) => (
-              <div>
-                <Space size={6}>
-                  <Text strong>{platform.name}</Text>
-                  <Tag color={platform.enabled ? 'green' : 'default'}>
-                    {platform.enabled ? '启用' : '停用'}
-                  </Tag>
-                </Space>
-                <div className="mono" style={{ color: 'var(--daxi-text-muted)', fontSize: 12 }}>
-                  {platform.code}
+    <div className="admin-page">
+      <div className="admin-page-head">
+        <div className="admin-page-head-main">
+          <div className="admin-page-title-row">
+            <h1 className="admin-page-title">票务平台</h1>
+            <span className="admin-page-count-pill tabular-nums">
+              已启用 {enabledCount} / {platforms.length}
+            </span>
+          </div>
+          <p className="admin-page-subtitle">
+            配置采集支持的票务来源、接口基址与城市主数据同步入口
+          </p>
+        </div>
+
+        <div className="admin-page-head-actions">
+          <Button icon={<ReloadOutlined />} loading={platformsQuery.isFetching} onClick={refresh}>
+            刷新
+          </Button>
+        </div>
+      </div>
+
+      <Card className="page-card admin-table-card">
+        <Table
+          className="admin-table"
+          rowKey="id"
+          size="small"
+          loading={platformsQuery.isLoading}
+          dataSource={platforms}
+          scroll={{ x: 960 }}
+          pagination={false}
+          locale={{
+            emptyText: (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无票务平台配置" />
+            ),
+          }}
+          columns={[
+            {
+              title: '平台',
+              width: 220,
+              render: (_: unknown, platform: PlatformItem) => (
+                <div className="table-cell-stack">
+                  <div className="table-cell-primary">
+                    <span>{platform.name}</span>
+                    <Tag color={platform.enabled ? 'green' : 'default'}>
+                      {platform.enabled ? '启用' : '停用'}
+                    </Tag>
+                  </div>
+                  <div className="table-cell-sub mono">{platform.code}</div>
                 </div>
-              </div>
-            ),
-          },
-          {
-            title: '接口地址',
-            dataIndex: 'baseUrl',
-            width: 200,
-            ellipsis: true,
-            render: (value: string) => <Text ellipsis={{ tooltip: value }}>{value || '-'}</Text>,
-          },
-          {
-            title: '城市数据',
-            width: 130,
-            render: (_: unknown, platform: PlatformItem) => (
-              <Tag color={platform.cityEnabled > 0 ? 'blue' : 'default'}>
-                {platform.cityEnabled}/{platform.cityTotal} 已启用
-              </Tag>
-            ),
-          },
-          {
-            title: '最近同步',
-            dataIndex: 'lastSyncedAt',
-            width: 165,
-            render: (value: string) => (
-              <span className="tabular-nums">{fmtDateTime(value) || '尚未同步'}</span>
-            ),
-          },
-          {
-            title: '排序',
-            dataIndex: 'sortOrder',
-            width: 75,
-          },
-          {
-            title: '启用',
-            width: 80,
-            render: (_: unknown, platform: PlatformItem) => (
-              <Switch
-                size="small"
-                checked={platform.enabled}
-                disabled={!canEdit}
-                onChange={(checked) => handleToggle(platform, checked)}
-              />
-            ),
-          },
-          {
-            title: '操作',
-            width: 185,
-            render: (_: unknown, platform: PlatformItem) => (
-              <Space size={2}>
-                <Permission code="ticket:city:sync">
-                  <Button
-                    size="small"
-                    type="link"
-                    icon={<SyncOutlined spin={syncingPlatform === platform.code} />}
-                    disabled={
-                      !platform.syncSupported ||
-                      (syncingPlatform !== null && syncingPlatform !== platform.code)
-                    }
-                    onClick={() => void handleSync(platform)}
-                  >
-                    同步城市
-                  </Button>
-                </Permission>
-                <Permission code="ticket:platform:edit">
-                  <Button
-                    size="small"
-                    type="link"
-                    icon={<EditOutlined />}
-                    onClick={() => {
-                      setEditingPlatform(platform);
-                      setModalOpen(true);
-                    }}
-                  >
-                    编辑
-                  </Button>
-                </Permission>
-              </Space>
-            ),
-          },
-        ]}
-      />
+              ),
+            },
+            {
+              title: '接口地址',
+              dataIndex: 'baseUrl',
+              width: 220,
+              ellipsis: true,
+              render: (value: string) => (
+                <Text ellipsis={{ tooltip: value }} className={value ? 'mono' : undefined}>
+                  {value || '-'}
+                </Text>
+              ),
+            },
+            {
+              title: '城市数据',
+              width: 140,
+              render: (_: unknown, platform: PlatformItem) => (
+                <Tag color={platform.cityEnabled > 0 ? 'blue' : 'default'} className="tabular-nums">
+                  {platform.cityEnabled} / {platform.cityTotal} 已启用
+                </Tag>
+              ),
+            },
+            {
+              title: '最近同步',
+              dataIndex: 'lastSyncedAt',
+              width: 168,
+              render: (value: string) => (
+                <span className="tabular-nums">{fmtDateTime(value) || '尚未同步'}</span>
+              ),
+            },
+            {
+              title: '排序',
+              dataIndex: 'sortOrder',
+              width: 76,
+              render: (v: number) => <span className="tabular-nums">{v}</span>,
+            },
+            {
+              title: '启用',
+              width: 80,
+              render: (_: unknown, platform: PlatformItem) => (
+                <Switch
+                  size="small"
+                  checked={platform.enabled}
+                  disabled={!canEdit}
+                  onChange={(checked) => handleToggle(platform, checked)}
+                />
+              ),
+            },
+            {
+              title: '操作',
+              width: 185,
+              render: (_: unknown, platform: PlatformItem) => (
+                <div className="table-actions">
+                  <Permission code="ticket:city:sync">
+                    <Button
+                      size="small"
+                      type="link"
+                      icon={<SyncOutlined spin={syncingPlatform === platform.code} />}
+                      disabled={
+                        !platform.syncSupported ||
+                        (syncingPlatform !== null && syncingPlatform !== platform.code)
+                      }
+                      onClick={() => void handleSync(platform)}
+                    >
+                      同步城市
+                    </Button>
+                  </Permission>
+                  <Permission code="ticket:platform:edit">
+                    <Button
+                      size="small"
+                      type="link"
+                      icon={<EditOutlined />}
+                      onClick={() => {
+                        setEditingPlatform(platform);
+                        setModalOpen(true);
+                      }}
+                    >
+                      编辑
+                    </Button>
+                  </Permission>
+                </div>
+              ),
+            },
+          ]}
+        />
+      </Card>
 
       <Modal
         title={editingPlatform ? `编辑平台 · ${editingPlatform.name}` : '编辑平台'}
         open={modalOpen}
+        width={480}
         onCancel={() => {
           setModalOpen(false);
           setEditingPlatform(null);
@@ -215,24 +243,30 @@ export function PlatformsPage() {
         onOk={() => void form.submit()}
         destroyOnHidden
       >
-        <Form form={form} layout="vertical" onFinish={handleSave}>
+        <Form form={form} layout="vertical" onFinish={handleSave} style={{ marginTop: 8 }}>
           <Form.Item label="平台编码">
-            <Input value={editingPlatform?.code || ''} disabled />
+            <Input className="mono" value={editingPlatform?.code || ''} disabled />
           </Form.Item>
-          <Form.Item name="name" label="平台名称" rules={[{ required: true, message: '请输入平台名称' }]}>
+          <Form.Item
+            name="name"
+            label="平台名称"
+            rules={[{ required: true, message: '请输入平台名称' }]}
+          >
             <Input maxLength={64} />
           </Form.Item>
           <Form.Item name="baseUrl" label="接口地址">
-            <Input maxLength={255} />
+            <Input className="mono" maxLength={255} />
           </Form.Item>
           <Form.Item name="sortOrder" label="排序（越小越靠前）" rules={[{ required: true }]}>
             <InputNumber style={{ width: '100%' }} min={0} />
           </Form.Item>
-          <Form.Item name="enabled" label="启用状态" valuePropName="checked">
-            <Switch />
-          </Form.Item>
+          <div className="admin-form-switch-row">
+            <Form.Item name="enabled" label="启用状态" valuePropName="checked">
+              <Switch />
+            </Form.Item>
+          </div>
         </Form>
       </Modal>
-    </Card>
+    </div>
   );
 }

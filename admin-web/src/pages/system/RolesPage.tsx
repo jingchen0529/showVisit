@@ -4,10 +4,13 @@ import {
   App,
   Button,
   Card,
+  Col,
   Drawer,
+  Empty,
   Form,
   Input,
   Popconfirm,
+  Row,
   Space,
   Switch,
   Table,
@@ -22,6 +25,8 @@ import {
   PlusOutlined,
   ReloadOutlined,
   SafetyOutlined,
+  SearchOutlined,
+  UndoOutlined,
 } from '@ant-design/icons';
 import { systemApi, type SystemMenuNode, type SystemRoleItem } from '@/api/system';
 import { Permission } from '@/components/Permission';
@@ -73,6 +78,7 @@ export function RolesPage() {
   const queryClient = useQueryClient();
   const refreshAuthContext = useAuthStore((s) => s.refreshContext);
 
+  const [keywordInput, setKeywordInput] = useState('');
   const [keyword, setKeyword] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingRole, setEditingRole] = useState<SystemRoleItem | null>(null);
@@ -100,8 +106,8 @@ export function RolesPage() {
   );
 
   const refresh = () => {
-    queryClient.invalidateQueries({ queryKey: ['system-roles'] });
-    queryClient.invalidateQueries({ queryKey: ['system-role-options'] });
+    void queryClient.invalidateQueries({ queryKey: ['system-roles'] });
+    void queryClient.invalidateQueries({ queryKey: ['system-role-options'] });
   };
 
   const openCreate = () => {
@@ -177,158 +183,234 @@ export function RolesPage() {
     }
   };
 
+  const roleItems = rolesQuery.data?.items || [];
+
   return (
-    <Card className="page-card">
-      <div className="page-toolbar">
-        <div className="toolbar-group">
-          <Input.Search
-            allowClear
-            placeholder="搜索角色名称或编码"
-            style={{ width: 240 }}
-            onSearch={(v) => setKeyword(v.trim())}
-          />
+    <div className="admin-page">
+      <div className="admin-page-head">
+        <div className="admin-page-head-main">
+          <div className="admin-page-title-row">
+            <h1 className="admin-page-title">角色权限</h1>
+            <span className="admin-page-count-pill tabular-nums">共 {roleItems.length} 个角色</span>
+          </div>
+          <p className="admin-page-subtitle">
+            通过 RBAC 角色矩阵配置各岗位的页面访问范围与按钮/接口操作权限
+          </p>
+        </div>
+
+        <div className="admin-page-head-actions">
           <Button icon={<ReloadOutlined />} loading={rolesQuery.isFetching} onClick={refresh}>
             刷新
           </Button>
+          <Permission code="system:role:create">
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+              新增角色
+            </Button>
+          </Permission>
         </div>
-
-        <Permission code="system:role:create">
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-            新增角色
-          </Button>
-        </Permission>
       </div>
 
-      <Table
-        rowKey="id"
-        loading={rolesQuery.isLoading}
-        dataSource={rolesQuery.data?.items || []}
-        pagination={false}
-        scroll={{ x: 975 }}
-        columns={[
-          {
-            title: '角色名称 / 编码',
-            width: 220,
-            render: (_: unknown, r: SystemRoleItem) => (
-              <div>
-                <Space size={6}>
-                  <Text strong>{r.name}</Text>
-                  {ROLE_TYPE_LABELS[r.code] && (
-                    <Tag color={ROLE_TYPE_LABELS[r.code].color}>
-                      {ROLE_TYPE_LABELS[r.code].label}
-                    </Tag>
-                  )}
-                </Space>
-                <div className="mono" style={{ fontSize: 12, color: 'var(--daxi-text-muted)' }}>
-                  {r.code}
+      <Card className="page-card admin-table-card">
+        <div className="admin-toolbar-strip">
+          <div className="admin-toolbar-filters">
+            <Space.Compact style={{ width: 268, maxWidth: '100%' }}>
+              <Input
+                allowClear
+                prefix={<SearchOutlined className="admin-search-icon" />}
+                placeholder="搜索角色名称或编码"
+                value={keywordInput}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setKeywordInput(v);
+                  if (!v) setKeyword('');
+                }}
+                onPressEnter={() => setKeyword(keywordInput.trim())}
+              />
+              <Button onClick={() => setKeyword(keywordInput.trim())}>搜索</Button>
+            </Space.Compact>
+          </div>
+
+          <div className="admin-toolbar-actions">
+            <Button
+              icon={<UndoOutlined />}
+              disabled={!keyword}
+              className={`show-reset-btn${keyword ? ' is-active' : ''}`}
+              onClick={() => {
+                setKeywordInput('');
+                setKeyword('');
+              }}
+            >
+              重置
+            </Button>
+          </div>
+        </div>
+
+        <Table
+          className="admin-table"
+          rowKey="id"
+          size="small"
+          loading={rolesQuery.isLoading}
+          dataSource={roleItems}
+          pagination={false}
+          scroll={{ x: 960 }}
+          locale={{
+            emptyText: (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无符合条件的角色记录" />
+            ),
+          }}
+          columns={[
+            {
+              title: '角色名称 / 编码',
+              width: 230,
+              render: (_: unknown, r: SystemRoleItem) => (
+                <div className="table-cell-stack">
+                  <div className="table-cell-primary">
+                    <span>{r.name}</span>
+                    {ROLE_TYPE_LABELS[r.code] && (
+                      <Tag color={ROLE_TYPE_LABELS[r.code].color}>
+                        {ROLE_TYPE_LABELS[r.code].label}
+                      </Tag>
+                    )}
+                  </div>
+                  <span className="table-cell-sub mono">{r.code}</span>
                 </div>
-              </div>
-            ),
-          },
-          {
-            title: '已授权限节点',
-            width: 130,
-            render: (_: unknown, r: SystemRoleItem) => (
-              <Tag color="geekblue">{r.menuIds?.length || 0} 项权限</Tag>
-            ),
-          },
-          {
-            title: '绑定人数',
-            dataIndex: 'userCount',
-            width: 100,
-            render: (v: number) => <span className="tabular-nums">{v} 人</span>,
-          },
-          {
-            title: '状态',
-            dataIndex: 'status',
-            width: 90,
-            render: (st: number) => (
-              <Tag color={st === 1 ? 'green' : 'default'}>{st === 1 ? '启用' : '停用'}</Tag>
-            ),
-          },
-          { title: '说明', dataIndex: 'remark', ellipsis: true, render: (v) => v || '-' },
-          {
-            title: '更新时间',
-            dataIndex: 'updatedAt',
-            width: 165,
-            render: (v: string) => <span className="tabular-nums">{fmtDateTime(v)}</span>,
-          },
-          {
-            title: '操作',
-            width: 180,
-            render: (_: unknown, r: SystemRoleItem) => (
-              <Space size={4}>
-                <Permission code="system:role:edit">
-                  <Button
-                    size="small"
-                    type="link"
-                    icon={<EditOutlined />}
-                    onClick={() => openEdit(r)}
-                  >
-                    分配权限
-                  </Button>
-                </Permission>
-                <Permission code="system:role:delete">
-                  {r.code !== 'super_admin' && (
-                    <Popconfirm
-                      title={`确认删除角色 ${r.name}？`}
-                      onConfirm={() => handleDelete(r)}
+              ),
+            },
+            {
+              title: '已授权限节点',
+              width: 132,
+              render: (_: unknown, r: SystemRoleItem) => (
+                <Tag color="geekblue" className="tabular-nums">
+                  {r.menuIds?.length || 0} 项权限
+                </Tag>
+              ),
+            },
+            {
+              title: '绑定人数',
+              dataIndex: 'userCount',
+              width: 100,
+              render: (v: number) => <span className="tabular-nums">{v} 人</span>,
+            },
+            {
+              title: '状态',
+              dataIndex: 'status',
+              width: 90,
+              render: (st: number) => (
+                <Tag color={st === 1 ? 'green' : 'default'}>{st === 1 ? '启用' : '停用'}</Tag>
+              ),
+            },
+            { title: '说明', dataIndex: 'remark', ellipsis: true, render: (v) => v || '-' },
+            {
+              title: '更新时间',
+              dataIndex: 'updatedAt',
+              width: 168,
+              render: (v: string) => <span className="tabular-nums">{fmtDateTime(v)}</span>,
+            },
+            {
+              title: '操作',
+              width: 168,
+              render: (_: unknown, r: SystemRoleItem) => (
+                <div className="table-actions">
+                  <Permission code="system:role:edit">
+                    <Button
+                      size="small"
+                      type="link"
+                      icon={<EditOutlined />}
+                      onClick={() => openEdit(r)}
                     >
-                      <Button size="small" type="link" danger icon={<DeleteOutlined />} />
-                    </Popconfirm>
-                  )}
-                </Permission>
-              </Space>
-            ),
-          },
-        ]}
-      />
+                      分配权限
+                    </Button>
+                  </Permission>
+                  <Permission code="system:role:delete">
+                    {r.code !== 'super_admin' && (
+                      <Popconfirm
+                        title={`确认删除角色 ${r.name}？`}
+                        onConfirm={() => handleDelete(r)}
+                      >
+                        <Button size="small" type="link" danger icon={<DeleteOutlined />} />
+                      </Popconfirm>
+                    )}
+                  </Permission>
+                </div>
+              ),
+            },
+          ]}
+        />
+      </Card>
 
       <Drawer
-        title={editingRole ? `角色与权限分配 · ${editingRole.name}` : '新增角色与权限分配'}
-        size={580}
+        rootClassName="admin-drawer"
+        title={
+          <div className="admin-drawer-title">
+            <span className="admin-drawer-title-main">
+              {editingRole ? `角色与权限分配 · ${editingRole.name}` : '新增角色与权限分配'}
+            </span>
+            <span className="admin-drawer-title-sub">
+              勾选目录、页面与操作按钮节点，保存后立即同步到在线账号权限上下文
+            </span>
+          </div>
+        }
+        size="min(600px, 96vw)"
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
-        extra={
-          <Space>
-            <Button onClick={() => setDrawerOpen(false)}>取消</Button>
-            <Button type="primary" loading={saving} onClick={() => form.submit()}>
-              保存角色与权限
-            </Button>
-          </Space>
+        footer={
+          <div className="admin-drawer-footer">
+            <Text type="secondary" style={{ fontSize: 12.5 }}>
+              已勾选 <strong className="tabular-nums">{checkedMenuIds.length}</strong> /{' '}
+              <span className="tabular-nums">{allMenuIds.length}</span> 项权限
+            </Text>
+            <Space size={8}>
+              <Button onClick={() => setDrawerOpen(false)}>取消</Button>
+              <Button type="primary" loading={saving} onClick={() => form.submit()}>
+                保存角色与权限
+              </Button>
+            </Space>
+          </div>
         }
       >
         <Form form={form} layout="vertical" onFinish={handleSave}>
-          <Form.Item
-            name="code"
-            label="角色标识编码"
-            rules={[{ required: true, min: 2, message: '请输入英文角色编码，如 release_manager' }]}
-          >
-            <Input disabled={editingRole !== null} placeholder="例如：release_manager" />
-          </Form.Item>
-          <Form.Item name="name" label="角色显示名称" rules={[{ required: true }]}>
-            <Input placeholder="例如：版本发布管理员" />
-          </Form.Item>
-          <Form.Item name="status" label="启用状态" valuePropName="checked">
-            <Switch disabled={editingRole?.code === 'super_admin'} />
-          </Form.Item>
-          <Form.Item name="remark" label="说明">
-            <Input.TextArea rows={2} />
-          </Form.Item>
+          <div className="admin-form-section">
+            <div className="admin-form-section-title">角色信息</div>
+            <Row gutter={14}>
+              <Col xs={24} sm={12}>
+                <Form.Item
+                  name="code"
+                  label="角色标识编码"
+                  rules={[
+                    { required: true, min: 2, message: '请输入英文角色编码，如 release_manager' },
+                  ]}
+                >
+                  <Input
+                    className="mono"
+                    disabled={editingRole !== null}
+                    placeholder="例如：release_manager"
+                  />
+                </Form.Item>
+              </Col>
+              <Col xs={24} sm={12}>
+                <Form.Item name="name" label="角色显示名称" rules={[{ required: true }]}>
+                  <Input placeholder="例如：版本发布管理员" />
+                </Form.Item>
+              </Col>
+            </Row>
 
-          <div style={{ marginTop: 12 }}>
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                marginBottom: 10,
-              }}
-            >
-              <Space size={6}>
+            <div className="admin-form-switch-row">
+              <Form.Item name="status" label="启用状态" valuePropName="checked">
+                <Switch disabled={editingRole?.code === 'super_admin'} />
+              </Form.Item>
+            </div>
+
+            <Form.Item name="remark" label="说明" style={{ marginBottom: 0 }}>
+              <Input.TextArea rows={2} placeholder="可选填写该角色职责边界" />
+            </Form.Item>
+          </div>
+
+          <div className="admin-drawer-section">
+            <div className="admin-drawer-section-head">
+              <h3 className="admin-drawer-section-title">
                 <SafetyOutlined />
-                <Text strong>菜单与按钮权限矩阵（已勾选 {checkedMenuIds.length} 项）</Text>
-              </Space>
+                <span>菜单与按钮权限矩阵</span>
+              </h3>
               <Space size={6}>
                 <Button size="small" onClick={() => setCheckedMenuIds(allMenuIds)}>
                   全选
@@ -339,15 +421,7 @@ export function RolesPage() {
               </Space>
             </div>
 
-            <div
-              style={{
-                border: '1px solid var(--daxi-border)',
-                borderRadius: 8,
-                padding: '10px 12px',
-                maxHeight: 440,
-                overflow: 'auto',
-              }}
-            >
+            <div className="admin-permission-box">
               <Tree
                 checkable
                 checkStrictly
@@ -363,6 +437,6 @@ export function RolesPage() {
           </div>
         </Form>
       </Drawer>
-    </Card>
+    </div>
   );
 }

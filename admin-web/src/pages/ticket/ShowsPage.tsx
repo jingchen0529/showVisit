@@ -744,7 +744,7 @@ export function ShowsPage() {
   ]);
 
   return (
-    <Space orientation="vertical" size={14} style={{ width: '100%' }}>
+    <div className="admin-page">
       <Card className="page-card show-filter-card">
         <div className="show-filter-body">
           {/* 第一层：核心关键词检索 + 快捷状态筛选 + 右侧高频操作 */}
@@ -1204,7 +1204,9 @@ export function ShowsPage() {
         title={previewImage?.title || '海报预览'}
         open={previewImage !== null}
         footer={null}
-        width={560}
+        width={640}
+        zIndex={1200}
+        destroyOnHidden
         onCancel={() => setPreviewImage(null)}
         centered
       >
@@ -1216,7 +1218,7 @@ export function ShowsPage() {
               referrerPolicy="no-referrer"
               style={{
                 maxWidth: '100%',
-                maxHeight: 'min(72vh, calc(100dvh - 148px))',
+                maxHeight: 'min(76vh, calc(100dvh - 148px))',
                 borderRadius: 8,
                 objectFit: 'contain',
               }}
@@ -1228,6 +1230,7 @@ export function ShowsPage() {
       <Modal
         title="确认删除该条演出记录？"
         open={deleteTarget !== null}
+        zIndex={1200}
         onCancel={() => !deletingSingle && setDeleteTarget(null)}
         onOk={handleConfirmSingleDelete}
         okText="确认删除"
@@ -1245,6 +1248,7 @@ export function ShowsPage() {
       <Modal
         title="导入本地历史 SQLite（daxi.sqlite3）"
         open={importOpen}
+        zIndex={1200}
         onCancel={() => !importing && setImportOpen(false)}
         footer={null}
       >
@@ -1318,6 +1322,7 @@ export function ShowsPage() {
       <Modal
         title="批量清除云端演出数据确认"
         open={clearOpen}
+        zIndex={1200}
         onCancel={() => !clearing && setClearOpen(false)}
         onOk={handleConfirmClear}
         okText="确认永久清除"
@@ -1355,6 +1360,6 @@ export function ShowsPage() {
           )}
         </Space>
       </Modal>
-    </Space>
+    </div>
   );
 }

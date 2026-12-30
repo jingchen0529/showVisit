@@ -30,25 +30,26 @@ export function ShowColumnConfigDrawer({
 
   return (
     <Drawer
+      rootClassName="admin-drawer"
       title={
-        <div>
-          <div style={{ fontSize: 16, fontWeight: 600 }}>
+        <div className="admin-drawer-title">
+          <span className="admin-drawer-title-main">
             列显示与隐藏设置（{visibleCount}/{totalCount}）
-          </div>
-          <Text type="secondary" style={{ fontSize: 12, fontWeight: 400 }}>
-            勾选决定表格是否展示该数据列，保存后自动记忆配置。
-          </Text>
+          </span>
+          <span className="admin-drawer-title-sub">
+            勾选决定表格是否展示该数据列，保存后自动记忆配置
+          </span>
         </div>
       }
       size="min(560px, 96vw)"
       open={open}
       onClose={onClose}
       footer={
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="admin-drawer-footer">
           <Text type="secondary" style={{ fontSize: 12.5 }}>
             已有 {visibleCount} 个字段生效
           </Text>
-          <Space>
+          <Space size={8}>
             <Button onClick={onClose}>关闭</Button>
             <Button
               type="primary"

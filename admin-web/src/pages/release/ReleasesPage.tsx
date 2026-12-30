@@ -34,15 +34,19 @@ import {
   CodeOutlined,
   CopyOutlined,
   DeleteOutlined,
+  DesktopOutlined,
   DownloadOutlined,
   EditOutlined,
   FileTextOutlined,
+  HddOutlined,
   InboxOutlined,
   PlusOutlined,
   ReloadOutlined,
   RocketOutlined,
   SafetyCertificateOutlined,
+  SearchOutlined,
   StopOutlined,
+  UndoOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
 import type { EChartsOption } from 'echarts';
@@ -69,6 +73,7 @@ export function ReleasesPage() {
   const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = useState('releases');
+  const [keywordInput, setKeywordInput] = useState('');
   const [keyword, setKeyword] = useState('');
   const [statusFilter, setStatusFilter] = useState<string | undefined>();
   const [page, setPage] = useState(1);
@@ -107,7 +112,8 @@ export function ReleasesPage() {
 
   const { data: publishedRelease } = useQuery({
     queryKey: ['releases-list', 'published'],
-    queryFn: async () => (await releasesApi.list({ status: 'published', pageSize: 1 })).items[0] ?? null,
+    queryFn: async () =>
+      (await releasesApi.list({ status: 'published', pageSize: 1 })).items[0] ?? null,
   });
 
   const policyQuery = useQuery({
@@ -147,10 +153,19 @@ export function ReleasesPage() {
   }, [policyOpen, policyQuery.data, policyForm]);
 
   const refreshAll = () => {
-    queryClient.invalidateQueries({ queryKey: ['releases-list'] });
-    queryClient.invalidateQueries({ queryKey: ['releases-policy'] });
-    queryClient.invalidateQueries({ queryKey: ['releases-devices'] });
-    queryClient.invalidateQueries({ queryKey: ['release-detail'] });
+    void queryClient.invalidateQueries({ queryKey: ['releases-list'] });
+    void queryClient.invalidateQueries({ queryKey: ['releases-policy'] });
+    void queryClient.invalidateQueries({ queryKey: ['releases-devices'] });
+    void queryClient.invalidateQueries({ queryKey: ['release-detail'] });
+  };
+
+  const activeFilterCount = (keyword ? 1 : 0) + (statusFilter ? 1 : 0);
+
+  const handleReset = () => {
+    setKeywordInput('');
+    setKeyword('');
+    setStatusFilter(undefined);
+    setPage(1);
   };
 
   const totalLocalSize = useMemo(
@@ -210,8 +225,10 @@ export function ReleasesPage() {
   };
 
   const publishButton = (rel: ReleaseItem, inDrawer = false) => {
-    const pendingCI = rel.source === 'github_actions' &&
-      (rel.assetCount < 5 || !['windows-x86_64', 'darwin-aarch64'].every((p) => rel.manifestPlatforms.includes(p)));
+    const pendingCI =
+      rel.source === 'github_actions' &&
+      (rel.assetCount < 5 ||
+        !['windows-x86_64', 'darwin-aarch64'].every((p) => rel.manifestPlatforms.includes(p)));
     const incomplete = pendingCI || !rel.assetCount || rel.assets.some((a) => !a.fileExists);
     return (
       <Tooltip title={incomplete ? '请先补齐安装包及所需的更新签名' : undefined}>
@@ -220,30 +237,34 @@ export function ReleasesPage() {
           size={inDrawer ? 'middle' : 'small'}
           icon={<RocketOutlined />}
           disabled={incomplete || uploading}
-          onClick={() => modal.confirm({
-            title: `确认发布 ${rel.tag}？`,
-            okText: '确认发布',
-            cancelText: '取消',
-            content: (
-              <>
-                <Paragraph>
-                  上线后将永久删除旧版安装包和更新包。
-                  {publishedRelease && `当前线上版本 ${publishedRelease.tag} 占用 ${formatBytes(publishedRelease.totalSize)}。`}
-                </Paragraph>
-                保留版本记录和其他草稿。回滚需重新上传原包。
-              </>
-            ),
-            onOk: async () => {
-              try {
-                const res = await releasesApi.publish(rel.id);
-                message.info(res.message, 6);
-              } catch (err) {
-                message.error(err instanceof Error ? err.message : '发布失败');
-              } finally {
-                refreshAll();
-              }
-            },
-          })}
+          onClick={() =>
+            modal.confirm({
+              title: `确认发布 ${rel.tag}？`,
+              zIndex: 1200,
+              okText: '确认发布',
+              cancelText: '取消',
+              content: (
+                <>
+                  <Paragraph>
+                    上线后将永久删除旧版安装包和更新包。
+                    {publishedRelease &&
+                      `当前线上版本 ${publishedRelease.tag} 占用 ${formatBytes(publishedRelease.totalSize)}。`}
+                  </Paragraph>
+                  保留版本记录和其他草稿。回滚需重新上传原包。
+                </>
+              ),
+              onOk: async () => {
+                try {
+                  const res = await releasesApi.publish(rel.id);
+                  message.info(res.message, 6);
+                } catch (err) {
+                  message.error(err instanceof Error ? err.message : '发布失败');
+                } finally {
+                  refreshAll();
+                }
+              },
+            })
+          }
         >
           {rel.status === 'draft' ? '发布上线' : '重新上线'}
         </Button>
@@ -264,9 +285,7 @@ export function ReleasesPage() {
   const handlePurgeFiles = async (rel: ReleaseItem) => {
     try {
       const res = await releasesApi.purgeFiles(rel.id);
-      message.info(
-        `${res.message}（释放 ${formatBytes(res.data.freedBytes)}）`,
-      );
+      message.info(`${res.message}（释放 ${formatBytes(res.data.freedBytes)}）`);
       refreshAll();
     } catch (err) {
       message.error(err instanceof Error ? err.message : '清理文件失败');
@@ -373,154 +392,215 @@ export function ReleasesPage() {
   }, [devicesQuery.data]);
 
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const outdatedCount = devicesQuery.data?.outdatedCount ?? 0;
+  const totalBoundDevices = devicesQuery.data?.totalBoundDevices ?? 0;
 
   return (
-    <Space orientation="vertical" size={16} style={{ width: '100%' }}>
-      <Row gutter={[16, 16]}>
-        <Col xs={24} sm={12} xl={6}>
-          <Card className="kpi-card" style={{ height: '100%' }} styles={{ body: { padding: '16px 20px' } }}>
-            <Text type="secondary">当前线上生效版本</Text>
-            <div className="kpi-value mono" style={{ marginTop: 6 }}>
-              {publishedRelease?.tag || '未发布'}
-            </div>
-            <div style={{ marginTop: 8 }}>
-              {publishedRelease ? (
-                <Tag color="green">
-                  更新平台：{publishedRelease.manifestPlatforms.length} 个
-                </Tag>
-              ) : (
-                <Tag color="default">等待草稿审核发布</Tag>
-              )}
-            </div>
-          </Card>
-        </Col>
+    <div className="admin-page">
+      <div className="admin-page-head">
+        <div className="admin-page-head-main">
+          <div className="admin-page-title-row">
+            <h1 className="admin-page-title">版本发布</h1>
+            <span className="admin-page-count-pill tabular-nums">
+              共 {listQuery.data?.total ?? 0} 个版本
+            </span>
+          </div>
+          <p className="admin-page-subtitle">
+            管理桌面端多平台安装包草稿、自动更新清单（latest.json）与最低兼容版本强更门禁
+          </p>
+        </div>
 
-        <Col xs={24} sm={12} xl={6}>
-          <Card className="kpi-card" style={{ height: '100%' }} styles={{ body: { padding: '16px 20px' } }}>
-            <Text type="secondary">版本记录 / 服务器占用</Text>
-            <div className="kpi-value" style={{ marginTop: 6 }}>
-              {listQuery.data?.total ?? 0} 个版本
-            </div>
-            <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              <Tag color="blue">本页占用 {formatBytes(totalLocalSize)}</Tag>
-              <Tag>本页下载 {totalDownloads}</Tag>
-            </div>
-          </Card>
-        </Col>
+        <div className="admin-page-head-actions">
+          <Button icon={<FileTextOutlined />} onClick={() => openManifestPreview()}>
+            latest.json
+          </Button>
+          <Button icon={<CodeOutlined />} onClick={() => setCiGuideOpen(true)}>
+            CI 接入
+          </Button>
+          <Permission code="release:policy">
+            <Button icon={<SafetyCertificateOutlined />} onClick={() => setPolicyOpen(true)}>
+              最低版本门禁
+            </Button>
+          </Permission>
+          <Permission code="release:create">
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => setCreateOpen(true)}
+            >
+              新建版本草稿
+            </Button>
+          </Permission>
+        </div>
+      </div>
 
-        <Col xs={24} sm={12} xl={6}>
-          <Card className="kpi-card" style={{ height: '100%' }} styles={{ body: { padding: '16px 20px' } }}>
-            <Text type="secondary">最低版本兼容门禁</Text>
-            <div className="kpi-value mono" style={{ marginTop: 6 }}>
-              {policyQuery.data?.minSupportedVersion
-                ? `>= v${policyQuery.data.minSupportedVersion}`
-                : '未启用'}
-            </div>
-            <div style={{ marginTop: 8 }}>
-              <Tag
-                color={
-                  (devicesQuery.data?.outdatedCount || 0) > 0 ? 'volcano' : 'green'
-                }
-              >
-                过旧终端 {devicesQuery.data?.outdatedCount ?? 0} /{' '}
-                {devicesQuery.data?.totalBoundDevices ?? 0}
-              </Tag>
-            </div>
-          </Card>
-        </Col>
+      <div className="admin-kpi-grid">
+        <div className="admin-kpi-card">
+          <div className="admin-kpi-top">
+            <span className="admin-kpi-label">当前线上生效版本</span>
+            <span className="admin-kpi-icon admin-kpi-icon--green">
+              <RocketOutlined />
+            </span>
+          </div>
+          <div className="admin-kpi-value mono">{publishedRelease?.tag || '未发布'}</div>
+          <div className="admin-kpi-meta">
+            {publishedRelease ? (
+              <span className="admin-kpi-chip admin-kpi-chip--success">
+                更新平台 {publishedRelease.manifestPlatforms.length} 个
+              </span>
+            ) : (
+              <span className="admin-kpi-chip">等待草稿审核发布</span>
+            )}
+          </div>
+        </div>
 
-        <Col xs={24} sm={12} xl={6}>
-          <Card className="kpi-card" style={{ height: '100%' }} styles={{ body: { padding: '16px 20px' } }}>
-            <Text type="secondary">自动更新与 CI 入口</Text>
-            <Space style={{ marginTop: 12 }} wrap>
-              <Button
-                size="small"
-                icon={<FileTextOutlined />}
-                onClick={() => openManifestPreview()}
-              >
-                查看 latest.json
-              </Button>
-              <Button
-                size="small"
-                icon={<CodeOutlined />}
-                onClick={() => setCiGuideOpen(true)}
-              >
-                CI 上传配置
-              </Button>
-            </Space>
-          </Card>
-        </Col>
-      </Row>
+        <div className="admin-kpi-card">
+          <div className="admin-kpi-top">
+            <span className="admin-kpi-label">版本记录 / 服务器占用</span>
+            <span className="admin-kpi-icon admin-kpi-icon--blue">
+              <HddOutlined />
+            </span>
+          </div>
+          <div className="admin-kpi-value">{listQuery.data?.total ?? 0} 个版本</div>
+          <div className="admin-kpi-meta">
+            <span className="admin-kpi-chip admin-kpi-chip--accent tabular-nums">
+              本页 {formatBytes(totalLocalSize)}
+            </span>
+            <span className="admin-kpi-chip tabular-nums">下载 {totalDownloads}</span>
+          </div>
+        </div>
 
-      <Card className="page-card">
+        <div className="admin-kpi-card">
+          <div className="admin-kpi-top">
+            <span className="admin-kpi-label">最低版本兼容门禁</span>
+            <span
+              className={`admin-kpi-icon ${
+                policyQuery.data?.minSupportedVersion
+                  ? 'admin-kpi-icon--amber'
+                  : 'admin-kpi-icon--cyan'
+              }`}
+            >
+              <SafetyCertificateOutlined />
+            </span>
+          </div>
+          <div className="admin-kpi-value mono">
+            {policyQuery.data?.minSupportedVersion
+              ? `>= v${policyQuery.data.minSupportedVersion}`
+              : '未启用'}
+          </div>
+          <div className="admin-kpi-meta">
+            <span
+              className={`admin-kpi-chip tabular-nums ${
+                outdatedCount > 0 ? 'admin-kpi-chip--danger' : 'admin-kpi-chip--success'
+              }`}
+            >
+              过旧终端 {outdatedCount} / {totalBoundDevices}
+            </span>
+          </div>
+        </div>
+
+        <div className="admin-kpi-card">
+          <div className="admin-kpi-top">
+            <span className="admin-kpi-label">已绑定活跃终端</span>
+            <span className="admin-kpi-icon admin-kpi-icon--purple">
+              <DesktopOutlined />
+            </span>
+          </div>
+          <div className="admin-kpi-value">{totalBoundDevices.toLocaleString()}</div>
+          <div className="admin-kpi-meta">
+            <span>覆盖 {devicesQuery.data?.byVersion?.length ?? 0} 个上报版本</span>
+          </div>
+        </div>
+      </div>
+
+      <Card className="page-card admin-table-card">
         <Tabs
           activeKey={activeTab}
           onChange={setActiveTab}
-          tabBarExtraContent={
-            <div className="toolbar-group">
-              <Permission code="release:policy">
-                <Button
-                  icon={<SafetyCertificateOutlined />}
-                  onClick={() => setPolicyOpen(true)}
-                >
-                  最低版本门禁
-                </Button>
-              </Permission>
-              <Permission code="release:create">
-                <Button
-                  type="primary"
-                  icon={<PlusOutlined />}
-                  onClick={() => setCreateOpen(true)}
-                >
-                  新建版本草稿
-                </Button>
-              </Permission>
-            </div>
-          }
           items={[
             {
               key: 'releases',
               label: '版本发布列表',
               children: (
                 <>
-                  <div className="filter-toolbar">
-                    <Input.Search
-                      allowClear
-                      placeholder="搜索版本号 / Tag / 更新说明"
-                      style={{ width: 260 }}
-                      onSearch={(val) => {
-                        setKeyword(val.trim());
-                        setPage(1);
-                      }}
-                    />
-                    <Select
-                      allowClear
-                      placeholder="版本状态"
-                      style={{ width: 150 }}
-                      value={statusFilter}
-                      onChange={(val) => {
-                        setStatusFilter(val);
-                        setPage(1);
-                      }}
-                      options={Object.entries(RELEASE_STATUS_META).map(([value, m]) => ({
-                        value,
-                        label: m.label,
-                      }))}
-                    />
-                    <Button
-                      icon={<ReloadOutlined />}
-                      loading={listQuery.isFetching}
-                      onClick={refreshAll}
-                    >
-                      刷新
-                    </Button>
+                  <div className="admin-toolbar-strip">
+                    <div className="admin-toolbar-filters">
+                      <Space.Compact style={{ width: 280, maxWidth: '100%' }}>
+                        <Input
+                          allowClear
+                          prefix={<SearchOutlined className="admin-search-icon" />}
+                          placeholder="搜索版本号 / Tag / 更新说明"
+                          value={keywordInput}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setKeywordInput(v);
+                            if (!v) {
+                              setKeyword('');
+                              setPage(1);
+                            }
+                          }}
+                          onPressEnter={() => {
+                            setKeyword(keywordInput.trim());
+                            setPage(1);
+                          }}
+                        />
+                        <Button
+                          onClick={() => {
+                            setKeyword(keywordInput.trim());
+                            setPage(1);
+                          }}
+                        >
+                          搜索
+                        </Button>
+                      </Space.Compact>
+
+                      <Select
+                        allowClear
+                        placeholder="全部版本状态"
+                        style={{ width: 150 }}
+                        value={statusFilter}
+                        onChange={(val) => {
+                          setStatusFilter(val);
+                          setPage(1);
+                        }}
+                        options={Object.entries(RELEASE_STATUS_META).map(([value, m]) => ({
+                          value,
+                          label: m.label,
+                        }))}
+                      />
+                    </div>
+
+                    <div className="admin-toolbar-actions">
+                      <Button
+                        icon={<UndoOutlined />}
+                        disabled={activeFilterCount === 0}
+                        className={`show-reset-btn${activeFilterCount > 0 ? ' is-active' : ''}`}
+                        onClick={handleReset}
+                      >
+                        重置{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+                      </Button>
+                      <Button
+                        icon={<ReloadOutlined />}
+                        loading={listQuery.isFetching}
+                        onClick={refreshAll}
+                      >
+                        刷新
+                      </Button>
+                    </div>
                   </div>
 
                   <Table
+                    className="admin-table"
                     rowKey="id"
+                    size="small"
                     loading={listQuery.isLoading}
                     dataSource={listQuery.data?.items || []}
-                    scroll={{ x: 1040 }}
+                    scroll={{ x: 1120 }}
+                    locale={{
+                      emptyText: (
+                        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无版本发布记录" />
+                      ),
+                    }}
                     pagination={{
                       current: page,
                       pageSize,
@@ -535,25 +615,21 @@ export function ReleasesPage() {
                     columns={[
                       {
                         title: '版本 / Tag',
-                        width: 155,
+                        width: 164,
                         render: (_: unknown, r: ReleaseItem) => (
-                          <div>
-                            <Space size={6}>
-                              <Text strong className="mono">
-                                {r.tag || `v${r.version}`}
-                              </Text>
+                          <div className="table-cell-stack">
+                            <div className="table-cell-primary">
+                              <span className="mono">{r.tag || `v${r.version}`}</span>
                               {r.isPrerelease && <Tag color="purple">预发布</Tag>}
-                            </Space>
-                            <div style={{ fontSize: 12, color: 'var(--daxi-text-muted)' }}>
-                              {r.title}
                             </div>
+                            <span className="table-cell-sub">{r.title}</span>
                           </div>
                         ),
                       },
                       {
                         title: '状态',
                         dataIndex: 'status',
-                        width: 95,
+                        width: 96,
                         render: (st: string) => {
                           const meta = RELEASE_STATUS_META[st] || {
                             color: 'default',
@@ -565,7 +641,7 @@ export function ReleasesPage() {
                       {
                         title: '来源',
                         dataIndex: 'source',
-                        width: 120,
+                        width: 126,
                         render: (src: string) => (
                           <Tag color={src === 'github_actions' ? 'geekblue' : 'default'}>
                             {src === 'github_actions' ? 'GitHub Actions' : '后台手动'}
@@ -574,55 +650,52 @@ export function ReleasesPage() {
                       },
                       {
                         title: '安装包与自动更新',
-                        width: 215,
-                        render: (_: unknown, r: ReleaseItem) => r.assets.length > 0 && !r.assetCount ? (
-                          <Text type="secondary">文件已清理 · 0 B</Text>
-                        ) : (
-                          <Space orientation="vertical" size={2}>
-                            <Text style={{ fontSize: 12.5 }}>
-                              共 <strong>{r.assetCount}</strong> 个文件 ·{' '}
-                              {formatBytes(r.totalSize)}
-                            </Text>
-                            <Space size={4} wrap>
-                              {r.manifestPlatforms.length > 0 ? (
-                                r.manifestPlatforms.map((p) => (
-                                  <Tag key={p} color="green" style={{ fontSize: 11 }}>
-                                    {RELEASE_PLATFORM_META[p]?.label || p}
-                                  </Tag>
-                                ))
-                              ) : (
-                                <Text type="secondary" style={{ fontSize: 11.5 }}>
-                                  暂无带签名自动更新包
-                                </Text>
-                              )}
-                            </Space>
-                          </Space>
-                        ),
+                        width: 230,
+                        render: (_: unknown, r: ReleaseItem) =>
+                          r.assets.length > 0 && !r.assetCount ? (
+                            <Text type="secondary">文件已清理 · 0 B</Text>
+                          ) : (
+                            <div className="table-cell-stack">
+                              <span style={{ fontSize: 12.5 }}>
+                                共 <strong>{r.assetCount}</strong> 个文件 ·{' '}
+                                <span className="tabular-nums">{formatBytes(r.totalSize)}</span>
+                              </span>
+                              <div className="admin-tag-list">
+                                {r.manifestPlatforms.length > 0 ? (
+                                  r.manifestPlatforms.map((p) => (
+                                    <Tag key={p} color="green" style={{ fontSize: 11 }}>
+                                      {RELEASE_PLATFORM_META[p]?.label || p}
+                                    </Tag>
+                                  ))
+                                ) : (
+                                  <span className="table-cell-sub">暂无带签名自动更新包</span>
+                                )}
+                              </div>
+                            </div>
+                          ),
                       },
                       {
                         title: '下载量',
                         dataIndex: 'totalDownloads',
-                        width: 72,
+                        width: 78,
                         align: 'right',
                         render: (v: number) => <span className="tabular-nums">{v}</span>,
                       },
                       {
                         title: '发布 / 创建时间',
-                        width: 165,
+                        width: 196,
                         render: (_: unknown, r: ReleaseItem) => (
-                          <div style={{ fontSize: 12 }} className="tabular-nums">
-                            <div>发：{fmtDateTime(r.publishedAt)}</div>
-                            <div style={{ color: 'var(--daxi-text-muted)' }}>
-                              建：{fmtDateTime(r.createdAt)}
-                            </div>
+                          <div className="table-cell-stack tabular-nums">
+                            <span style={{ whiteSpace: 'nowrap' }}>发：{fmtDateTime(r.publishedAt)}</span>
+                            <span className="table-cell-sub">建：{fmtDateTime(r.createdAt)}</span>
                           </div>
                         ),
                       },
                       {
                         title: '操作',
-                        width: 235,
+                        width: 248,
                         render: (_: unknown, r: ReleaseItem) => (
-                          <Space size={4} wrap>
+                          <div className="table-actions">
                             <Button
                               size="small"
                               type="link"
@@ -691,7 +764,7 @@ export function ReleasesPage() {
                                 </Popconfirm>
                               )}
                             </Permission>
-                          </Space>
+                          </div>
                         ),
                       },
                     ]}
@@ -704,73 +777,93 @@ export function ReleasesPage() {
               label: (
                 <Space size={6}>
                   <span>终端版本分布</span>
-                  {(devicesQuery.data?.outdatedCount || 0) > 0 && (
-                    <Badge count={devicesQuery.data?.outdatedCount} size="small" />
-                  )}
+                  {outdatedCount > 0 && <Badge count={outdatedCount} size="small" />}
                 </Space>
               ),
               children: (
-                <Space orientation="vertical" size={16} style={{ width: '100%' }}>
+                <div className="admin-tab-pane-body">
                   {devicesQuery.data?.byVersion?.length ? (
-                    <EChartBox option={deviceChartOption} height={240} />
+                    <div className="admin-drawer-panel">
+                      <EChartBox option={deviceChartOption} height={240} />
+                    </div>
                   ) : (
-                    <Empty description="暂无已激活终端的版本上报数据" />
+                    <Empty
+                      image={Empty.PRESENTED_IMAGE_SIMPLE}
+                      description="暂无已激活终端的版本上报数据"
+                    />
                   )}
 
-                  <Table
-                    rowKey="licenseId"
-                    size="small"
-                    loading={devicesQuery.isLoading}
-                    dataSource={devicesQuery.data?.devices || []}
-                    pagination={{ pageSize: 20, showTotal: (t) => `共 ${t} 台已绑定设备` }}
-                    columns={[
-                      {
-                        title: '密钥掩码',
-                        dataIndex: 'keyMask',
-                        width: 190,
-                        render: (v: string) => <span className="mono">{v}</span>,
-                      },
-                      { title: '客户标签', dataIndex: 'label', width: 150, render: (v) => v || '-' },
-                      {
-                        title: '设备名称 / 系统',
-                        render: (_: unknown, r) => (
-                          <div>
-                            <div>{r.deviceName || '-'}</div>
-                            <Text type="secondary" style={{ fontSize: 12 }}>
-                              {r.deviceOs}
-                            </Text>
-                          </div>
+                  <div className="admin-drawer-panel--flush">
+                    <Table
+                      className="admin-table"
+                      rowKey="licenseId"
+                      size="small"
+                      loading={devicesQuery.isLoading}
+                      dataSource={devicesQuery.data?.devices || []}
+                      scroll={{ x: 820 }}
+                      locale={{
+                        emptyText: (
+                          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无已绑定设备" />
                         ),
-                      },
-                      {
-                        title: '当前版本',
-                        dataIndex: 'appVersion',
-                        width: 150,
-                        render: (v: string, r) => (
-                          <Space size={6}>
-                            <Tag color={r.outdated ? 'volcano' : 'green'} className="mono">
-                              {v}
-                            </Tag>
-                            {r.outdated && (
-                              <Tooltip title="低于当前配置的最低支持版本">
-                                <WarningOutlined style={{ color: '#fa541c' }} />
-                              </Tooltip>
-                            )}
-                          </Space>
-                        ),
-                      },
-                      { title: '最近 IP', dataIndex: 'lastIp', width: 130, render: (v) => v || '-' },
-                      {
-                        title: '最近在线时间',
-                        dataIndex: 'lastSeenAt',
-                        width: 165,
-                        render: (v: string | null) => (
-                          <span className="tabular-nums">{fmtDateTime(v)}</span>
-                        ),
-                      },
-                    ]}
-                  />
-                </Space>
+                      }}
+                      pagination={{ pageSize: 20, showTotal: (t) => `共 ${t} 台已绑定设备` }}
+                      columns={[
+                        {
+                          title: '密钥掩码',
+                          dataIndex: 'keyMask',
+                          width: 192,
+                          render: (v: string) => <span className="mono">{v}</span>,
+                        },
+                        {
+                          title: '客户标签',
+                          dataIndex: 'label',
+                          width: 150,
+                          render: (v) => v || '-',
+                        },
+                        {
+                          title: '设备名称 / 系统',
+                          render: (_: unknown, r) => (
+                            <div className="table-cell-stack">
+                              <span>{r.deviceName || '-'}</span>
+                              <span className="table-cell-sub">{r.deviceOs || '-'}</span>
+                            </div>
+                          ),
+                        },
+                        {
+                          title: '当前版本',
+                          dataIndex: 'appVersion',
+                          width: 150,
+                          render: (v: string, r) => (
+                            <Space size={6}>
+                              <Tag color={r.outdated ? 'volcano' : 'green'} className="mono">
+                                {v}
+                              </Tag>
+                              {r.outdated && (
+                                <Tooltip title="低于当前配置的最低支持版本">
+                                  <WarningOutlined style={{ color: '#fa541c' }} />
+                                </Tooltip>
+                              )}
+                            </Space>
+                          ),
+                        },
+                        {
+                          title: '最近 IP',
+                          dataIndex: 'lastIp',
+                          width: 136,
+                          render: (v) => <span className="mono">{v || '-'}</span>,
+                        },
+                        {
+                          title: '最近在线时间',
+                          dataIndex: 'lastSeenAt',
+                          width: 168,
+                          render: (v: string | null) => (
+                            <span className="tabular-nums">{fmtDateTime(v)}</span>
+                          ),
+                        },
+                      ]}
+                    />
+                  </div>
+                </div>
               ),
             },
           ]}
@@ -779,17 +872,28 @@ export function ReleasesPage() {
 
       {/* 版本产物详情与上传抽屉 */}
       <Drawer
+        rootClassName="admin-drawer"
         title={
-          detailQuery.data
-            ? `版本产物管理 · ${detailQuery.data.tag}（${RELEASE_STATUS_META[detailQuery.data.status]?.label || detailQuery.data.status}）`
-            : '版本产物管理'
+          <div className="admin-drawer-title">
+            <span className="admin-drawer-title-main">
+              {detailQuery.data ? `版本产物管理 · ${detailQuery.data.tag}` : '版本产物管理'}
+            </span>
+            {detailQuery.data && (
+              <span className="admin-drawer-title-sub">
+                状态：{RELEASE_STATUS_META[detailQuery.data.status]?.label || detailQuery.data.status}
+                {detailQuery.data.commitSha
+                  ? ` · Commit ${detailQuery.data.commitSha.slice(0, 8)}`
+                  : ''}
+              </span>
+            )}
+          </div>
         }
-        size={920}
+        size="min(920px, 96vw)"
         open={detailReleaseId !== null}
         onClose={() => setDetailReleaseId(null)}
         extra={
           detailQuery.data && (
-            <Space>
+            <Space size={8}>
               <Button
                 icon={<FileTextOutlined />}
                 onClick={() => openManifestPreview(detailQuery.data?.id)}
@@ -804,204 +908,237 @@ export function ReleasesPage() {
         }
       >
         {detailQuery.data && (
-          <Space orientation="vertical" size={18} style={{ width: '100%' }}>
-            <Descriptions size="small" bordered column={2}>
-              <Descriptions.Item label="版本号">
-                <Text strong className="mono">
-                  {detailQuery.data.version}
-                </Text>
-              </Descriptions.Item>
-              <Descriptions.Item label="来源">
-                {detailQuery.data.source === 'github_actions' ? 'GitHub Actions' : '后台手动'}
-              </Descriptions.Item>
-              <Descriptions.Item label="Commit SHA">
-                <span className="mono">{detailQuery.data.commitSha || '-'}</span>
-              </Descriptions.Item>
-              <Descriptions.Item label="发布时间">
-                {fmtDateTime(detailQuery.data.publishedAt)}
-              </Descriptions.Item>
-              <Descriptions.Item label="更新说明" span={2}>
-                <pre
-                  style={{
-                    margin: 0,
-                    whiteSpace: 'pre-wrap',
-                    fontFamily: 'inherit',
-                    fontSize: 13,
-                  }}
-                >
-                  {detailQuery.data.notes || '暂无更新说明'}
-                </pre>
-              </Descriptions.Item>
-            </Descriptions>
+          <div className="admin-drawer-stack">
+            <div className="admin-drawer-section">
+              <h3 className="admin-drawer-section-title">版本信息</h3>
+              <Descriptions size="small" bordered column={{ xs: 1, sm: 2 }}>
+                <Descriptions.Item label="版本号">
+                  <Text strong className="mono">
+                    {detailQuery.data.version}
+                  </Text>
+                </Descriptions.Item>
+                <Descriptions.Item label="来源">
+                  {detailQuery.data.source === 'github_actions' ? 'GitHub Actions' : '后台手动'}
+                </Descriptions.Item>
+                <Descriptions.Item label="Commit SHA">
+                  <span className="mono">{detailQuery.data.commitSha || '-'}</span>
+                </Descriptions.Item>
+                <Descriptions.Item label="发布时间">
+                  <span className="tabular-nums">{fmtDateTime(detailQuery.data.publishedAt)}</span>
+                </Descriptions.Item>
+                <Descriptions.Item label="更新说明" span={2}>
+                  <pre
+                    style={{
+                      margin: 0,
+                      whiteSpace: 'pre-wrap',
+                      fontFamily: 'inherit',
+                      fontSize: 13,
+                      lineHeight: 1.6,
+                    }}
+                  >
+                    {detailQuery.data.notes || '暂无更新说明'}
+                  </pre>
+                </Descriptions.Item>
+              </Descriptions>
+            </div>
 
             <Permission code="release:upload">
-              <Card size="small" title="上传本地安装包 / 自动更新包（支持最高 1GB 流式落盘）">
-                <Row gutter={[12, 12]} style={{ marginBottom: 12 }}>
-                  <Col xs={24} sm={12}>
-                    <Select
-                      allowClear
-                      style={{ width: '100%' }}
-                      placeholder="目标平台（留空按文件名自动识别）"
-                      value={uploadPlatform}
-                      onChange={setUploadPlatform}
-                      options={Object.entries(RELEASE_PLATFORM_META).map(([value, m]) => ({
-                        value,
-                        label: m.label,
-                      }))}
-                    />
-                  </Col>
-                  <Col xs={24} sm={12}>
-                    <Select
-                      allowClear
-                      style={{ width: '100%' }}
-                      placeholder="产物类型（留空按扩展名自动识别）"
-                      value={uploadKind}
-                      onChange={setUploadKind}
-                      options={Object.entries(RELEASE_ASSET_KIND_META).map(([value, m]) => ({
-                        value,
-                        label: m.label,
-                      }))}
-                    />
-                  </Col>
-                  <Col span={24}>
-                    <Input.TextArea
-                      rows={2}
-                      placeholder="可选：粘贴对应 .sig 文件中的 minisign 签名（仅自动更新包 .app.tar.gz / .exe 需要，用于写入 latest.json）"
-                      value={uploadSignature}
-                      onChange={(e) => setUploadSignature(e.target.value)}
-                    />
-                  </Col>
-                </Row>
+              <div className="admin-drawer-section">
+                <div className="admin-drawer-section-head">
+                  <h3 className="admin-drawer-section-title">上传本地安装包 / 自动更新包</h3>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    支持最高 1GB 流式落盘，同名产物幂等覆盖
+                  </Text>
+                </div>
+                <div className="admin-drawer-panel">
+                  <Row gutter={[12, 12]} style={{ marginBottom: 12 }}>
+                    <Col xs={24} sm={12}>
+                      <Select
+                        allowClear
+                        style={{ width: '100%' }}
+                        placeholder="目标平台（留空按文件名自动识别）"
+                        value={uploadPlatform}
+                        onChange={setUploadPlatform}
+                        options={Object.entries(RELEASE_PLATFORM_META).map(([value, m]) => ({
+                          value,
+                          label: m.label,
+                        }))}
+                      />
+                    </Col>
+                    <Col xs={24} sm={12}>
+                      <Select
+                        allowClear
+                        style={{ width: '100%' }}
+                        placeholder="产物类型（留空按扩展名自动识别）"
+                        value={uploadKind}
+                        onChange={setUploadKind}
+                        options={Object.entries(RELEASE_ASSET_KIND_META).map(([value, m]) => ({
+                          value,
+                          label: m.label,
+                        }))}
+                      />
+                    </Col>
+                    <Col span={24}>
+                      <Input.TextArea
+                        rows={2}
+                        placeholder="可选：粘贴对应 .sig 文件中的 minisign 签名（仅自动更新包 .app.tar.gz / .exe 需要，用于写入 latest.json）"
+                        value={uploadSignature}
+                        onChange={(e) => setUploadSignature(e.target.value)}
+                      />
+                    </Col>
+                  </Row>
 
-                <Upload.Dragger
-                  multiple={false}
-                  showUploadList={false}
-                  disabled={uploading}
-                  customRequest={handleCustomUpload}
-                >
-                  <p className="ant-upload-drag-icon">
-                    <InboxOutlined />
-                  </p>
-                  <p className="ant-upload-text">
-                    点击或拖拽 .dmg / .exe / .deb / .AppImage / .app.tar.gz 到此上传
-                  </p>
-                  <p className="ant-upload-hint">
-                    文件将直接流式写入服务器本地磁盘并自动计算 SHA-256，同名产物自动幂等覆盖
-                  </p>
-                </Upload.Dragger>
+                  <Upload.Dragger
+                    multiple={false}
+                    showUploadList={false}
+                    disabled={uploading}
+                    customRequest={handleCustomUpload}
+                  >
+                    <p className="ant-upload-drag-icon">
+                      <InboxOutlined />
+                    </p>
+                    <p className="ant-upload-text">
+                      点击或拖拽 .dmg / .exe / .deb / .AppImage / .app.tar.gz 到此上传
+                    </p>
+                    <p className="ant-upload-hint">
+                      文件将直接流式写入服务器本地磁盘并自动计算 SHA-256
+                    </p>
+                  </Upload.Dragger>
 
-                {uploading && (
-                  <Progress percent={uploadPercent} status="active" style={{ marginTop: 10 }} />
-                )}
-              </Card>
+                  {uploading && (
+                    <Progress percent={uploadPercent} status="active" style={{ marginTop: 12 }} />
+                  )}
+                </div>
+              </div>
             </Permission>
 
-            <Table
-              rowKey="id"
-              size="small"
-              pagination={false}
-              dataSource={detailQuery.data.assets || []}
-              scroll={{ x: 780 }}
-              columns={[
-                {
-                  title: '文件名',
-                  dataIndex: 'fileName',
-                  render: (v: string, a: ReleaseAssetItem) => (
-                    <div>
-                      <Text strong className="mono" style={{ fontSize: 12.5 }}>
-                        {v}
-                      </Text>
-                      <div style={{ fontSize: 11.5, color: 'var(--daxi-text-muted)' }}>
-                        SHA256: <span className="mono">{a.sha256.slice(0, 16)}…</span>
-                        <Button
-                          size="small"
-                          type="link"
-                          icon={<CopyOutlined />}
-                          onClick={() => copyText(a.sha256, '已复制完整 SHA-256')}
-                        />
-                      </div>
-                    </div>
-                  ),
-                },
-                {
-                  title: '平台 / 类型',
-                  width: 175,
-                  render: (_: unknown, a: ReleaseAssetItem) => (
-                    <Space orientation="vertical" size={4}>
-                      <Tag color={RELEASE_PLATFORM_META[a.platform]?.color || 'default'}>
-                        {RELEASE_PLATFORM_META[a.platform]?.label || a.platform}
-                      </Tag>
-                      <Space size={4}>
-                        <Tag color={RELEASE_ASSET_KIND_META[a.assetKind]?.color || 'default'}>
-                          {RELEASE_ASSET_KIND_META[a.assetKind]?.label || a.assetKind}
-                        </Tag>
-                        {a.hasSignature && (
-                          <Tooltip title="已附带 minisign 签名，可纳入 latest.json">
-                            <Tag icon={<CheckCircleOutlined />} color="green">
-                              已签名
+            <div className="admin-drawer-section">
+              <h3 className="admin-drawer-section-title">
+                产物列表（{detailQuery.data.assets?.length || 0}）
+              </h3>
+              <div className="admin-drawer-panel--flush">
+                <Table
+                  className="admin-table"
+                  rowKey="id"
+                  size="small"
+                  pagination={false}
+                  dataSource={detailQuery.data.assets || []}
+                  scroll={{ x: 760 }}
+                  locale={{
+                    emptyText: (
+                      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚未上传安装包产物" />
+                    ),
+                  }}
+                  columns={[
+                    {
+                      title: '文件名',
+                      dataIndex: 'fileName',
+                      render: (v: string, a: ReleaseAssetItem) => (
+                        <div className="table-cell-stack">
+                          <Text strong className="mono" style={{ fontSize: 12.5 }}>
+                            {v}
+                          </Text>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <span className="table-cell-sub mono">
+                              SHA256: {a.sha256.slice(0, 16)}…
+                            </span>
+                            <Button
+                              size="small"
+                              type="link"
+                              style={{ paddingInline: 2, height: 20 }}
+                              icon={<CopyOutlined />}
+                              onClick={() => copyText(a.sha256, '已复制完整 SHA-256')}
+                            />
+                          </div>
+                        </div>
+                      ),
+                    },
+                    {
+                      title: '平台 / 类型',
+                      width: 190,
+                      render: (_: unknown, a: ReleaseAssetItem) => (
+                        <div className="table-cell-stack">
+                          <div>
+                            <Tag color={RELEASE_PLATFORM_META[a.platform]?.color || 'default'}>
+                              {RELEASE_PLATFORM_META[a.platform]?.label || a.platform}
                             </Tag>
+                          </div>
+                          <div className="admin-tag-list">
+                            <Tag color={RELEASE_ASSET_KIND_META[a.assetKind]?.color || 'default'}>
+                              {RELEASE_ASSET_KIND_META[a.assetKind]?.label || a.assetKind}
+                            </Tag>
+                            {a.hasSignature && (
+                              <Tooltip title="已附带 minisign 签名，可纳入 latest.json">
+                                <Tag icon={<CheckCircleOutlined />} color="green">
+                                  已签名
+                                </Tag>
+                              </Tooltip>
+                            )}
+                          </div>
+                        </div>
+                      ),
+                    },
+                    {
+                      title: '大小 / 状态',
+                      width: 124,
+                      render: (_: unknown, a: ReleaseAssetItem) => (
+                        <div className="table-cell-stack">
+                          <span className="tabular-nums">{formatBytes(a.fileSize)}</span>
+                          <div>
+                            <Tag color={a.fileExists ? 'green' : 'default'}>
+                              {a.fileExists ? '本地已落盘' : '已清理'}
+                            </Tag>
+                          </div>
+                        </div>
+                      ),
+                    },
+                    {
+                      title: '下载',
+                      dataIndex: 'downloadCount',
+                      width: 68,
+                      align: 'right',
+                      render: (v: number) => <span className="tabular-nums">{v}</span>,
+                    },
+                    {
+                      title: '操作',
+                      width: 132,
+                      render: (_: unknown, a: ReleaseAssetItem) => (
+                        <div className="table-actions">
+                          <Tooltip title="复制下载链接">
+                            <Button
+                              size="small"
+                              type="link"
+                              icon={<CopyOutlined />}
+                              disabled={!a.fileExists}
+                              onClick={() => copyText(a.downloadUrl, '已复制安装包下载链接')}
+                            />
                           </Tooltip>
-                        )}
-                      </Space>
-                    </Space>
-                  ),
-                },
-                {
-                  title: '大小 / 状态',
-                  width: 115,
-                  render: (_: unknown, a: ReleaseAssetItem) => (
-                    <div>
-                      <div className="tabular-nums">{formatBytes(a.fileSize)}</div>
-                      <Tag color={a.fileExists ? 'green' : 'default'} style={{ marginTop: 4 }}>
-                        {a.fileExists ? '本地已落盘' : '已清理'}
-                      </Tag>
-                    </div>
-                  ),
-                },
-                {
-                  title: '下载',
-                  dataIndex: 'downloadCount',
-                  width: 65,
-                  align: 'right',
-                },
-                {
-                  title: '操作',
-                  width: 165,
-                  render: (_: unknown, a: ReleaseAssetItem) => (
-                    <Space size={2}>
-                      <Tooltip title="复制下载链接">
-                        <Button
-                          size="small"
-                          type="link"
-                          icon={<CopyOutlined />}
-                          disabled={!a.fileExists}
-                          onClick={() => copyText(a.downloadUrl, '已复制安装包下载链接')}
-                        />
-                      </Tooltip>
-                      <Tooltip title="直接下载">
-                        <Button
-                          size="small"
-                          type="link"
-                          icon={<DownloadOutlined />}
-                          disabled={!a.fileExists}
-                          href={a.downloadUrl}
-                          target="_blank"
-                        />
-                      </Tooltip>
-                      <Permission code="release:delete">
-                        <Popconfirm
-                          title={`删除产物 ${a.fileName}？`}
-                          onConfirm={() => handleDeleteAsset(detailQuery.data!.id, a)}
-                        >
-                          <Button size="small" type="link" danger icon={<DeleteOutlined />} />
-                        </Popconfirm>
-                      </Permission>
-                    </Space>
-                  ),
-                },
-              ]}
-            />
-          </Space>
+                          <Tooltip title="直接下载">
+                            <Button
+                              size="small"
+                              type="link"
+                              icon={<DownloadOutlined />}
+                              disabled={!a.fileExists}
+                              href={a.downloadUrl}
+                              target="_blank"
+                            />
+                          </Tooltip>
+                          <Permission code="release:delete">
+                            <Popconfirm
+                              title={`删除产物 ${a.fileName}？`}
+                              onConfirm={() => handleDeleteAsset(detailQuery.data!.id, a)}
+                            >
+                              <Button size="small" type="link" danger icon={<DeleteOutlined />} />
+                            </Popconfirm>
+                          </Permission>
+                        </div>
+                      ),
+                    },
+                  ]}
+                />
+              </div>
+            </div>
+          </div>
         )}
       </Drawer>
 
@@ -1009,30 +1146,39 @@ export function ReleasesPage() {
       <Modal
         title="新建客户端版本草稿"
         open={createOpen}
+        width={520}
         onCancel={() => setCreateOpen(false)}
         onOk={() => createForm.submit()}
         destroyOnHidden
       >
-        <Form form={createForm} layout="vertical" onFinish={handleCreate}>
-          <Form.Item
-            name="version"
-            label="版本号（SemVer）"
-            rules={[{ required: true, message: '请输入如 1.0.37 的版本号' }]}
-          >
-            <Input placeholder="例如：1.0.37" />
-          </Form.Item>
-          <Form.Item name="tag" label="Git Tag（可选，默认自动补 v 前缀）">
-            <Input placeholder="例如：v1.0.37" />
-          </Form.Item>
+        <Form form={createForm} layout="vertical" onFinish={handleCreate} style={{ marginTop: 8 }}>
+          <Row gutter={16}>
+            <Col xs={24} sm={12}>
+              <Form.Item
+                name="version"
+                label="版本号（SemVer）"
+                rules={[{ required: true, message: '请输入如 1.0.37 的版本号' }]}
+              >
+                <Input className="mono" placeholder="例如：1.0.37" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item name="tag" label="Git Tag（可选）">
+                <Input className="mono" placeholder="默认自动补 v 前缀" />
+              </Form.Item>
+            </Col>
+          </Row>
           <Form.Item name="title" label="版本标题">
             <Input placeholder="例如：Daolue v1.0.37" />
           </Form.Item>
           <Form.Item name="notes" label="更新说明（支持 Markdown）">
             <Input.TextArea rows={4} placeholder="填写本版本新增功能与修复说明…" />
           </Form.Item>
-          <Form.Item name="isPrerelease" label="预发布版本" valuePropName="checked">
-            <Switch />
-          </Form.Item>
+          <div className="admin-form-switch-row">
+            <Form.Item name="isPrerelease" label="预发布版本" valuePropName="checked">
+              <Switch />
+            </Form.Item>
+          </div>
         </Form>
       </Modal>
 
@@ -1040,11 +1186,12 @@ export function ReleasesPage() {
       <Modal
         title={`编辑版本说明 · ${editingRelease?.tag || ''}`}
         open={editingRelease !== null}
+        width={520}
         onCancel={() => setEditingRelease(null)}
         onOk={() => editForm.submit()}
         destroyOnHidden
       >
-        <Form form={editForm} layout="vertical" onFinish={handleUpdate}>
+        <Form form={editForm} layout="vertical" onFinish={handleUpdate} style={{ marginTop: 8 }}>
           <Form.Item name="title" label="版本标题" rules={[{ required: true }]}>
             <Input />
           </Form.Item>
@@ -1052,11 +1199,13 @@ export function ReleasesPage() {
             <Input.TextArea rows={5} />
           </Form.Item>
           <Form.Item name="commitSha" label="Commit SHA">
-            <Input />
+            <Input className="mono" />
           </Form.Item>
-          <Form.Item name="isPrerelease" label="预发布版本" valuePropName="checked">
-            <Switch />
-          </Form.Item>
+          <div className="admin-form-switch-row">
+            <Form.Item name="isPrerelease" label="预发布版本" valuePropName="checked">
+              <Switch />
+            </Form.Item>
+          </div>
         </Form>
       </Modal>
 
@@ -1064,6 +1213,7 @@ export function ReleasesPage() {
       <Modal
         title="最低兼容版本强更门禁"
         open={policyOpen}
+        width={520}
         onCancel={() => setPolicyOpen(false)}
         onOk={() => policyForm.submit()}
         destroyOnHidden
@@ -1077,7 +1227,7 @@ export function ReleasesPage() {
         />
         <Form form={policyForm} layout="vertical" onFinish={handleSavePolicy}>
           <Form.Item name="minSupportedVersion" label="最低允许版本号（留空关闭）">
-            <Input placeholder="例如：1.0.36" />
+            <Input className="mono" placeholder="例如：1.0.36" />
           </Form.Item>
           <Form.Item name="minVersionMessage" label="拦截提示文案（可选）">
             <Input.TextArea
@@ -1093,8 +1243,9 @@ export function ReleasesPage() {
         title="自动更新清单（latest.json）实时预览"
         open={manifestOpen}
         width={720}
+        zIndex={1200}
         footer={
-          <Space>
+          <Space size={8}>
             {manifestData?.latestUrl && (
               <Button
                 icon={<CopyOutlined />}
@@ -1111,7 +1262,7 @@ export function ReleasesPage() {
         onCancel={() => setManifestOpen(false)}
       >
         {manifestData && (
-          <Space orientation="vertical" size={12} style={{ width: '100%' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <Alert
               type={manifestData.published ? 'success' : 'warning'}
               showIcon
@@ -1126,7 +1277,7 @@ export function ReleasesPage() {
                 ? JSON.stringify(manifestData.manifest, null, 2)
                 : '// 暂无可生成的更新清单'}
             </pre>
-          </Space>
+          </div>
         )}
       </Modal>
 
@@ -1142,7 +1293,7 @@ export function ReleasesPage() {
         }
         onCancel={() => setCiGuideOpen(false)}
       >
-        <Space orientation="vertical" size={14} style={{ width: '100%' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <Alert
             type="info"
             showIcon
@@ -1151,7 +1302,7 @@ export function ReleasesPage() {
           />
           <Descriptions bordered size="small" column={1}>
             <Descriptions.Item label="DAXI_ADMIN_SERVER_URL">
-              <Space>
+              <Space size={6}>
                 <span className="mono">{currentOrigin || 'https://你的后台域名'}</span>
                 {currentOrigin && (
                   <Button
@@ -1168,7 +1319,7 @@ export function ReleasesPage() {
             </Descriptions.Item>
           </Descriptions>
           <div>
-            <Paragraph strong style={{ marginBottom: 6 }}>
+            <Paragraph strong style={{ marginBottom: 8 }}>
               也可在本地命令行手动推送构建目录：
             </Paragraph>
             <pre className="code-block">{`python3 scripts/upload_release_to_admin.py \\
@@ -1178,8 +1329,8 @@ export function ReleasesPage() {
   --assets-dir ./release-assets \\
   --notes-file ./release-notes.md`}</pre>
           </div>
-        </Space>
+        </div>
       </Modal>
-    </Space>
+    </div>
   );
 }

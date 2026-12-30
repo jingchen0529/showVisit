@@ -31,7 +31,7 @@ import { systemApi, type CaptchaConfig } from '@/api/system';
 import { Permission } from '@/components/Permission';
 import { fmtDateTime } from '@/utils/labels';
 
-const { Text, Title } = Typography;
+const { Text } = Typography;
 
 interface CaptchaFormValues {
   provider: string;
@@ -151,18 +151,24 @@ export function CaptchaPage() {
     <div className="system-config-page">
       <Card className="page-card system-config-header" loading={captchaQuery.isLoading}>
         <div className="system-config-header-main">
-          <Space align="start" size={14}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
             <div className="system-config-header-icon">
               <SettingOutlined />
             </div>
-            <div>
-              <Text className="system-config-eyebrow">SYSTEM CONFIGURATION</Text>
-              <Title level={3} style={{ margin: '4px 0 3px' }}>系统配置</Title>
-              <Text type="secondary">统一管理桌面端运行所需的服务凭据与验证码策略。</Text>
+            <div className="admin-page-head-main">
+              <div className="admin-page-title-row">
+                <h1 className="admin-page-title">系统配置</h1>
+                <Tag icon={<CloudDownloadOutlined />} color="blue" style={{ marginInlineEnd: 0 }}>
+                  后台统一下发
+                </Tag>
+              </div>
+              <p className="admin-page-subtitle">
+                统一管理桌面端运行所需的打码服务凭据与验证码识别策略
+              </p>
             </div>
-          </Space>
-          <Space>
-            <Tag icon={<CloudDownloadOutlined />} color="blue">后台统一下发</Tag>
+          </div>
+
+          <div className="admin-page-head-actions">
             <Button
               icon={<ReloadOutlined />}
               loading={captchaQuery.isFetching}
@@ -170,7 +176,7 @@ export function CaptchaPage() {
             >
               刷新
             </Button>
-          </Space>
+          </div>
         </div>
 
         <div className="system-config-summary">
@@ -192,7 +198,9 @@ export function CaptchaPage() {
           <ConfigStat
             label="凭据状态"
             value={config.hasPassword || config.hasApiKey ? '已配置' : '待配置'}
-            detail={config.updatedAt ? `更新于 ${fmtDateTime(config.updatedAt)}` : '保存后下发至桌面端'}
+            detail={
+              config.updatedAt ? `更新于 ${fmtDateTime(config.updatedAt)}` : '保存后下发至桌面端'
+            }
           />
         </div>
       </Card>
@@ -206,116 +214,133 @@ export function CaptchaPage() {
         <Card
           className="page-card system-config-card"
           title={
-            <Space size={9}>
+            <Space size={8}>
               <KeyOutlined className="system-config-title-icon" />
               <span>大麦打码</span>
-              <Tag color={config.hasPassword || config.hasApiKey ? 'green' : 'default'}>
+              <Tag
+                color={config.hasPassword || config.hasApiKey ? 'green' : 'default'}
+                style={{ marginInlineEnd: 0 }}
+              >
                 {config.hasPassword || config.hasApiKey ? '已配置' : '未配置'}
               </Tag>
             </Space>
           }
-          extra={<Text type="secondary">桌面端只读取此处的统一配置</Text>}
+          extra={
+            <Text type="secondary" style={{ fontSize: 12.5 }}>
+              桌面端只读取此处的统一配置
+            </Text>
+          }
         >
-          <Alert
-            className="system-config-security"
-            type="info"
-            showIcon
-            icon={<SafetyCertificateOutlined />}
-            message="敏感凭据加密保存"
-            description="密码和 Token 不会回显。留空会保留原值，只有打开清除开关并保存才会删除。"
-          />
+          <div className="system-config-card-body">
+            <Alert
+              className="system-config-security"
+              type="info"
+              showIcon
+              icon={<SafetyCertificateOutlined />}
+              title="敏感凭据加密保存"
+              description="密码和 Token 不会回显。留空会保留原值，只有打开清除开关并保存才会删除。"
+            />
 
-          <div className="system-config-section">
-            <div className="system-config-section-heading">
-              <div>
-                <Text strong>服务连接</Text>
-                <Text type="secondary">选择打码服务商并填写账号信息</Text>
-              </div>
-            </div>
-            <Row gutter={[18, 0]}>
-              <Col xs={24} md={12}>
-                <Form.Item name="provider" label="打码服务商" rules={[{ required: true }]}>
-                  <Select options={PROVIDER_OPTIONS} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item name="username" label="打码账号">
-                  <Input placeholder="例如冰拓账号" />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  name="password"
-                  label={config.hasPassword ? '打码密码（已配置）' : '打码密码'}
-                  extra={config.hasPassword ? '留空保留当前密码' : '只在首次配置时填写'}
-                >
-                  <Input.Password placeholder={config.hasPassword ? '留空保留原密码' : '请输入打码密码'} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item name="apiKey" label="Token / API Key" extra={config.hasApiKey ? '已配置，留空保留当前值' : '可选'}>
-                  <Input.Password placeholder={config.hasApiKey ? '留空保留原值' : '按服务商要求填写'} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item name="softId" label="超级鹰 Soft ID" extra="仅超级鹰服务商需要">
-                  <Input placeholder="可选" />
-                </Form.Item>
-              </Col>
-            </Row>
-            <div className="system-config-inline-option">
-              <LockOutlined />
-              <Text>保存时清除已存密码</Text>
-              <Form.Item name="clearPassword" valuePropName="checked" noStyle>
-                <Switch size="small" />
-              </Form.Item>
-            </div>
-          </div>
-
-          <Divider className="system-config-divider" />
-
-          <div className="system-config-section">
-            <div className="system-config-section-heading">
-              <div>
-                <Text strong>识别策略</Text>
-                <Text type="secondary">控制自动识别、人工兜底和请求预算</Text>
-              </div>
-            </div>
-            <Row gutter={[18, 0]}>
-              <Col xs={24} md={12}>
-                <Form.Item name="fruitStrategy" label="水果滑块策略">
-                  <Select options={STRATEGY_OPTIONS} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item name="fruitCaptchaType" label="水果滑块类型">
-                  <InputNumber min={1357} max={1359} precision={0} style={{ width: '100%' }} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item name="fruitMaxRounds" label="最多自动尝试题数">
-                  <InputNumber min={1} max={5} precision={0} style={{ width: '100%' }} />
-                </Form.Item>
-              </Col>
-            </Row>
-            <div className="system-config-toggle-row">
-              <div className="system-config-toggle-item">
+            <div className="system-config-section">
+              <div className="system-config-section-heading">
                 <div>
-                  <Text strong>自动过码</Text>
-                  <Text type="secondary">优先按策略自动完成滑块</Text>
+                  <Text strong>服务连接</Text>
+                  <Text type="secondary">选择打码服务商并填写账号信息</Text>
                 </div>
-                <Form.Item name="auto" valuePropName="checked" noStyle>
-                  <Switch checkedChildren="开" unCheckedChildren="关" />
+              </div>
+              <Row gutter={[18, 0]}>
+                <Col xs={24} md={12}>
+                  <Form.Item name="provider" label="打码服务商" rules={[{ required: true }]}>
+                    <Select options={PROVIDER_OPTIONS} />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item name="username" label="打码账号">
+                    <Input placeholder="例如冰拓账号" />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    name="password"
+                    label={config.hasPassword ? '打码密码（已配置）' : '打码密码'}
+                    extra={config.hasPassword ? '留空保留当前密码' : '只在首次配置时填写'}
+                  >
+                    <Input.Password
+                      placeholder={config.hasPassword ? '留空保留原密码' : '请输入打码密码'}
+                    />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    name="apiKey"
+                    label="Token / API Key"
+                    extra={config.hasApiKey ? '已配置，留空保留当前值' : '可选'}
+                  >
+                    <Input.Password
+                      placeholder={config.hasApiKey ? '留空保留原值' : '按服务商要求填写'}
+                    />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item name="softId" label="超级鹰 Soft ID" extra="仅超级鹰服务商需要">
+                    <Input placeholder="可选" />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <div className="system-config-inline-option">
+                <LockOutlined />
+                <Text style={{ fontSize: 12.5 }}>保存时清除已存密码</Text>
+                <Form.Item name="clearPassword" valuePropName="checked" noStyle>
+                  <Switch size="small" />
                 </Form.Item>
               </div>
-              <div className="system-config-toggle-item">
+            </div>
+
+            <Divider className="system-config-divider" />
+
+            <div className="system-config-section">
+              <div className="system-config-section-heading">
                 <div>
-                  <Text strong>允许人工兜底</Text>
-                  <Text type="secondary">自动识别失败后允许手动完成</Text>
+                  <Text strong>识别策略</Text>
+                  <Text type="secondary">控制自动识别、人工兜底和请求预算</Text>
                 </div>
-                <Form.Item name="allowManual" valuePropName="checked" noStyle>
-                  <Switch checkedChildren="开" unCheckedChildren="关" />
-                </Form.Item>
+              </div>
+              <Row gutter={[18, 0]}>
+                <Col xs={24} md={12}>
+                  <Form.Item name="fruitStrategy" label="水果滑块策略">
+                    <Select options={STRATEGY_OPTIONS} />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item name="fruitCaptchaType" label="水果滑块类型">
+                    <InputNumber min={1357} max={1359} precision={0} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item name="fruitMaxRounds" label="最多自动尝试题数">
+                    <InputNumber min={1} max={5} precision={0} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <div className="system-config-toggle-row">
+                <div className="system-config-toggle-item">
+                  <div>
+                    <Text strong>自动过码</Text>
+                    <Text type="secondary">优先按策略自动完成滑块</Text>
+                  </div>
+                  <Form.Item name="auto" valuePropName="checked" noStyle>
+                    <Switch checkedChildren="开" unCheckedChildren="关" />
+                  </Form.Item>
+                </div>
+                <div className="system-config-toggle-item">
+                  <div>
+                    <Text strong>允许人工兜底</Text>
+                    <Text type="secondary">自动识别失败后允许手动完成</Text>
+                  </div>
+                  <Form.Item name="allowManual" valuePropName="checked" noStyle>
+                    <Switch checkedChildren="开" unCheckedChildren="关" />
+                  </Form.Item>
+                </div>
               </div>
             </div>
           </div>
@@ -323,7 +348,9 @@ export function CaptchaPage() {
           <div className="system-config-footer">
             <Space size={8}>
               <CheckCircleOutlined className="system-config-footer-icon" />
-              <Text type="secondary">保存后将下发给已激活的桌面端</Text>
+              <Text type="secondary" style={{ fontSize: 12.5 }}>
+                保存后将下发给已激活的桌面端
+              </Text>
             </Space>
             <Permission code="system:captcha:manage">
               <Button type="primary" htmlType="submit" icon={<SaveOutlined />}>

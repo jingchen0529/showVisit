@@ -7,7 +7,6 @@ import {
   Dropdown,
   Layout,
   Menu,
-  Space,
   Tabs,
   Tag,
   Tooltip,
@@ -210,7 +209,7 @@ export function AdminLayout() {
         </div>
 
         <Menu
-          theme="light"
+          theme={themeMode === 'dark' ? 'dark' : 'light'}
           mode="inline"
           selectedKeys={[location.pathname]}
           defaultOpenKeys={defaultOpenKeys}
@@ -226,35 +225,42 @@ export function AdminLayout() {
 
       <Layout>
         <Header className="admin-header">
-          <Space size={12}>
+          <div className="admin-header-left">
             <Button
               type="text"
+              className="admin-header-icon-btn"
               icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
               onClick={() => setCollapsed(!collapsed)}
             />
             <Breadcrumb items={breadcrumbItems} />
-          </Space>
+          </div>
 
-          <Space size={8}>
+          <div className="admin-header-right">
             <Tooltip title="刷新当前页面">
-              <Button type="text" icon={<ReloadOutlined />} onClick={bumpRefresh} />
+              <Button
+                type="text"
+                className="admin-header-icon-btn"
+                icon={<ReloadOutlined />}
+                onClick={bumpRefresh}
+              />
             </Tooltip>
             <Tooltip title={themeMode === 'dark' ? '切换浅色模式' : '切换暗色模式'}>
               <Button
                 type="text"
+                className="admin-header-icon-btn"
                 icon={themeMode === 'dark' ? <SunOutlined /> : <MoonOutlined />}
                 onClick={toggleTheme}
               />
             </Tooltip>
             <Dropdown menu={{ items: userDropdownItems }} placement="bottomRight">
-              <Space style={{ cursor: 'pointer', padding: '0 6px' }}>
+              <div className="admin-account-trigger">
                 <Avatar
-                  size={30}
-                  style={{ backgroundColor: '#2563eb', fontWeight: 600 }}
+                  size={28}
+                  style={{ backgroundColor: 'var(--daxi-accent)', fontWeight: 600, fontSize: 13 }}
                 >
                   {(user?.realName || user?.username || 'A').slice(0, 1).toUpperCase()}
                 </Avatar>
-                <span className="admin-account-name" style={{ fontWeight: 500, fontSize: 13.5 }}>
+                <span className="admin-account-name">
                   {user?.realName || user?.username}
                 </span>
                 {user?.isSuperuser && (
@@ -262,9 +268,9 @@ export function AdminLayout() {
                     超管
                   </Tag>
                 )}
-              </Space>
+              </div>
             </Dropdown>
-          </Space>
+          </div>
         </Header>
 
         {tabs.length > 0 && (
@@ -287,9 +293,9 @@ export function AdminLayout() {
                 <Button
                   size="small"
                   type="text"
+                  className="admin-tabs-close-all"
                   icon={<CloseOutlined />}
                   onClick={() => closeOtherTabs(location.pathname)}
-                  style={{ marginBottom: 6 }}
                 />
               </Tooltip>
             )}

@@ -5,13 +5,16 @@ import {
   App,
   Button,
   Card,
+  Col,
   DatePicker,
   Drawer,
+  Empty,
   Form,
   Input,
   InputNumber,
   Modal,
   Popconfirm,
+  Row,
   Select,
   Space,
   Table,
@@ -29,7 +32,9 @@ import {
   PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SearchOutlined,
   StopOutlined,
+  UndoOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { licensesApi, type LicenseItem } from '@/api/licenses';
@@ -51,6 +56,7 @@ export function LicensesPage() {
   const canViewAll = Boolean(currentUser?.canViewAllData ?? currentUser?.isSuperuser);
   const canManageLicenses = canViewAll;
 
+  const [keywordInput, setKeywordInput] = useState('');
   const [keyword, setKeyword] = useState('');
   const [status, setStatus] = useState<string | undefined>();
   const [ownerUserId, setOwnerUserId] = useState<number | undefined>();
@@ -63,6 +69,15 @@ export function LicensesPage() {
   const [revokingLic, setRevokingLic] = useState<LicenseItem | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
   const [eventsLic, setEventsLic] = useState<LicenseItem | null>(null);
+  const [isWideScreen, setIsWideScreen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 960 : true,
+  );
+
+  useEffect(() => {
+    const onResize = () => setIsWideScreen(window.innerWidth >= 960);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const [createForm] = Form.useForm();
   const [editForm] = Form.useForm();
@@ -121,7 +136,18 @@ export function LicensesPage() {
   });
 
   const refresh = () => {
-    queryClient.invalidateQueries({ queryKey: ['admin-licenses'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-licenses'] });
+  };
+
+  const activeFilterCount =
+    (keyword ? 1 : 0) + (status ? 1 : 0) + (canViewAll && ownerUserId != null ? 1 : 0);
+
+  const handleReset = () => {
+    setKeywordInput('');
+    setKeyword('');
+    setStatus(undefined);
+    setOwnerUserId(undefined);
+    setPage(1);
   };
 
   const handleBatchCreate = async (values: {
@@ -218,74 +244,28 @@ export function LicensesPage() {
     URL.revokeObjectURL(url);
   };
 
+  const totalCount = listQuery.data?.total ?? 0;
+  const quota = listQuery.data?.quota;
+
   return (
-    <Space orientation="vertical" size={16} style={{ width: '100%' }}>
-      <Alert
-        type="info"
-        showIcon
-        icon={<LockOutlined />}
-        title="一机一密永久绑定策略"
-        description={
-          canViewAll
-            ? '每把授权密钥在首次激活时与桌面设备硬件指纹永久锁定（不可解绑）。管理员可查看全部账号密钥并指定归属账号；桌面端采集的演出与记录均独立归属到密钥所属账号。'
-            : '每把授权密钥在首次激活时与桌面设备硬件指纹永久锁定（不可解绑）。当前仅展示您账号名下的授权密钥，签发、停用、吊销和编辑由超级管理员处理。'
-        }
-      />
-
-      {listQuery.data?.quota && (
-        <Alert
-          type={listQuery.data.quota.remaining > 0 ? 'info' : 'warning'}
-          showIcon
-          title={`当前账号授权配额 ${listQuery.data.quota.used} / ${listQuery.data.quota.limit}，剩余 ${listQuery.data.quota.remaining} 把`}
-        />
-      )}
-
-      <Card className="page-card">
-        <div className="page-toolbar">
-          <div className="toolbar-group">
-            <Input.Search
-              allowClear
-              placeholder={canViewAll ? '搜索掩码 / 标签 / 账号 / 设备 / IP' : '搜索掩码 / 标签 / 设备名 / 指纹 / IP'}
-              style={{ width: 280 }}
-              onSearch={(v) => {
-                setKeyword(v.trim());
-                setPage(1);
-              }}
-            />
-            {canViewAll && (
-              <Select
-                allowClear
-                showSearch
-                optionFilterProp="label"
-                placeholder="全部归属账号"
-                style={{ width: 180 }}
-                value={ownerUserId}
-                onChange={(v) => {
-                  setOwnerUserId(v);
-                  setPage(1);
-                }}
-                options={ownerSelectOptions}
-              />
-            )}
-            <Select
-              allowClear
-              placeholder="密钥状态"
-              style={{ width: 140 }}
-              value={status}
-              onChange={(v) => {
-                setStatus(v);
-                setPage(1);
-              }}
-              options={Object.entries(LICENSE_STATUS_META).map(([value, m]) => ({
-                value,
-                label: m.label,
-              }))}
-            />
-            <Button icon={<ReloadOutlined />} loading={listQuery.isFetching} onClick={refresh}>
-              刷新
-            </Button>
+    <div className="admin-page">
+      <div className="admin-page-head">
+        <div className="admin-page-head-main">
+          <div className="admin-page-title-row">
+            <h1 className="admin-page-title">授权密钥</h1>
+            <span className="admin-page-count-pill tabular-nums">
+              共 {totalCount.toLocaleString()} 把
+            </span>
           </div>
+          <p className="admin-page-subtitle">
+            管理桌面端激活密钥、设备硬件指纹永久绑定状态与校验审计流水
+          </p>
+        </div>
 
+        <div className="admin-page-head-actions">
+          <Button icon={<ReloadOutlined />} loading={listQuery.isFetching} onClick={refresh}>
+            刷新
+          </Button>
           {canManageLicenses && (
             <Permission code="license:create">
               <Button
@@ -298,16 +278,128 @@ export function LicensesPage() {
             </Permission>
           )}
         </div>
+      </div>
+
+      <div className="admin-info-banner">
+        <div className="admin-info-banner-left">
+          <span className="admin-info-banner-icon">
+            <LockOutlined />
+          </span>
+          <div className="admin-info-banner-text">
+            <span className="admin-info-banner-title">一机一密永久绑定策略</span>
+            <span className="admin-info-banner-desc">
+              {canViewAll
+                ? '每把密钥首次激活即与设备硬件指纹永久绑定（不可解绑）；桌面端上报的演出与采集记录自动归属至密钥所属账号。'
+                : '每把密钥首次激活即与设备硬件指纹永久绑定（不可解绑）；当前仅展示您名下密钥，签发与状态变更由超级管理员统一处理。'}
+            </span>
+          </div>
+        </div>
+
+        {quota && (
+          <div className={`admin-quota-pill tabular-nums${quota.remaining <= 0 ? ' is-warn' : ''}`}>
+            <span>配额 {quota.used} / {quota.limit}</span>
+            <span>·</span>
+            <span>剩余 {quota.remaining} 把</span>
+          </div>
+        )}
+      </div>
+
+      <Card className="page-card admin-table-card">
+        <div className="admin-toolbar-strip">
+          <div className="admin-toolbar-filters">
+            <Space.Compact style={{ width: 300, maxWidth: '100%' }}>
+              <Input
+                allowClear
+                prefix={<SearchOutlined className="admin-search-icon" />}
+                placeholder={
+                  canViewAll
+                    ? '搜索掩码 / 标签 / 账号 / 设备 / IP'
+                    : '搜索掩码 / 标签 / 设备名 / 指纹 / IP'
+                }
+                value={keywordInput}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setKeywordInput(v);
+                  if (!v) {
+                    setKeyword('');
+                    setPage(1);
+                  }
+                }}
+                onPressEnter={() => {
+                  setKeyword(keywordInput.trim());
+                  setPage(1);
+                }}
+              />
+              <Button
+                onClick={() => {
+                  setKeyword(keywordInput.trim());
+                  setPage(1);
+                }}
+              >
+                搜索
+              </Button>
+            </Space.Compact>
+
+            {canViewAll && (
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder="全部归属账号"
+                style={{ width: 184 }}
+                value={ownerUserId}
+                onChange={(v) => {
+                  setOwnerUserId(v);
+                  setPage(1);
+                }}
+                options={ownerSelectOptions}
+              />
+            )}
+
+            <Select
+              allowClear
+              placeholder="全部密钥状态"
+              style={{ width: 140 }}
+              value={status}
+              onChange={(v) => {
+                setStatus(v);
+                setPage(1);
+              }}
+              options={Object.entries(LICENSE_STATUS_META).map(([value, m]) => ({
+                value,
+                label: m.label,
+              }))}
+            />
+          </div>
+
+          <div className="admin-toolbar-actions">
+            <Button
+              icon={<UndoOutlined />}
+              disabled={activeFilterCount === 0}
+              className={`show-reset-btn${activeFilterCount > 0 ? ' is-active' : ''}`}
+              onClick={handleReset}
+            >
+              重置{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+            </Button>
+          </div>
+        </div>
 
         <Table
+          className="admin-table"
           rowKey="id"
+          size="small"
           loading={listQuery.isLoading}
           dataSource={listQuery.data?.items || []}
-          scroll={{ x: 1160 }}
+          scroll={{ x: 1260 }}
+          locale={{
+            emptyText: (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无符合条件的授权密钥" />
+            ),
+          }}
           pagination={{
             current: page,
             pageSize,
-            total: listQuery.data?.total || 0,
+            total: totalCount,
             showSizeChanger: true,
             showTotal: (t) => `共 ${t} 把授权密钥`,
             onChange: (p, ps) => {
@@ -318,15 +410,13 @@ export function LicensesPage() {
           columns={[
             {
               title: '密钥掩码 / 标签',
-              width: 190,
+              width: 192,
               render: (_: unknown, r: LicenseItem) => (
-                <div>
+                <div className="table-cell-stack">
                   <Text strong className="mono">
                     {r.keyMask}
                   </Text>
-                  <div style={{ fontSize: 12, color: 'var(--daxi-text-muted)' }}>
-                    {r.label || '未设标签'}
-                  </div>
+                  <span className="table-cell-sub">{r.label || '未设标签'}</span>
                 </div>
               ),
             },
@@ -334,7 +424,7 @@ export function LicensesPage() {
               ? [
                   {
                     title: '归属账号',
-                    width: 150,
+                    width: 152,
                     render: (_: unknown, r: LicenseItem) =>
                       r.ownerAdmin ? (
                         <Tag color="purple">
@@ -351,7 +441,7 @@ export function LicensesPage() {
             {
               title: '当前状态',
               dataIndex: 'effectiveStatus',
-              width: 102,
+              width: 100,
               render: (v: string) => {
                 const m = LICENSE_STATUS_META[v] || { color: 'default', label: v };
                 return <Tag color={m.color}>{m.label}</Tag>;
@@ -359,21 +449,21 @@ export function LicensesPage() {
             },
             {
               title: '永久绑定设备（不可解绑）',
-              width: 214,
+              width: 220,
               render: (_: unknown, r: LicenseItem) =>
                 r.boundDeviceFingerprint ? (
-                  <div>
-                    <div>
-                      {r.boundDeviceName || '未命名设备'}{' '}
+                  <div className="table-cell-stack">
+                    <div className="table-cell-primary">
+                      <span>{r.boundDeviceName || '未命名设备'}</span>
                       {r.boundAppVersion && (
                         <Tag color="geekblue" style={{ fontSize: 11 }}>
                           v{r.boundAppVersion}
                         </Tag>
                       )}
                     </div>
-                    <Text type="secondary" style={{ fontSize: 11.5 }} className="mono">
+                    <span className="table-cell-sub mono">
                       {r.boundDeviceOs || '-'} · {r.boundDeviceFingerprint.slice(0, 14)}…
-                    </Text>
+                    </span>
                   </div>
                 ) : (
                   <Text type="secondary">待首次激活绑定</Text>
@@ -382,26 +472,33 @@ export function LicensesPage() {
             {
               title: '到期时间',
               dataIndex: 'expiresAt',
-              width: 160,
+              width: 172,
               render: (v: string | null) =>
-                v ? <span className="tabular-nums">{fmtDateTime(v)}</span> : <Tag>永久有效</Tag>,
+                v ? (
+                  <span className="tabular-nums" style={{ whiteSpace: 'nowrap' }}>
+                    {fmtDateTime(v)}
+                  </span>
+                ) : (
+                  <Tag>永久有效</Tag>
+                ),
             },
             {
               title: '最近在线 / IP',
-              width: 150,
+              width: 172,
               render: (_: unknown, r: LicenseItem) => (
-                <div style={{ fontSize: 12 }} className="tabular-nums">
-                  <div>{fmtDateTime(r.lastSeenAt)}</div>
-                  <div style={{ color: 'var(--daxi-text-muted)' }}>{r.lastIp || '-'}</div>
+                <div className="table-cell-stack tabular-nums">
+                  <span style={{ whiteSpace: 'nowrap' }}>{fmtDateTime(r.lastSeenAt)}</span>
+                  <span className="table-cell-sub mono">{r.lastIp || '-'}</span>
                 </div>
               ),
             },
-            { title: '备注', dataIndex: 'remark', ellipsis: true, render: (v) => v || '-' },
+            { title: '备注', dataIndex: 'remark', width: 120, ellipsis: true, render: (v) => v || '-' },
             {
               title: '操作',
-              width: 240,
+              width: 224,
+              fixed: isWideScreen ? 'right' : undefined,
               render: (_: unknown, r: LicenseItem) => (
-                <Space size={2}>
+                <div className="table-actions">
                   <Tooltip title="查看校验与拦截日志">
                     <Button
                       size="small"
@@ -466,7 +563,7 @@ export function LicensesPage() {
                       )}
                     </Permission>
                   )}
-                </Space>
+                </div>
               ),
             },
           ]}
@@ -477,18 +574,28 @@ export function LicensesPage() {
       <Modal
         title="批量签发桌面端授权密钥"
         open={createOpen}
+        width={520}
         onCancel={() => setCreateOpen(false)}
         onOk={() => createForm.submit()}
         destroyOnHidden
       >
-        <Form form={createForm} layout="vertical" onFinish={handleBatchCreate}>
-          <Form.Item
-            name="count"
-            label={`签发数量（1 ~ ${issueBatchMax}）`}
-            rules={[{ required: true, message: '请输入数量' }]}
-          >
-            <InputNumber min={1} max={issueBatchMax} style={{ width: '100%' }} />
-          </Form.Item>
+        <Form form={createForm} layout="vertical" onFinish={handleBatchCreate} style={{ marginTop: 8 }}>
+          <Row gutter={16}>
+            <Col xs={24} sm={12}>
+              <Form.Item
+                name="count"
+                label={`签发数量（1 ~ ${issueBatchMax}）`}
+                rules={[{ required: true, message: '请输入数量' }]}
+              >
+                <InputNumber min={1} max={issueBatchMax} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item name="label" label="客户/用途标签">
+                <Input placeholder="例如：北京剧院客户" />
+              </Form.Item>
+            </Col>
+          </Row>
           {canViewAll && (
             <Form.Item
               name="ownerUserId"
@@ -504,14 +611,11 @@ export function LicensesPage() {
               />
             </Form.Item>
           )}
-          <Form.Item name="label" label="客户/用途标签">
-            <Input placeholder="例如：北京剧院客户" />
-          </Form.Item>
           <Form.Item name="expiresAt" label="到期时间（留空表示永久有效）">
             <DatePicker showTime style={{ width: '100%' }} />
           </Form.Item>
           <Form.Item name="remark" label="备注">
-            <Input.TextArea rows={3} />
+            <Input.TextArea rows={3} placeholder="可选填写交付说明" />
           </Form.Item>
         </Form>
       </Modal>
@@ -523,7 +627,7 @@ export function LicensesPage() {
         width={640}
         onCancel={() => setCreatedPlainKeys([])}
         footer={
-          <Space>
+          <Space size={8}>
             <Button icon={<CopyOutlined />} onClick={copyAllKeys}>
               一键复制全部
             </Button>
@@ -553,11 +657,12 @@ export function LicensesPage() {
       <Modal
         title={`编辑密钥信息 · ${editingLic?.keyMask || ''}`}
         open={editingLic !== null}
+        width={500}
         onCancel={() => setEditingLic(null)}
         onOk={() => editForm.submit()}
         destroyOnHidden
       >
-        <Form form={editForm} layout="vertical" onFinish={handleSaveMeta}>
+        <Form form={editForm} layout="vertical" onFinish={handleSaveMeta} style={{ marginTop: 8 }}>
           {canViewAll && (
             <Form.Item
               name="ownerUserId"
@@ -589,6 +694,7 @@ export function LicensesPage() {
       <Modal
         title={`永久吊销密钥 · ${revokingLic?.keyMask || ''}`}
         open={revokingLic !== null}
+        width={480}
         onCancel={() => setRevokingLic(null)}
         onOk={handleConfirmRevoke}
         okText="确认永久吊销"
@@ -610,38 +716,65 @@ export function LicensesPage() {
 
       {/* 校验事件抽屉 */}
       <Drawer
-        title={`授权校验事件流水 · ${eventsLic?.keyMask || ''}`}
-        size={680}
+        rootClassName="admin-drawer"
+        title={
+          <div className="admin-drawer-title">
+            <span className="admin-drawer-title-main">
+              授权校验事件流水 · {eventsLic?.keyMask || ''}
+            </span>
+            {eventsLic?.label && (
+              <span className="admin-drawer-title-sub">标签：{eventsLic.label}</span>
+            )}
+          </div>
+        }
+        size="min(700px, 96vw)"
         open={eventsLic !== null}
         onClose={() => setEventsLic(null)}
       >
-        <Table
-          rowKey="id"
-          size="small"
-          loading={eventsQuery.isLoading}
-          dataSource={eventsQuery.data || []}
-          pagination={{ pageSize: 20 }}
-          columns={[
-            {
-              title: '事件',
-              dataIndex: 'eventType',
-              width: 150,
-              render: (v: string) => {
-                const m = LICENSE_EVENT_META[v] || { color: 'default', label: v };
-                return <Tag color={m.color}>{m.label}</Tag>;
+        <div className="admin-drawer-panel--flush">
+          <Table
+            className="admin-table"
+            rowKey="id"
+            size="small"
+            loading={eventsQuery.isLoading}
+            dataSource={eventsQuery.data || []}
+            pagination={{ pageSize: 20 }}
+            locale={{
+              emptyText: (
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无校验事件流水" />
+              ),
+            }}
+            columns={[
+              {
+                title: '事件',
+                dataIndex: 'eventType',
+                width: 148,
+                render: (v: string) => {
+                  const m = LICENSE_EVENT_META[v] || { color: 'default', label: v };
+                  return <Tag color={m.color}>{m.label}</Tag>;
+                },
               },
-            },
-            { title: '设备 / IP', width: 150, render: (_: unknown, r) => `${r.deviceName || '-'} / ${r.ip || '-'}` },
-            { title: '详情', dataIndex: 'message' },
-            {
-              title: '时间',
-              dataIndex: 'createdAt',
-              width: 155,
-              render: (v: string) => <span className="tabular-nums">{fmtDateTime(v)}</span>,
-            },
-          ]}
-        />
+              {
+                title: '设备 / IP',
+                width: 162,
+                render: (_: unknown, r) => (
+                  <div className="table-cell-stack">
+                    <span>{r.deviceName || '-'}</span>
+                    <span className="table-cell-sub mono">{r.ip || '-'}</span>
+                  </div>
+                ),
+              },
+              { title: '详情', dataIndex: 'message' },
+              {
+                title: '时间',
+                dataIndex: 'createdAt',
+                width: 158,
+                render: (v: string) => <span className="tabular-nums">{fmtDateTime(v)}</span>,
+              },
+            ]}
+          />
+        </div>
       </Drawer>
-    </Space>
+    </div>
   );
 }

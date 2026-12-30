@@ -4,12 +4,15 @@ import {
   App,
   Button,
   Card,
+  Col,
+  Empty,
   Form,
   Input,
   InputNumber,
   Modal,
   Popconfirm,
   Radio,
+  Row,
   Select,
   Space,
   Switch,
@@ -58,6 +61,15 @@ function buildParentTree(nodes: SystemMenuNode[]): ParentTreeOption[] {
     }));
 }
 
+function countTreeNodes(nodes: SystemMenuNode[]): number {
+  let count = 0;
+  for (const n of nodes) {
+    count += 1;
+    if (n.children) count += countTreeNodes(n.children);
+  }
+  return count;
+}
+
 export function MenusPage() {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
@@ -82,13 +94,21 @@ export function MenusPage() {
     [menusQuery.data],
   );
 
+  const totalNodeCount = useMemo(
+    () => countTreeNodes(menusQuery.data || []),
+    [menusQuery.data],
+  );
+
   const refresh = async () => {
-    queryClient.invalidateQueries({ queryKey: ['system-menus'] });
-    queryClient.invalidateQueries({ queryKey: ['system-menu-tree-roles'] });
+    void queryClient.invalidateQueries({ queryKey: ['system-menus'] });
+    void queryClient.invalidateQueries({ queryKey: ['system-menu-tree-roles'] });
     await refreshAuthContext();
   };
 
-  const openCreate = (parentId: number | null = null, type: 'catalog' | 'menu' | 'button' = 'menu') => {
+  const openCreate = (
+    parentId: number | null = null,
+    type: 'catalog' | 'menu' | 'button' = 'menu',
+  ) => {
     setEditingMenu(null);
     setDraftInit({ parentId, type });
     setModalOpen(true);
@@ -192,120 +212,152 @@ export function MenusPage() {
   };
 
   return (
-    <Card className="page-card">
-      <div className="page-toolbar">
-        <Button icon={<ReloadOutlined />} loading={menusQuery.isFetching} onClick={refresh}>
-          刷新菜单树
-        </Button>
-        <Permission code="system:menu:create">
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openCreate(null, 'catalog')}>
-            新增菜单 / 权限节点
+    <div className="admin-page">
+      <div className="admin-page-head">
+        <div className="admin-page-head-main">
+          <div className="admin-page-title-row">
+            <h1 className="admin-page-title">菜单权限</h1>
+            <span className="admin-page-count-pill tabular-nums">
+              共 {totalNodeCount} 个节点
+            </span>
+          </div>
+          <p className="admin-page-subtitle">
+            配置侧边导航目录、功能页面路由及细粒度按钮/接口权限标识（authCode）
+          </p>
+        </div>
+
+        <div className="admin-page-head-actions">
+          <Button icon={<ReloadOutlined />} loading={menusQuery.isFetching} onClick={refresh}>
+            刷新菜单树
           </Button>
-        </Permission>
+          <Permission code="system:menu:create">
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => openCreate(null, 'catalog')}
+            >
+              新增菜单 / 权限节点
+            </Button>
+          </Permission>
+        </div>
       </div>
 
-      <Table
-        key={menusQuery.data?.length || 0}
-        rowKey="id"
-        size="middle"
-        loading={menusQuery.isLoading}
-        dataSource={menusQuery.data || []}
-        pagination={false}
-        expandable={{ defaultExpandAllRows: true }}
-        tableLayout="fixed"
-        scroll={{ x: 1160 }}
-        columns={[
-          {
-            title: '菜单名称',
-            dataIndex: 'title',
-            width: 200,
-            render: (title: string, r: SystemMenuNode) => (
-              <Space size={6}>
-                {r.type !== 'button' && renderMenuIcon(r.icon)}
-                <Text strong={r.type !== 'button'}>{title}</Text>
-              </Space>
+      <Card className="page-card admin-table-card">
+        <Table
+          className="admin-table"
+          key={menusQuery.data?.length || 0}
+          rowKey="id"
+          size="small"
+          loading={menusQuery.isLoading}
+          dataSource={menusQuery.data || []}
+          pagination={false}
+          expandable={{ defaultExpandAllRows: true }}
+          tableLayout="fixed"
+          scroll={{ x: 1180 }}
+          locale={{
+            emptyText: (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无菜单权限节点" />
             ),
-          },
-          {
-            title: '类型',
-            dataIndex: 'type',
-            width: 90,
-            render: (t: 'catalog' | 'menu' | 'button') => (
-              <Tag color={TYPE_META[t]?.color}>{TYPE_META[t]?.label || t}</Tag>
-            ),
-          },
-          {
-            title: '权限标识（authCode）',
-            dataIndex: 'authCode',
-            width: 220,
-            render: (v: string) => (v ? <Tag className="mono">{v}</Tag> : '-'),
-          },
-          {
-            title: '路由路径',
-            dataIndex: 'path',
-            width: 170,
-            render: (v: string) => <span className="mono">{v || '-'}</span>,
-          },
-          {
-            title: '对应页面组件',
-            dataIndex: 'component',
-            width: 135,
-            render: (v: string) =>
-              v ? MENU_COMPONENT_LABELS[v] || <span className="mono">{v}</span> : '-',
-          },
-          { title: '排序', dataIndex: 'sortOrder', width: 60, align: 'center' },
-          {
-            title: '状态',
-            width: 90,
-            render: (_: unknown, r: SystemMenuNode) => (
-              <Space size={4} wrap>
-                <Tag color={r.status === 1 ? 'green' : 'default'}>
-                  {r.status === 1 ? '启用' : '停用'}
-                </Tag>
-                {r.hidden && <Tag color="orange">隐藏</Tag>}
-              </Space>
-            ),
-          },
-          {
-            title: '操作',
-            width: 190,
-            render: (_: unknown, r: SystemMenuNode) => (
-              <Space size={2}>
-                <Permission code="system:menu:create">
-                  {r.type !== 'button' && (
+          }}
+          columns={[
+            {
+              title: '菜单名称',
+              dataIndex: 'title',
+              width: 210,
+              render: (title: string, r: SystemMenuNode) => (
+                <Space size={6}>
+                  {r.type !== 'button' && renderMenuIcon(r.icon)}
+                  <Text strong={r.type !== 'button'}>{title}</Text>
+                </Space>
+              ),
+            },
+            {
+              title: '类型',
+              dataIndex: 'type',
+              width: 92,
+              render: (t: 'catalog' | 'menu' | 'button') => (
+                <Tag color={TYPE_META[t]?.color}>{TYPE_META[t]?.label || t}</Tag>
+              ),
+            },
+            {
+              title: '权限标识（authCode）',
+              dataIndex: 'authCode',
+              width: 206,
+              render: (v: string) => (v ? <Tag className="mono">{v}</Tag> : '-'),
+            },
+            {
+              title: '路由路径',
+              dataIndex: 'path',
+              width: 162,
+              render: (v: string) => <span className="mono">{v || '-'}</span>,
+            },
+            {
+              title: '对应页面组件',
+              dataIndex: 'component',
+              width: 132,
+              render: (v: string) =>
+                v ? MENU_COMPONENT_LABELS[v] || <span className="mono">{v}</span> : '-',
+            },
+            {
+              title: '排序',
+              dataIndex: 'sortOrder',
+              width: 62,
+              align: 'center',
+              render: (v: number) => <span className="tabular-nums">{v}</span>,
+            },
+            {
+              title: '状态',
+              width: 98,
+              render: (_: unknown, r: SystemMenuNode) => (
+                <div className="admin-tag-list">
+                  <Tag color={r.status === 1 ? 'green' : 'default'}>
+                    {r.status === 1 ? '启用' : '停用'}
+                  </Tag>
+                  {r.hidden && <Tag color="orange">隐藏</Tag>}
+                </div>
+              ),
+            },
+            {
+              title: '操作',
+              width: 212,
+              render: (_: unknown, r: SystemMenuNode) => (
+                <div className="table-actions">
+                  <Permission code="system:menu:create">
+                    {r.type !== 'button' && (
+                      <Button
+                        size="small"
+                        type="link"
+                        icon={<PlusOutlined />}
+                        onClick={() => openCreate(r.id, r.type === 'catalog' ? 'menu' : 'button')}
+                      >
+                        加子项
+                      </Button>
+                    )}
+                  </Permission>
+                  <Permission code="system:menu:edit">
                     <Button
                       size="small"
                       type="link"
-                      icon={<PlusOutlined />}
-                      onClick={() => openCreate(r.id, r.type === 'catalog' ? 'menu' : 'button')}
+                      icon={<EditOutlined />}
+                      onClick={() => openEdit(r)}
                     >
-                      加子项
+                      编辑
                     </Button>
-                  )}
-                </Permission>
-                <Permission code="system:menu:edit">
-                  <Button
-                    size="small"
-                    type="link"
-                    icon={<EditOutlined />}
-                    onClick={() => openEdit(r)}
-                  >
-                    编辑
-                  </Button>
-                </Permission>
-                <Permission code="system:menu:delete">
-                  <Popconfirm
-                    title={`确认删除「${r.title}」及其全部子节点？`}
-                    onConfirm={() => handleDelete(r)}
-                  >
-                    <Button size="small" type="link" danger icon={<DeleteOutlined />} />
-                  </Popconfirm>
-                </Permission>
-              </Space>
-            ),
-          },
-        ]}
-      />
+                  </Permission>
+                  <Permission code="system:menu:delete">
+                    <Popconfirm
+                      title={`确认删除「${r.title}」及其全部子节点？`}
+                      onConfirm={() => handleDelete(r)}
+                    >
+                      <Button size="small" type="link" danger icon={<DeleteOutlined />} />
+                    </Popconfirm>
+                  </Permission>
+                </div>
+              ),
+            },
+          ]}
+        />
+      </Card>
 
       <Modal
         title={editingMenu ? `编辑节点 · ${editingMenu.title}` : '新增菜单 / 按钮权限节点'}
@@ -315,7 +367,7 @@ export function MenusPage() {
         onOk={() => form.submit()}
         destroyOnHidden
       >
-        <Form form={form} layout="vertical" onFinish={handleSave}>
+        <Form form={form} layout="vertical" onFinish={handleSave} style={{ marginTop: 8 }}>
           <Form.Item name="type" label="节点类型" rules={[{ required: true }]}>
             <Radio.Group
               optionType="button"
@@ -337,24 +389,26 @@ export function MenusPage() {
             />
           </Form.Item>
 
-          <Space style={{ width: '100%' }} size={12}>
-            <Form.Item
-              name="title"
-              label="显示名称"
-              style={{ flex: 1 }}
-              rules={[{ required: true, message: '请输入显示名称' }]}
-            >
-              <Input placeholder="例如：版本发布" />
-            </Form.Item>
-            <Form.Item
-              name="name"
-              label="唯一路由标识（英文）"
-              style={{ flex: 1 }}
-              rules={[{ required: true, message: '请输入唯一标识' }]}
-            >
-              <Input placeholder="例如：ReleaseList" />
-            </Form.Item>
-          </Space>
+          <Row gutter={16}>
+            <Col xs={24} sm={12}>
+              <Form.Item
+                name="title"
+                label="显示名称"
+                rules={[{ required: true, message: '请输入显示名称' }]}
+              >
+                <Input placeholder="例如：版本发布" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item
+                name="name"
+                label="唯一路由标识（英文）"
+                rules={[{ required: true, message: '请输入唯一标识' }]}
+              >
+                <Input className="mono" placeholder="例如：ReleaseList" />
+              </Form.Item>
+            </Col>
+          </Row>
 
           {selectedType === 'menu' && (
             <Form.Item label="快速选用内置页面模板（可选）">
@@ -376,28 +430,37 @@ export function MenusPage() {
           )}
 
           {selectedType !== 'button' && (
-            <Space style={{ width: '100%' }} size={12}>
-              <Form.Item name="path" label="路由路径" style={{ flex: 1 }}>
-                <Input placeholder="例如：/release/list" />
-              </Form.Item>
-              <Form.Item name="component" label="组件路径" style={{ flex: 1 }}>
-                <Input
-                  placeholder={
-                    selectedType === 'catalog' ? 'BasicLayout' : '/release/list/index'
-                  }
-                />
-              </Form.Item>
-            </Space>
+            <Row gutter={16}>
+              <Col xs={24} sm={12}>
+                <Form.Item name="path" label="路由路径">
+                  <Input className="mono" placeholder="例如：/release/list" />
+                </Form.Item>
+              </Col>
+              <Col xs={24} sm={12}>
+                <Form.Item name="component" label="组件路径">
+                  <Input
+                    className="mono"
+                    placeholder={
+                      selectedType === 'catalog' ? 'BasicLayout' : '/release/list/index'
+                    }
+                  />
+                </Form.Item>
+              </Col>
+            </Row>
           )}
 
-          <Space style={{ width: '100%' }} size={12}>
-            <Form.Item name="authCode" label="权限码（authCode）" style={{ flex: 1 }}>
-              <Input placeholder="例如：release:publish" />
-            </Form.Item>
-            <Form.Item name="sortOrder" label="排序" style={{ width: 120 }}>
-              <InputNumber style={{ width: '100%' }} />
-            </Form.Item>
-          </Space>
+          <Row gutter={16}>
+            <Col xs={24} sm={16}>
+              <Form.Item name="authCode" label="权限码（authCode）">
+                <Input className="mono" placeholder="例如：release:publish" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={8}>
+              <Form.Item name="sortOrder" label="排序">
+                <InputNumber style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+          </Row>
 
           {selectedType !== 'button' && (
             <Form.Item name="icon" label="菜单图标">
@@ -417,7 +480,7 @@ export function MenusPage() {
             </Form.Item>
           )}
 
-          <Space size={24}>
+          <div className="admin-form-switch-row" style={{ marginBottom: 0 }}>
             <Form.Item name="status" label="启用状态" valuePropName="checked">
               <Switch />
             </Form.Item>
@@ -426,9 +489,9 @@ export function MenusPage() {
                 <Switch />
               </Form.Item>
             )}
-          </Space>
+          </div>
         </Form>
       </Modal>
-    </Card>
+    </div>
   );
 }
