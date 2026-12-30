@@ -56,8 +56,8 @@ export function ShowsPage() {
   const [perfState, setPerfState] = useState<string | undefined>();
   const [detailPending, setDetailPending] = useState<boolean | undefined>();
   const [dedupe, setDedupe] = useState(true);
-  const [sortBy, setSortBy] = useState('start_time');
-  const [desc, setDesc] = useState(false);
+  const [sortBy, setSortBy] = useState('last_confirmed_at');
+  const [desc, setDesc] = useState(true);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
@@ -370,7 +370,7 @@ export function ShowsPage() {
         loading={listQuery.isLoading}
         dataSource={listQuery.data?.items || []}
         tableLayout="fixed"
-        scroll={{ x: 1040 }}
+        scroll={{ x: 1180 }}
         rowSelection={{
           selectedRowKeys,
           onChange: (keys) => setSelectedRowKeys(keys),
@@ -465,13 +465,28 @@ export function ShowsPage() {
           },
           {
             title: '最近确认时间',
-            dataIndex: 'crawled_at',
+            dataIndex: 'last_confirmed_at',
             sorter: true,
             width: 156,
             render: (_: unknown, r: ShowRecord) => (
               <span className="tabular-nums">
                 {fmtDateTime(r.last_confirmed_at || r.crawled_at)}
               </span>
+            ),
+          },
+          {
+            title: '最近同步客户',
+            width: 148,
+            render: (_: unknown, r: ShowRecord) => (
+              <Space size={4} wrap>
+                {r.last_license_label ? (
+                  <Tag color="purple">{r.last_license_label}</Tag>
+                ) : r.last_license_id ? (
+                  <Tag color="purple">授权 #{r.last_license_id}</Tag>
+                ) : (
+                  <Text type="secondary">-</Text>
+                )}
+              </Space>
             ),
           },
           {

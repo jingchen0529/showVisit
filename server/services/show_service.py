@@ -42,7 +42,7 @@ from app.repositories.show_repo import (
     _local_day_range,
 )
 from app.repositories.storage.sqlite_store import SqliteStorage
-from server.models import CloudCity, CloudCrawlRun, CloudRawItem, CloudShow
+from server.models import CloudCity, CloudCrawlRun, CloudRawItem, CloudShow, LicenseKey
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +69,25 @@ def _row_to_show_dict(row: CloudShow) -> dict[str, Any]:
     data = dict(row.payload or {})
     data["crawled_at"] = row.crawled_at
     data["last_confirmed_at"] = row.last_confirmed_at
+    data["last_license_id"] = row.last_license_id
     return data
+
+
+def _rows_to_show_dicts(db: Session, rows: list[CloudShow]) -> list[dict[str, Any]]:
+    items = [_row_to_show_dict(row) for row in rows]
+    license_ids = {row.last_license_id for row in rows if row.last_license_id is not None}
+    labels: dict[int, str] = {}
+    if license_ids:
+        labels = dict(
+            db.execute(
+                select(LicenseKey.id, LicenseKey.label).where(LicenseKey.id.in_(license_ids))
+            ).all()
+        )
+    for row, item in zip(rows, items):
+        item["last_license_label"] = (
+            labels.get(row.last_license_id) if row.last_license_id is not None else None
+        )
+    return items
 
 
 def _group_expr() -> Any:
@@ -665,7 +683,7 @@ def list_shows(
         )
 
     rows = db.execute(stmt).scalars().all()
-    items = [_row_to_show_dict(r) for r in rows]
+    items = _rows_to_show_dicts(db, rows)
     return _attach_channel_offers(db, items)
 
 
@@ -673,7 +691,7 @@ def get_show(db: Session, show_id: str) -> dict[str, Any] | None:
     row = db.get(CloudShow, show_id)
     if row is None:
         return None
-    return _attach_channel_offers(db, [_row_to_show_dict(row)])[0]
+    return _attach_channel_offers(db, _rows_to_show_dicts(db, [row]))[0]
 
 
 def iter_for_export(
@@ -688,7 +706,7 @@ def iter_for_export(
             .scalars()
             .all()
         )
-        by_id = {r.id: _row_to_show_dict(r) for r in rows}
+        by_id = {r.id: item for r, item in zip(rows, _rows_to_show_dicts(db, rows))}
         selected = [by_id[i] for i in unique_ids if i in by_id]
         if q.dedupe:
             deduped: dict[str, dict[str, Any]] = {}
@@ -1000,4 +1018,4 @@ def update_show(
     row.payload = payload
     row.normalized_at = show.normalized_at.isoformat()
     db.commit()
-    return _row_to_show_dict(row)
+    return _rows_to_show_dicts(db, [row])[0]

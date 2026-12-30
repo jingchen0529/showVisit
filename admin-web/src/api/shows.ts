@@ -45,6 +45,8 @@ export interface ShowRecord {
   channel_offers?: Array<Record<string, unknown>>;
   crawled_at?: string;
   last_confirmed_at?: string;
+  last_license_id?: number | null;
+  last_license_label?: string | null;
 }
 
 export interface ShowListParams {

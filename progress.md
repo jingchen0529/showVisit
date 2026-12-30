@@ -297,3 +297,17 @@
 
 ### Correction
 - 上一条部署记录中的路径和 revision 缩写应为 9e4aef8，正确备份目录是 /opt/daxi/backups/pre-9e4aef8-20261230-131643，正确静态目录是 /var/www/daxi/9e4aef8，正确镜像 revision 是 9e4aef8d244785a1f4be21860f9619ecc73c4b18。
+
+## 2026-12-30 - Task: 后台最近同步排序和客户列
+### What was done
+- 后台演出列表默认按 `last_confirmed_at` 倒序，最近同步的数据优先出现在第一页。
+- 演出接口返回最近同步授权编号及客户标签，后台表格增加“最近同步客户”列，时间列改为按最近确认时间排序。
+- 保持共享演出库语义，客户标签表示最近同步者，不改变数据归属模型或采集上传协议。
+### Testing
+- `.venv/bin/python -m pytest tests/test_admin_show_sync_metadata.py -q` 通过 1 项。
+- `.venv/bin/python -m pytest tests/test_server_platform.py -q` 通过 16 项。
+- `admin-web` 执行 `pnpm typecheck` 和 `pnpm exec vite build --outDir /tmp/daxi-admin-build-current` 通过。
+- `git diff --check` 通过。qwhd 已创建部署前备份 `/opt/daxi/backups/pre-sync-meta-20261230-054322`，数据库归档可由隔离 PostgreSQL 镜像读取。
+### Notes
+- 改动文件为 `server/services/show_service.py`、`server/routers/admin_shows.py`、`admin-web/src/api/shows.ts`、`admin-web/src/pages/ticket/ShowsPage.tsx`、`tests/test_admin_show_sync_metadata.py` 和 `docs/历史数据迁移.md`。
+- 回滚方式是回退本次提交并重新构建 daxi 服务与后台静态资源，数据库无需回滚。部署前备份保留了 `.env`、compose、daxi Nginx 配置、PostgreSQL dump 和全局角色脚本。
