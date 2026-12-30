@@ -24,6 +24,7 @@ export interface AdminUserInfo {
   desc: string;
   homePath: string;
   isSuperuser: boolean;
+  canViewAllData?: boolean;
   roles: string[];
   roleNames: string[];
   permissions: string[];

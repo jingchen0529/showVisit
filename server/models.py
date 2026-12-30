@@ -181,6 +181,9 @@ class LicenseKey(Base):
     last_ip: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     revoke_reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    owner_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     created_by: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True
     )
@@ -263,21 +266,28 @@ class CloudCategory(Base):
 
 
 # ---------------------------------------------------------------------------
-# 4. 云端全局共享演出数据（shows / raw_items / crawl_runs）
+# 4. 云端按账号隔离的演出数据（shows / raw_items / crawl_runs）
 # ---------------------------------------------------------------------------
 
 
 class CloudShow(Base):
     __tablename__ = "shows"
     __table_args__ = (
+        UniqueConstraint("owner_user_id", "show_id", name="uq_shows_owner_show_id"),
+        Index("ix_shows_owner_source_source_id", "owner_user_id", "source", "source_id"),
         Index("ix_shows_source_source_id", "source", "source_id"),
         Index("ix_shows_event_group_id", "event_group_id"),
         Index("ix_shows_city_start_time", "city", "start_time"),
         Index("ix_shows_crawled_at", "crawled_at"),
         Index("ix_shows_last_confirmed_at", "last_confirmed_at"),
+        Index("ix_shows_last_license_id", "last_license_id"),
     )
 
-    id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    id: Mapped[str] = mapped_column(String(240), primary_key=True)
+    owner_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    show_id: Mapped[str] = mapped_column(String(200), nullable=False, default="", index=True)
     source: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     source_id: Mapped[str] = mapped_column(String(128), nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
@@ -304,10 +314,18 @@ class CloudShow(Base):
 class CloudRawItem(Base):
     __tablename__ = "raw_items"
     __table_args__ = (
-        UniqueConstraint("source", "source_id", name="uq_raw_items_source_source_id"),
+        UniqueConstraint(
+            "owner_user_id",
+            "source",
+            "source_id",
+            name="uq_raw_items_owner_source_source_id",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    owner_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     source: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     source_id: Mapped[str] = mapped_column(String(128), nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -322,6 +340,9 @@ class CloudCrawlRun(Base):
     __tablename__ = "crawl_runs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    owner_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     license_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     device_fingerprint: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     payload: Mapped[dict[str, Any]] = mapped_column(JsonType, nullable=False)
@@ -418,6 +439,9 @@ class MigrationJob(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     origin: Mapped[str] = mapped_column(String(20), nullable=False)
+    owner_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     license_id: Mapped[int | None] = mapped_column(Integer, index=True)
     device_fingerprint: Mapped[str] = mapped_column(String(128), default="")
     counts: Mapped[dict[str, int]] = mapped_column(JsonType)

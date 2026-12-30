@@ -16,7 +16,7 @@ from app.services.migration_records import (
     TABLES, check_receipt, empty_migration_summary, invalid_count, merge_summary,
 )
 from server.models import (
-    CloudCrawlRun, CloudRawItem, CloudShow, MigrationBatch, MigrationChange, MigrationJob,
+    CloudCrawlRun, CloudRawItem, CloudShow, LicenseKey, MigrationBatch, MigrationChange, MigrationJob,
 )
 from server.services.migration_service import ingest_migration_batch
 
@@ -81,16 +81,28 @@ def _set_status(job: MigrationJob) -> None:
 
 def apply_batch(
     db: Session, job_id: str, number: int, counts: dict[str, int], batch: dict[str, list],
-    *, origin: str, license_id: int | None, device_fingerprint: str = "",
+    *, origin: str, license_id: int | None, owner_user_id: int | None = None, device_fingerprint: str = "",
 ) -> dict[str, int]:
+    resolved_owner_id = owner_user_id
+    if resolved_owner_id is None and license_id is not None:
+        lic = db.get(LicenseKey, license_id)
+        if lic is not None:
+            resolved_owner_id = lic.owner_user_id if lic.owner_user_id is not None else lic.created_by
     checksum = _digest(batch)
     job = db.get(MigrationJob, job_id, with_for_update=True)
     if job is None:
         if number != 1:
             raise HTTPException(409, "找不到前序批次，请从首批重新核对")
         job = MigrationJob(
-            id=job_id, origin=origin, license_id=license_id, device_fingerprint=device_fingerprint,
-            counts=counts, summary=empty_migration_summary(), batches=0, status="uploading",
+            id=job_id,
+            origin=origin,
+            owner_user_id=resolved_owner_id,
+            license_id=license_id,
+            device_fingerprint=device_fingerprint,
+            counts=counts,
+            summary=empty_migration_summary(),
+            batches=0,
+            status="uploading",
         )
         db.add(job)
         db.flush()
@@ -112,10 +124,17 @@ def apply_batch(
     failures = []
     references = set()
     summary = ingest_migration_batch(
-        db, raw_records=batch["raw_items"], show_records=batch["shows"],
-        crawl_runs=batch["crawl_runs"], license_id=license_id,
-        device_fingerprint=device_fingerprint, issues=issues, failures=failures,
-        references=references, commit=False,
+        db,
+        raw_records=batch["raw_items"],
+        show_records=batch["shows"],
+        crawl_runs=batch["crawl_runs"],
+        owner_user_id=job.owner_user_id,
+        license_id=license_id,
+        device_fingerprint=device_fingerprint,
+        issues=issues,
+        failures=failures,
+        references=references,
+        commit=False,
     )
     check_receipt(sizes, summary)
     _journal(db, job.id, number, references)

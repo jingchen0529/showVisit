@@ -18,6 +18,14 @@ export interface SystemUserItem {
   updatedAt: string;
 }
 
+export interface UserOption {
+  id: number;
+  username: string;
+  realName: string;
+  status: number;
+  isSuperuser: boolean;
+}
+
 export interface RoleOption {
   id: number;
   code: string;
@@ -113,6 +121,12 @@ export const systemApi = {
     }).then((result) => ({ data: result.data.captcha, message: result.message })),
 
   // 管理员
+  listUserOptions: () =>
+    apiRequest<UserOption[]>({
+      url: '/system/users/options',
+      method: 'GET',
+    }),
+
   listUsers: (params: {
     keyword?: string;
     status?: number;

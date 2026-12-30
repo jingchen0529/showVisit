@@ -36,57 +36,80 @@ def _local_day_start_utc_iso() -> str:
 
 @router.get("/overview")
 def dashboard_overview(
-    _principal: AdminPrincipal = Depends(require_permission("dashboard:overview")),
+    owner_user_id: int | None = None,
+    principal: AdminPrincipal = Depends(require_permission("dashboard:overview")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    scope_owner = principal.effective_owner_id(owner_user_id)
     now = utc_now()
     today_start = _local_day_start_utc_iso()
     last_24h = now - timedelta(hours=24)
 
-    total_shows = int(db.scalar(select(func.count(CloudShow.id))) or 0)
+    show_cond = (
+        [CloudShow.owner_user_id == scope_owner] if scope_owner is not None else []
+    )
+    lic_cond = (
+        [LicenseKey.owner_user_id == scope_owner] if scope_owner is not None else []
+    )
+    run_cond = (
+        [CloudCrawlRun.owner_user_id == scope_owner] if scope_owner is not None else []
+    )
+
+    total_shows = int(
+        db.scalar(select(func.count(CloudShow.id)).where(*show_cond)) or 0
+    )
     today_new = int(
         db.scalar(
-            select(func.count(CloudShow.id)).where(CloudShow.crawled_at >= today_start)
+            select(func.count(CloudShow.id)).where(
+                *show_cond, CloudShow.crawled_at >= today_start
+            )
         )
         or 0
     )
     today_confirmed = int(
         db.scalar(
             select(func.count(CloudShow.id)).where(
+                *show_cond,
                 func.coalesce(CloudShow.last_confirmed_at, CloudShow.crawled_at)
-                >= today_start
+                >= today_start,
             )
         )
         or 0
     )
     pending_detail = int(
         db.scalar(
-            select(func.count(CloudShow.id)).where(CloudShow.detail_pending.is_(True))
+            select(func.count(CloudShow.id)).where(
+                *show_cond, CloudShow.detail_pending.is_(True)
+            )
         )
         or 0
     )
 
     by_source_rows = db.execute(
         select(CloudShow.source, func.count(CloudShow.id))
+        .where(*show_cond)
         .group_by(CloudShow.source)
         .order_by(func.count(CloudShow.id).desc())
     ).all()
     by_city_rows = db.execute(
         select(CloudShow.city, func.count(CloudShow.id))
-        .where(CloudShow.city.is_not(None), CloudShow.city != "")
+        .where(*show_cond, CloudShow.city.is_not(None), CloudShow.city != "")
         .group_by(CloudShow.city)
         .order_by(func.count(CloudShow.id).desc())
         .limit(12)
     ).all()
 
     lic_status_rows = db.execute(
-        select(LicenseKey.status, func.count(LicenseKey.id)).group_by(LicenseKey.status)
+        select(LicenseKey.status, func.count(LicenseKey.id))
+        .where(*lic_cond)
+        .group_by(LicenseKey.status)
     ).all()
     lic_by_status = {str(s): int(c) for s, c in lic_status_rows}
     lic_total = sum(lic_by_status.values())
     lic_expired = int(
         db.scalar(
             select(func.count(LicenseKey.id)).where(
+                *lic_cond,
                 LicenseKey.expires_at.is_not(None),
                 LicenseKey.expires_at <= now,
                 LicenseKey.status != "revoked",
@@ -97,6 +120,7 @@ def dashboard_overview(
     lic_active_24h = int(
         db.scalar(
             select(func.count(LicenseKey.id)).where(
+                *lic_cond,
                 LicenseKey.status == "bound",
                 LicenseKey.last_seen_at.is_not(None),
                 LicenseKey.last_seen_at >= last_24h,
@@ -113,18 +137,31 @@ def dashboard_overview(
     )
 
     recent_runs = (
-        db.execute(select(CloudCrawlRun).order_by(CloudCrawlRun.id.desc()).limit(10))
+        db.execute(
+            select(CloudCrawlRun)
+            .where(*run_cond)
+            .order_by(CloudCrawlRun.id.desc())
+            .limit(10)
+        )
         .scalars()
         .all()
     )
+    event_stmt = select(LicenseEvent)
+    if scope_owner is not None:
+        owned_lic_ids = select(LicenseKey.id).where(
+            LicenseKey.owner_user_id == scope_owner
+        )
+        event_stmt = event_stmt.where(LicenseEvent.license_id.in_(owned_lic_ids))
     recent_events = (
-        db.execute(select(LicenseEvent).order_by(LicenseEvent.id.desc()).limit(15))
+        db.execute(event_stmt.order_by(LicenseEvent.id.desc()).limit(15))
         .scalars()
         .all()
     )
 
     return vben_ok(
         {
+            "scope": "all" if scope_owner is None else "user",
+            "ownerUserId": scope_owner,
             "shows": {
                 "total": total_shows,
                 "todayNew": today_new,
@@ -151,7 +188,9 @@ def dashboard_overview(
                 "citiesTotal": cities_total,
                 "citiesEnabled": cities_enabled,
             },
-            "releases": release_service.release_overview_summary(db),
+            "releases": release_service.release_overview_summary(
+                db, owner_user_id=scope_owner
+            ),
             "recentRuns": [
                 {
                     "id": r.id,

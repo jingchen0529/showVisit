@@ -1,7 +1,7 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Button, Card, Col, Empty, Row, Skeleton, Space, Table, Tag, Typography } from 'antd';
+import { Button, Card, Col, Empty, Row, Select, Skeleton, Space, Table, Tag, Typography } from 'antd';
 import {
   DatabaseOutlined,
   EnvironmentOutlined,
@@ -12,7 +12,9 @@ import {
 } from '@ant-design/icons';
 import type { EChartsOption } from 'echarts';
 import { dashboardApi } from '@/api/dashboard';
+import { systemApi } from '@/api/system';
 import { EChartBox } from '@/components/EChartBox';
+import { useAuthStore } from '@/stores/authStore';
 import {
   LICENSE_EVENT_META,
   SOURCE_LABELS,
@@ -24,9 +26,19 @@ const { Text } = Typography;
 
 export function DashboardPage() {
   const navigate = useNavigate();
+  const currentUser = useAuthStore((s) => s.user);
+  const canViewAll = Boolean(currentUser?.canViewAllData ?? currentUser?.isSuperuser);
+  const [ownerUserId, setOwnerUserId] = useState<number | undefined>();
+
+  const userOptionsQuery = useQuery({
+    queryKey: ['system-user-options'],
+    queryFn: systemApi.listUserOptions,
+    enabled: canViewAll,
+  });
+
   const { data, isLoading, isFetching, refetch } = useQuery({
-    queryKey: ['dashboard-overview'],
-    queryFn: dashboardApi.getOverview,
+    queryKey: ['dashboard-overview', canViewAll ? ownerUserId : 'self'],
+    queryFn: () => dashboardApi.getOverview(canViewAll ? ownerUserId : undefined),
   });
 
   const sourceChartOption = useMemo<EChartsOption>(() => {
@@ -81,20 +93,39 @@ export function DashboardPage() {
 
   return (
     <Space orientation="vertical" size={16} style={{ width: '100%' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
         <div>
           <Text strong style={{ fontSize: 16 }}>
             平台运行总览
           </Text>
           <div>
             <Text type="secondary" style={{ fontSize: 12.5 }}>
-              实时汇总云端演出主库、客户端版本分发与桌面端一机一密授权状态
+              {canViewAll
+                ? '实时汇总云端演出数据、客户端版本分发与桌面端一机一密授权状态（支持按账号筛选）'
+                : '实时汇总当前账号名下的演出数据、授权密钥与设备校验状态'}
             </Text>
           </div>
         </div>
-        <Button icon={<ReloadOutlined />} loading={isFetching} onClick={() => refetch()}>
-          刷新数据
-        </Button>
+        <Space wrap>
+          {canViewAll && (
+            <Select
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="全部账号（全局汇总）"
+              style={{ width: 210 }}
+              value={ownerUserId}
+              onChange={(v) => setOwnerUserId(v)}
+              options={(userOptionsQuery.data || []).map((u) => ({
+                value: u.id,
+                label: u.realName ? `${u.username}（${u.realName}）` : u.username,
+              }))}
+            />
+          )}
+          <Button icon={<ReloadOutlined />} loading={isFetching} onClick={() => refetch()}>
+            刷新数据
+          </Button>
+        </Space>
       </div>
 
       <Row gutter={[16, 16]}>

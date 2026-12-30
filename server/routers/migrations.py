@@ -13,12 +13,23 @@ from server.deps import (
     AdminPrincipal, ClientLicenseContext, client_ip_from, get_current_client_license, get_db,
     record_audit, require_permission,
 )
-from server.models import LicenseKey, MigrationBatch, MigrationJob
+from server.models import AdminUser, LicenseKey, MigrationBatch, MigrationJob
 from server.routers.client_data import IngestMigrationBatchRequest
 from server.responses import vben_ok
 from server.services import migration_jobs
 
 router = APIRouter(tags=["historical-migrations"])
+
+
+def _ensure_job_access(
+    db: Session, principal: AdminPrincipal, job_id: str
+) -> MigrationJob:
+    job = db.get(MigrationJob, job_id)
+    if not job:
+        raise HTTPException(404, "找不到迁移任务")
+    if not principal.can_view_all_data and job.owner_user_id != principal.user.id:
+        raise HTTPException(403, "无权操作其他账号的迁移任务")
+    return job
 
 
 class SourceCounts(BaseModel):
@@ -38,34 +49,62 @@ def upload_batch(
     db: Session = Depends(get_db),
 ):
     return migration_jobs.apply_batch(
-        db, job_id.hex, number, body.counts.model_dump(),
+        db,
+        job_id.hex,
+        number,
+        body.counts.model_dump(),
         {table: getattr(body, table) for table in TABLES},
-        origin="desktop", license_id=ctx.license.id, device_fingerprint=ctx.device_fingerprint,
+        origin="desktop",
+        owner_user_id=ctx.owner_user_id,
+        license_id=ctx.license.id,
+        device_fingerprint=ctx.device_fingerprint,
     )
 
 
 @router.get("/api/admin/migrations")
 def list_jobs(
+    owner_user_id: int | None = Query(default=None),
     page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
-    _principal: AdminPrincipal = Depends(require_permission("ticket:show:edit")),
+    principal: AdminPrincipal = Depends(require_permission("ticket:show:edit")),
     db: Session = Depends(get_db),
 ):
-    rows = db.execute(
-        select(MigrationJob, LicenseKey.label)
+    scope_owner = principal.effective_owner_id(owner_user_id)
+    stmt = (
+        select(MigrationJob, LicenseKey.label, AdminUser.username, AdminUser.real_name)
         .outerjoin(LicenseKey, LicenseKey.id == MigrationJob.license_id)
-        .order_by(MigrationJob.created_at.desc(), MigrationJob.id)
+        .outerjoin(AdminUser, AdminUser.id == MigrationJob.owner_user_id)
+    )
+    count_stmt = select(func.count()).select_from(MigrationJob)
+    if scope_owner is not None:
+        stmt = stmt.where(MigrationJob.owner_user_id == scope_owner)
+        count_stmt = count_stmt.where(MigrationJob.owner_user_id == scope_owner)
+
+    rows = db.execute(
+        stmt.order_by(MigrationJob.created_at.desc(), MigrationJob.id)
         .offset((page - 1) * page_size).limit(page_size)
     )
     return vben_ok({
         "items": [
             {
-                "id": job.id, "origin": job.origin, "license_id": job.license_id,
-                "customer": label or "", "counts": job.counts, "summary": job.summary,
-                "status": job.status, "batches": job.batches, "updated_at": job.updated_at,
+                "id": job.id,
+                "origin": job.origin,
+                "owner_user_id": job.owner_user_id,
+                "owner_admin": (
+                    {"username": username, "real_name": real_name}
+                    if username
+                    else None
+                ),
+                "license_id": job.license_id,
+                "customer": label or "",
+                "counts": job.counts,
+                "summary": job.summary,
+                "status": job.status,
+                "batches": job.batches,
+                "updated_at": job.updated_at,
             }
-            for job, label in rows
+            for job, label, username, real_name in rows
         ],
-        "total": db.scalar(select(func.count()).select_from(MigrationJob)),
+        "total": db.scalar(count_stmt),
     })
 
 
@@ -86,12 +125,10 @@ def own_job(
 @router.get("/api/admin/migrations/{job_id}")
 def job_detail(
     job_id: str, page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
-    _principal: AdminPrincipal = Depends(require_permission("ticket:show:edit")),
+    principal: AdminPrincipal = Depends(require_permission("ticket:show:edit")),
     db: Session = Depends(get_db),
 ):
-    job = db.get(MigrationJob, job_id)
-    if not job:
-        raise HTTPException(404, "找不到迁移任务")
+    job = _ensure_job_access(db, principal, job_id)
     batches = db.scalars(
         select(MigrationBatch).where(MigrationBatch.job_id == job_id)
         .order_by(MigrationBatch.number.desc()).offset((page - 1) * page_size).limit(page_size)
@@ -123,6 +160,7 @@ def review_issue(
     principal: AdminPrincipal = Depends(require_permission("ticket:show:edit")),
     db: Session = Depends(get_db),
 ):
+    _ensure_job_access(db, principal, job_id)
     migration_jobs.resolve_issue(db, job_id, number, body.index, body.decision)
     record_audit(
         db, principal, action="ticket.migration.review", target_type="migration",
@@ -143,6 +181,7 @@ def rollback(
     _editor: AdminPrincipal = Depends(require_permission("ticket:show:edit")),
     db: Session = Depends(get_db),
 ):
+    _ensure_job_access(db, principal, job_id)
     result = migration_jobs.rollback_batch(db, job_id, number)
     record_audit(
         db, principal, action="ticket.migration.rollback", target_type="migration",

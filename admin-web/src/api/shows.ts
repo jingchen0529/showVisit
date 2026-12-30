@@ -54,12 +54,17 @@ export interface ShowChannelOffer {
 }
 
 export interface ShowLicenseAdmin {
+  id?: number;
   username?: string | null;
   real_name?: string | null;
 }
 
 export interface ShowRecord {
   id: string;
+  record_id?: string;
+  show_id?: string;
+  owner_user_id?: number | null;
+  owner_admin?: ShowLicenseAdmin | null;
   source: string;
   source_id: string;
   title: string;
@@ -86,6 +91,7 @@ export interface ShowRecord {
 }
 
 export interface ShowListParams {
+  owner_user_id?: number;
   source?: string;
   city?: string;
   category?: string;
@@ -145,10 +151,11 @@ export const showsApi = {
       params,
     }),
 
-  getFacets: async (): Promise<ShowFacets> => {
+  getFacets: async (ownerUserId?: number): Promise<ShowFacets> => {
     const raw = await apiRequest<RawShowFacets>({
       url: '/shows/facets',
       method: 'GET',
+      params: ownerUserId != null ? { owner_user_id: ownerUserId } : undefined,
     });
     return {
       sources: raw.sources || raw.source || [],
@@ -191,10 +198,15 @@ export const showsApi = {
       data: { ...payload, confirm: true },
     }),
 
-  importSqlite: (file: File, licenseId: number | null = null) => {
+  importSqlite: (
+    file: File,
+    licenseId: number | null = null,
+    ownerUserId: number | null = null,
+  ) => {
     const form = new FormData();
     form.append('file', file);
     if (licenseId) form.append('license_id', String(licenseId));
+    if (ownerUserId) form.append('owner_user_id', String(ownerUserId));
     return apiRequestWithMessage<{
       filename: string;
       summary: Record<string, number>;

@@ -85,10 +85,14 @@ def update_policy(
 
 @router.get("/devices")
 def get_device_versions(
-    _principal: AdminPrincipal = Depends(require_permission("release:list")),
+    owner_user_id: int | None = Query(default=None),
+    principal: AdminPrincipal = Depends(require_permission("release:list")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return vben_ok(release_service.client_version_distribution(db))
+    scope_owner = principal.effective_owner_id(owner_user_id)
+    return vben_ok(
+        release_service.client_version_distribution(db, owner_user_id=scope_owner)
+    )
 
 
 @router.get("/manifest/preview")

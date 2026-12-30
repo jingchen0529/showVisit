@@ -1,5 +1,11 @@
 import { apiRequest, apiRequestWithMessage } from './client';
 
+export interface LicenseOwnerAdmin {
+  id: number;
+  username: string;
+  realName: string;
+}
+
 export interface LicenseItem {
   id: number;
   keyMask: string;
@@ -18,6 +24,8 @@ export interface LicenseItem {
   lastIp: string;
   revokedAt: string | null;
   revokeReason: string;
+  ownerUserId: number | null;
+  ownerAdmin?: LicenseOwnerAdmin | null;
   createdBy: number | null;
   createdAt: string;
   updatedAt: string;
@@ -39,6 +47,7 @@ export const licensesApi = {
   list: (params: {
     keyword?: string;
     status?: string;
+    ownerUserId?: number;
     page?: number;
     pageSize?: number;
   }) =>
@@ -53,6 +62,7 @@ export const licensesApi = {
     label?: string;
     remark?: string;
     expiresAt?: string | null;
+    ownerUserId?: number | null;
   }) =>
     apiRequestWithMessage<{ items: LicenseItem[]; count: number }>({
       url: '/licenses/batch',
@@ -62,7 +72,12 @@ export const licensesApi = {
 
   updateMeta: (
     licenseId: number,
-    payload: { label?: string; remark?: string; expiresAt?: string | null },
+    payload: {
+      label?: string;
+      remark?: string;
+      expiresAt?: string | null;
+      ownerUserId?: number | null;
+    },
   ) =>
     apiRequestWithMessage<LicenseItem>({
       url: `/licenses/${licenseId}`,

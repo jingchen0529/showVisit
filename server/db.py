@@ -74,7 +74,11 @@ def ensure_immutable_license_trigger(engine: Engine) -> None:
 
 
 def init_database(engine: Engine) -> None:
+    from server.schema_upgrade import ensure_account_isolation_schema
+
     Base.metadata.create_all(bind=engine)
+    with engine.begin() as conn:
+        ensure_account_isolation_schema(conn)
     ensure_immutable_license_trigger(engine)
 
 

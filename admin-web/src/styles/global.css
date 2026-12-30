@@ -609,6 +609,116 @@ body,
   max-height: 420px;
 }
 
+/* 全局弹窗与抽屉视口约束：居中显示、固定头尾、内容区内部滚动，绝不超出视口 */
+.ant-modal-root .ant-modal-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow: hidden;
+}
+
+.ant-modal-root .ant-modal-wrap.ant-modal-centered::before {
+  display: none;
+  content: none;
+}
+
+.ant-modal-root .ant-modal {
+  top: 0 !important;
+  margin: 0 !important;
+  padding-bottom: 0 !important;
+  max-width: calc(100vw - 32px) !important;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+}
+
+.ant-modal-root .ant-modal .ant-modal-container {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+}
+
+.ant-modal-root .ant-modal .ant-modal-header,
+.ant-modal-root .ant-modal .ant-modal-footer {
+  flex-shrink: 0;
+}
+
+.ant-modal-root .ant-modal .ant-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+}
+
+.ant-modal-root .ant-modal.ant-modal-confirm .ant-modal-body {
+  display: flex;
+  flex-direction: column;
+  overflow-y: hidden;
+}
+
+.ant-modal-root .ant-modal.ant-modal-confirm .ant-modal-confirm-body-wrapper {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.ant-modal-root .ant-modal.ant-modal-confirm .ant-modal-confirm-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ant-modal-root .ant-modal.ant-modal-confirm .ant-modal-confirm-btns {
+  flex-shrink: 0;
+}
+
+.ant-drawer .ant-drawer-content-wrapper {
+  max-height: 100vh;
+  max-height: 100dvh;
+}
+
+.ant-drawer .ant-drawer-section {
+  max-height: 100vh;
+  max-height: 100dvh;
+  overflow: hidden;
+}
+
+.ant-drawer .ant-drawer-header,
+.ant-drawer .ant-drawer-footer {
+  flex-shrink: 0;
+}
+
+.ant-drawer .ant-drawer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 640px) {
+  .ant-modal-root .ant-modal-wrap {
+    padding: 8px;
+  }
+
+  .ant-modal-root .ant-modal {
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(100vh - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+
+  .ant-modal-root .ant-modal .ant-modal-container {
+    max-height: calc(100vh - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+}
+
 .system-config-page {
   display: grid;
   gap: 16px;

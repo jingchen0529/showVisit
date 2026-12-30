@@ -33,7 +33,9 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { licensesApi, type LicenseItem } from '@/api/licenses';
+import { systemApi } from '@/api/system';
 import { Permission } from '@/components/Permission';
+import { useAuthStore } from '@/stores/authStore';
 import {
   LICENSE_EVENT_META,
   LICENSE_STATUS_META,
@@ -45,9 +47,12 @@ const { Text } = Typography;
 export function LicensesPage() {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
+  const currentUser = useAuthStore((s) => s.user);
+  const canViewAll = Boolean(currentUser?.canViewAllData ?? currentUser?.isSuperuser);
 
   const [keyword, setKeyword] = useState('');
   const [status, setStatus] = useState<string | undefined>();
+  const [ownerUserId, setOwnerUserId] = useState<number | undefined>();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -61,11 +66,28 @@ export function LicensesPage() {
   const [createForm] = Form.useForm();
   const [editForm] = Form.useForm();
 
+  const userOptionsQuery = useQuery({
+    queryKey: ['system-user-options'],
+    queryFn: systemApi.listUserOptions,
+    enabled: canViewAll,
+  });
+
+  const ownerSelectOptions = (userOptionsQuery.data || []).map((u) => ({
+    value: u.id,
+    label: u.realName ? `${u.username}（${u.realName}）` : u.username,
+  }));
+
   useEffect(() => {
     if (createOpen) {
-      createForm.setFieldsValue({ count: 1, label: '', remark: '', expiresAt: null });
+      createForm.setFieldsValue({
+        count: 1,
+        label: '',
+        remark: '',
+        expiresAt: null,
+        ownerUserId: currentUser?.userId ? Number(currentUser.userId) : undefined,
+      });
     }
-  }, [createOpen, createForm]);
+  }, [createOpen, createForm, currentUser]);
 
   useEffect(() => {
     if (editingLic) {
@@ -73,16 +95,18 @@ export function LicensesPage() {
         label: editingLic.label,
         remark: editingLic.remark,
         expiresAt: editingLic.expiresAt ? dayjs(editingLic.expiresAt) : null,
+        ownerUserId: editingLic.ownerUserId ?? undefined,
       });
     }
   }, [editingLic, editForm]);
 
   const listQuery = useQuery({
-    queryKey: ['admin-licenses', keyword, status, page, pageSize],
+    queryKey: ['admin-licenses', keyword, status, ownerUserId, page, pageSize],
     queryFn: () =>
       licensesApi.list({
         keyword: keyword || undefined,
         status,
+        ownerUserId: canViewAll ? ownerUserId : undefined,
         page,
         pageSize,
       }),
@@ -103,6 +127,7 @@ export function LicensesPage() {
     label?: string;
     remark?: string;
     expiresAt?: dayjs.Dayjs | null;
+    ownerUserId?: number | null;
   }) => {
     try {
       const res = await licensesApi.batchCreate({
@@ -110,6 +135,7 @@ export function LicensesPage() {
         label: values.label,
         remark: values.remark,
         expiresAt: values.expiresAt ? values.expiresAt.toISOString() : null,
+        ownerUserId: canViewAll ? (values.ownerUserId ?? null) : undefined,
       });
       message.success(res.message);
       setCreateOpen(false);
@@ -125,6 +151,7 @@ export function LicensesPage() {
     label?: string;
     remark?: string;
     expiresAt?: dayjs.Dayjs | null;
+    ownerUserId?: number | null;
   }) => {
     if (!editingLic) return;
     try {
@@ -132,6 +159,7 @@ export function LicensesPage() {
         label: values.label,
         remark: values.remark,
         expiresAt: values.expiresAt ? values.expiresAt.toISOString() : null,
+        ...(canViewAll && values.ownerUserId ? { ownerUserId: values.ownerUserId } : {}),
       });
       message.success(res.message);
       setEditingLic(null);
@@ -195,7 +223,11 @@ export function LicensesPage() {
         showIcon
         icon={<LockOutlined />}
         title="一机一密永久绑定策略"
-        description="每把授权密钥在首次激活时与桌面设备硬件指纹永久锁定（应用层与数据库触发器双重禁止解绑）。如需更换设备，请永久吊销旧密钥并签发新密钥。"
+        description={
+          canViewAll
+            ? '每把授权密钥在首次激活时与桌面设备硬件指纹永久锁定（不可解绑）。管理员可查看全部账号密钥并指定归属账号；桌面端采集的演出与记录均独立归属到密钥所属账号。'
+            : '每把授权密钥在首次激活时与桌面设备硬件指纹永久锁定（不可解绑）。当前仅展示您账号名下的授权密钥；如需换机请吊销旧密钥并签发新密钥。'
+        }
       />
 
       <Card className="page-card">
@@ -203,13 +235,28 @@ export function LicensesPage() {
           <div className="toolbar-group">
             <Input.Search
               allowClear
-              placeholder="搜索掩码 / 标签 / 设备名 / 指纹 / IP"
+              placeholder={canViewAll ? '搜索掩码 / 标签 / 账号 / 设备 / IP' : '搜索掩码 / 标签 / 设备名 / 指纹 / IP'}
               style={{ width: 280 }}
               onSearch={(v) => {
                 setKeyword(v.trim());
                 setPage(1);
               }}
             />
+            {canViewAll && (
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder="全部归属账号"
+                style={{ width: 180 }}
+                value={ownerUserId}
+                onChange={(v) => {
+                  setOwnerUserId(v);
+                  setPage(1);
+                }}
+                options={ownerSelectOptions}
+              />
+            )}
             <Select
               allowClear
               placeholder="密钥状态"
@@ -271,6 +318,24 @@ export function LicensesPage() {
                 </div>
               ),
             },
+            ...(canViewAll
+              ? [
+                  {
+                    title: '归属账号',
+                    width: 150,
+                    render: (_: unknown, r: LicenseItem) =>
+                      r.ownerAdmin ? (
+                        <Tag color="purple">
+                          {r.ownerAdmin.realName
+                            ? `${r.ownerAdmin.username}（${r.ownerAdmin.realName}）`
+                            : r.ownerAdmin.username}
+                        </Tag>
+                      ) : (
+                        <Text type="secondary">未分配</Text>
+                      ),
+                  },
+                ]
+              : []),
             {
               title: '当前状态',
               dataIndex: 'effectiveStatus',
@@ -408,6 +473,21 @@ export function LicensesPage() {
           >
             <InputNumber min={1} max={200} style={{ width: '100%' }} />
           </Form.Item>
+          {canViewAll && (
+            <Form.Item
+              name="ownerUserId"
+              label="归属账号"
+              rules={[{ required: true, message: '请选择归属账号' }]}
+              extra="使用该密钥激活桌面端后，同步的演出与采集记录将归属到所选账号。"
+            >
+              <Select
+                showSearch
+                optionFilterProp="label"
+                placeholder="选择密钥归属账号"
+                options={ownerSelectOptions}
+              />
+            </Form.Item>
+          )}
           <Form.Item name="label" label="客户/用途标签">
             <Input placeholder="例如：北京剧院客户" />
           </Form.Item>
@@ -462,6 +542,21 @@ export function LicensesPage() {
         destroyOnHidden
       >
         <Form form={editForm} layout="vertical" onFinish={handleSaveMeta}>
+          {canViewAll && (
+            <Form.Item
+              name="ownerUserId"
+              label="归属账号"
+              rules={[{ required: true, message: '请选择归属账号' }]}
+              extra="调整归属账号后，该密钥及关联采集/演出记录会平滑归属到新账号。"
+            >
+              <Select
+                showSearch
+                optionFilterProp="label"
+                placeholder="选择密钥归属账号"
+                options={ownerSelectOptions}
+              />
+            </Form.Item>
+          )}
           <Form.Item name="label" label="标签">
             <Input />
           </Form.Item>

@@ -30,6 +30,8 @@ import {
   WarningOutlined,
 } from '@ant-design/icons';
 import { crawlRunsApi, type CrawlRunItem } from '@/api/crawlRuns';
+import { systemApi } from '@/api/system';
+import { useAuthStore } from '@/stores/authStore';
 import { SOURCE_LABELS } from '@/utils/labels';
 import {
   computeDatePresetRange,
@@ -70,9 +72,12 @@ function formatDuration(seconds: number | null): string {
 
 export function CrawlRunsPage() {
   const queryClient = useQueryClient();
+  const currentUser = useAuthStore((s) => s.user);
+  const canViewAll = Boolean(currentUser?.canViewAllData ?? currentUser?.isSuperuser);
 
   const [keywordInput, setKeywordInput] = useState('');
   const [keyword, setKeyword] = useState('');
+  const [ownerUserId, setOwnerUserId] = useState<number | undefined>();
   const [licenseId, setLicenseId] = useState<number | undefined>();
   const [source, setSource] = useState<string | undefined>();
   const [status, setStatus] = useState<'succeeded' | 'partial' | 'failed' | undefined>();
@@ -82,13 +87,22 @@ export function CrawlRunsPage() {
   const [pageSize, setPageSize] = useState(20);
   const [detailRun, setDetailRun] = useState<CrawlRunItem | null>(null);
 
+  const userOptionsQuery = useQuery({
+    queryKey: ['system-user-options'],
+    queryFn: systemApi.listUserOptions,
+    enabled: canViewAll,
+  });
+
+  const effectiveOwnerId = canViewAll ? ownerUserId : undefined;
+
   const summaryQuery = useQuery({
-    queryKey: ['crawl-runs-summary'],
-    queryFn: crawlRunsApi.getSummary,
+    queryKey: ['crawl-runs-summary', effectiveOwnerId],
+    queryFn: () => crawlRunsApi.getSummary(effectiveOwnerId),
   });
 
   const listParams = useMemo(
     () => ({
+      owner_user_id: effectiveOwnerId,
       license_id: licenseId,
       source,
       status,
@@ -98,7 +112,7 @@ export function CrawlRunsPage() {
       page,
       pageSize,
     }),
-    [licenseId, source, status, keyword, dateFrom, dateTo, page, pageSize],
+    [effectiveOwnerId, licenseId, source, status, keyword, dateFrom, dateTo, page, pageSize],
   );
 
   const listQuery = useQuery({
@@ -147,6 +161,7 @@ export function CrawlRunsPage() {
   const handleReset = () => {
     setKeywordInput('');
     setKeyword('');
+    setOwnerUserId(undefined);
     setLicenseId(undefined);
     setSource(undefined);
     setStatus(undefined);
@@ -241,7 +256,7 @@ export function CrawlRunsPage() {
           <Input.Search
             size="small"
             allowClear
-            placeholder="搜索管理员、设备、城市或报错..."
+            placeholder={canViewAll ? '搜索账号、设备、城市或报错...' : '搜索设备、城市或报错...'}
             value={keywordInput}
             onChange={(e) => {
               const v = e.target.value;
@@ -257,6 +272,27 @@ export function CrawlRunsPage() {
             }}
             style={{ width: 230, maxWidth: '100%' }}
           />
+
+          {canViewAll && (
+            <Select
+              size="small"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="全部归属账号"
+              value={ownerUserId}
+              onChange={(v) => {
+                setOwnerUserId(v);
+                setLicenseId(undefined);
+                setPage(1);
+              }}
+              options={(userOptionsQuery.data || []).map((u) => ({
+                value: u.id,
+                label: u.realName ? `${u.username}（${u.realName}）` : u.username,
+              }))}
+              style={{ width: 170 }}
+            />
+          )}
 
           <Select
             size="small"
@@ -382,7 +418,7 @@ export function CrawlRunsPage() {
               ),
             },
             {
-              title: '关联管理员 / 设备',
+              title: '归属账号 / 设备',
               width: 172,
               render: (_: unknown, r: CrawlRunItem) => {
                 const adminText = formatLicenseAdmin(r.licenseAdmin);
@@ -399,7 +435,7 @@ export function CrawlRunsPage() {
                       </Tooltip>
                     ) : (
                       <Tag className="show-source-tag">
-                        {r.licenseId != null ? '未关联管理员' : '独立离线导入'}
+                        {r.licenseId != null ? '未关联账号' : '独立离线导入'}
                       </Tag>
                     )}
                     {deviceText && (
@@ -581,9 +617,9 @@ export function CrawlRunsPage() {
                   ? ` · ${PACE_LABELS[detailRun.paceProfile] || detailRun.paceProfile}`
                   : ''}
               </Descriptions.Item>
-              <Descriptions.Item label="关联管理员">
+              <Descriptions.Item label="归属账号">
                 {formatLicenseAdmin(detailRun.licenseAdmin) ||
-                  (detailRun.licenseId != null ? '未关联管理员' : '独立离线导入')}
+                  (detailRun.licenseId != null ? '未关联账号' : '独立离线导入')}
               </Descriptions.Item>
               <Descriptions.Item label="密钥掩码">
                 <span className="mono">{detailRun.keyMask || '-'}</span>

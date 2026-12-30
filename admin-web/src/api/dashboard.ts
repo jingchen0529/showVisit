@@ -1,6 +1,8 @@
 import { apiRequest } from './client';
 
 export interface DashboardOverview {
+  scope?: 'all' | 'user';
+  ownerUserId?: number | null;
   shows: {
     total: number;
     todayNew: number;
@@ -54,9 +56,10 @@ export interface DashboardOverview {
 }
 
 export const dashboardApi = {
-  getOverview: () =>
+  getOverview: (ownerUserId?: number) =>
     apiRequest<DashboardOverview>({
       url: '/dashboard/overview',
       method: 'GET',
+      params: ownerUserId != null ? { owner_user_id: ownerUserId } : undefined,
     }),
 };

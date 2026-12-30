@@ -3,6 +3,7 @@ import type { ShowLicenseAdmin } from './shows';
 
 export interface CrawlRunItem {
   id: number;
+  ownerUserId?: number | null;
   licenseId: number | null;
   licenseAdmin: ShowLicenseAdmin | null;
   keyMask: string;
@@ -50,6 +51,7 @@ export interface CrawlRunsSummary {
 }
 
 export interface CrawlRunsListParams {
+  owner_user_id?: number;
   license_id?: number;
   source?: string;
   status?: 'succeeded' | 'partial' | 'failed';
@@ -61,10 +63,11 @@ export interface CrawlRunsListParams {
 }
 
 export const crawlRunsApi = {
-  getSummary: () =>
+  getSummary: (ownerUserId?: number) =>
     apiRequest<CrawlRunsSummary>({
       url: '/crawl-runs/summary',
       method: 'GET',
+      params: ownerUserId != null ? { owner_user_id: ownerUserId } : undefined,
     }),
 
   list: (params: CrawlRunsListParams) =>

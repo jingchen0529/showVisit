@@ -90,11 +90,11 @@ def _query_from_body(body: ClientClearPreviewRequest) -> ShowQuery:
 @router.post("/ingest/raw")
 def client_ingest_raw(
     body: IngestRawRequest,
-    _ctx: ClientLicenseContext = Depends(get_current_client_license),
+    ctx: ClientLicenseContext = Depends(get_current_client_license),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     items = [RawShowItem.model_validate(x) for x in body.items]
-    return show_service.ingest_raw_items(db, items)
+    return show_service.ingest_raw_items(db, items, owner_user_id=ctx.owner_user_id)
 
 
 @router.post("/ingest/shows")
@@ -104,7 +104,9 @@ def client_ingest_shows(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     shows = [Show.model_validate(x) for x in body.shows]
-    return show_service.ingest_shows(db, shows, license_id=ctx.license.id)
+    return show_service.ingest_shows(
+        db, shows, owner_user_id=ctx.owner_user_id, license_id=ctx.license.id
+    )
 
 
 @router.post("/ingest/checkpoint")
@@ -116,7 +118,11 @@ def client_ingest_checkpoint(
     raw_items = [RawShowItem.model_validate(x) for x in body.raw_items]
     shows = [Show.model_validate(x) for x in body.shows]
     return show_service.ingest_checkpoint(
-        db, raw_items, shows, license_id=ctx.license.id
+        db,
+        raw_items,
+        shows,
+        owner_user_id=ctx.owner_user_id,
+        license_id=ctx.license.id,
     )
 
 
@@ -129,6 +135,7 @@ def client_ingest_run(
     run_id = show_service.record_crawl_run(
         db,
         body.payload,
+        owner_user_id=ctx.owner_user_id,
         license_id=ctx.license.id,
         device_fingerprint=ctx.device_fingerprint,
     )
@@ -145,31 +152,37 @@ def client_ingest_migration_batch(
     # v1.0.37 没有任务号，每次请求保留一条独立批次，仍使用同一套审核与回滚。
     batch = body.model_dump()
     return migration_jobs.apply_batch(
-        db, uuid4().hex, 1, {k: len(v) for k, v in batch.items()}, batch, origin="legacy",
+        db,
+        uuid4().hex,
+        1,
+        {k: len(v) for k, v in batch.items()},
+        batch,
+        origin="legacy",
+        owner_user_id=ctx.owner_user_id,
         license_id=ctx.license.id,
         device_fingerprint=ctx.device_fingerprint,
     )
 
 
 # ---------------------------------------------------------------------------
-# 2. 云端共享演出查询、统计、编辑、导出与安全清除
+# 2. 云端按账号隔离的演出查询、统计、编辑、导出与安全清除
 # ---------------------------------------------------------------------------
 
 
 @router.get("/shows/stats")
 def client_show_stats(
-    _ctx: ClientLicenseContext = Depends(get_current_client_license),
+    ctx: ClientLicenseContext = Depends(get_current_client_license),
     db: Session = Depends(get_db),
 ) -> dict[str, int]:
-    return show_service.stats(db)
+    return show_service.stats(db, owner_user_id=ctx.owner_user_id)
 
 
 @router.get("/shows/facets")
 def client_show_facets(
-    _ctx: ClientLicenseContext = Depends(get_current_client_license),
+    ctx: ClientLicenseContext = Depends(get_current_client_license),
     db: Session = Depends(get_db),
 ) -> dict[str, list[str]]:
-    return show_service.facets(db)
+    return show_service.facets(db, owner_user_id=ctx.owner_user_id)
 
 
 @router.get("/shows/export")
@@ -189,7 +202,7 @@ def client_export_shows(
     detail_pending: bool | None = Query(default=None),
     dedupe: bool = Query(default=True),
     ids: list[str] | None = Query(default=None),
-    _ctx: ClientLicenseContext = Depends(get_current_client_license),
+    ctx: ClientLicenseContext = Depends(get_current_client_license),
     db: Session = Depends(get_db),
 ) -> Response:
     q = ShowQuery(
@@ -207,7 +220,9 @@ def client_export_shows(
         detail_pending=detail_pending,
         dedupe=dedupe,
     )
-    items = show_service.iter_for_export(db, q, ids=ids)
+    items = show_service.iter_for_export(
+        db, q, ids=ids, owner_user_id=ctx.owner_user_id
+    )
     content, media_type, filename = show_service.render_export(items, format)
     encoded = quote(filename)
     return Response(
@@ -224,11 +239,15 @@ def client_export_shows(
 @router.post("/shows/clear/preview")
 def client_clear_preview(
     body: ClientClearPreviewRequest,
-    _ctx: ClientLicenseContext = Depends(get_current_client_license),
+    ctx: ClientLicenseContext = Depends(get_current_client_license),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     preview = show_service.preview_clear(
-        db, _query_from_body(body), scope=body.scope, ids=body.ids
+        db,
+        _query_from_body(body),
+        scope=body.scope,
+        ids=body.ids,
+        owner_user_id=ctx.owner_user_id,
     )
     return {"scope": body.scope, **preview}
 
@@ -236,17 +255,21 @@ def client_clear_preview(
 @router.post("/shows/clear")
 def client_clear_shows(
     body: ClientClearRequest,
-    _ctx: ClientLicenseContext = Depends(get_current_client_license),
+    ctx: ClientLicenseContext = Depends(get_current_client_license),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     if not body.confirm:
         raise HTTPException(status_code=400, detail="请确认清除操作（confirm=true）")
     if body.scope == "all":
-        deleted = show_service.clear_all_data(db)
+        deleted = show_service.clear_all_data(db, owner_user_id=ctx.owner_user_id)
     elif body.scope == "selected":
-        deleted = show_service.delete_shows(db, ShowQuery(), ids=body.ids)
+        deleted = show_service.delete_shows(
+            db, ShowQuery(), ids=body.ids, owner_user_id=ctx.owner_user_id
+        )
     else:
-        deleted = show_service.delete_shows(db, _query_from_body(body))
+        deleted = show_service.delete_shows(
+            db, _query_from_body(body), owner_user_id=ctx.owner_user_id
+        )
     return {"scope": body.scope, "deleted": deleted}
 
 
@@ -269,7 +292,7 @@ def client_list_shows(
     desc: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=5000),
     offset: int = Query(default=0, ge=0),
-    _ctx: ClientLicenseContext = Depends(get_current_client_license),
+    ctx: ClientLicenseContext = Depends(get_current_client_license),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     q = ShowQuery(
@@ -289,18 +312,27 @@ def client_list_shows(
         limit=limit,
         offset=offset,
     )
-    total = show_service.count_shows(db, q)
-    items = show_service.list_shows(db, q, sort_by=sort_by, descending=desc)
+    total = show_service.count_shows(db, q, owner_user_id=ctx.owner_user_id)
+    items = show_service.list_shows(
+        db,
+        q,
+        sort_by=sort_by,
+        descending=desc,
+        owner_user_id=ctx.owner_user_id,
+        canonical_id=True,
+    )
     return {"total": total, "limit": limit, "offset": offset, "items": items}
 
 
 @router.get("/shows/{show_id:path}")
 def client_get_show(
     show_id: str,
-    _ctx: ClientLicenseContext = Depends(get_current_client_license),
+    ctx: ClientLicenseContext = Depends(get_current_client_license),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    item = show_service.get_show(db, show_id)
+    item = show_service.get_show(
+        db, show_id, owner_user_id=ctx.owner_user_id, canonical_id=True
+    )
     if item is None:
         raise HTTPException(status_code=404, detail="演出记录不存在")
     return item
@@ -310,11 +342,13 @@ def client_get_show(
 def client_update_show(
     show_id: str,
     patch: dict[str, Any],
-    _ctx: ClientLicenseContext = Depends(get_current_client_license),
+    ctx: ClientLicenseContext = Depends(get_current_client_license),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     try:
-        updated = show_service.update_show(db, show_id, patch)
+        updated = show_service.update_show(
+            db, show_id, patch, owner_user_id=ctx.owner_user_id, canonical_id=True
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if updated is None:

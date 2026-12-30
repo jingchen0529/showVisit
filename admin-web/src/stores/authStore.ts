@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { authApi, type AdminUserInfo, type BackendMenuRoute } from '@/api/auth';
 import { clearAuthTokens, getAccessToken, setAuthTokens } from '@/api/client';
+import { queryClient } from '@/api/queryClient';
 
 export interface FlatMenuItem {
   name: string;
@@ -66,6 +67,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   login: async (username, password) => {
     set({ loading: true });
     try {
+      queryClient.clear();
       const res = await authApi.login({ username, password });
       setAuthTokens(res.accessToken, res.refreshToken);
       await get().refreshContext();
@@ -135,6 +137,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       // ignore network error on logout
     } finally {
       clearAuthTokens();
+      queryClient.clear();
       set({
         initialized: true,
         user: null,

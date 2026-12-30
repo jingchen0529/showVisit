@@ -63,7 +63,9 @@ export function ShowDetailDrawer({ show, onClose, onPreviewImage }: ShowDetailDr
       ? String(show.sessions.length)
       : extraStr(show, 'session_count') || '1'
     : '0';
-  const linkedAdmin = show ? formatLicenseAdmin(show.last_license_admin) : '';
+  const linkedAdmin = show
+    ? formatLicenseAdmin(show.owner_admin || show.last_license_admin)
+    : '';
 
   return (
     <Drawer
@@ -383,8 +385,8 @@ export function ShowDetailDrawer({ show, onClose, onPreviewImage }: ShowDetailDr
                   {formatUtcToLocal(show.last_confirmed_at || show.crawled_at) || '-'}
                 </span>
               </Descriptions.Item>
-              <Descriptions.Item label="关联管理员" span={2}>
-                {linkedAdmin || '未关联管理员'}
+              <Descriptions.Item label="归属账号" span={2}>
+                {linkedAdmin || '未分配账号'}
               </Descriptions.Item>
             </Descriptions>
           </div>

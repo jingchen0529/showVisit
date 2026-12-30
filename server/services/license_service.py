@@ -13,11 +13,20 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.clock import utc_now
-from server.models import LicenseEvent, LicenseKey
+from server.models import (
+    AdminUser,
+    CloudCrawlRun,
+    CloudRawItem,
+    CloudShow,
+    LicenseEvent,
+    LicenseKey,
+    MigrationChange,
+    MigrationJob,
+)
 from server.security import (
     create_client_license_token,
     generate_license_key,
@@ -26,6 +35,7 @@ from server.security import (
     normalize_license_key,
 )
 from server.services import release_service
+from server.services.show_service import canonical_show_id, scoped_show_key
 
 
 def to_naive_utc(value: datetime | str | None) -> datetime | None:
@@ -56,7 +66,22 @@ def effective_status(lic: LicenseKey, now: datetime | None = None) -> str:
     return lic.status
 
 
-def serialize_license(lic: LicenseKey, now: datetime | None = None) -> dict[str, Any]:
+def _format_owner_admin(user: AdminUser | None) -> dict[str, Any] | None:
+    if user is None:
+        return None
+    return {
+        "id": user.id,
+        "username": user.username,
+        "realName": user.real_name,
+    }
+
+
+def serialize_license(
+    lic: LicenseKey,
+    now: datetime | None = None,
+    *,
+    owner_admin: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     now = now or utc_now()
     return {
         "id": lic.id,
@@ -75,11 +100,31 @@ def serialize_license(lic: LicenseKey, now: datetime | None = None) -> dict[str,
         "lastIp": lic.last_ip,
         "revokedAt": lic.revoked_at.isoformat() if lic.revoked_at else None,
         "revokeReason": lic.revoke_reason,
+        "ownerUserId": lic.owner_user_id,
+        "ownerAdmin": owner_admin,
         "createdBy": lic.created_by,
         "createdAt": lic.created_at.isoformat(),
         "updatedAt": lic.updated_at.isoformat(),
         "unbindable": False,
     }
+
+
+def _load_owner_map(db: Session, owner_ids: set[int]) -> dict[int, dict[str, Any]]:
+    if not owner_ids:
+        return {}
+    rows = db.execute(
+        select(AdminUser).where(AdminUser.id.in_(owner_ids))
+    ).scalars().all()
+    return {u.id: _format_owner_admin(u) for u in rows if _format_owner_admin(u)}
+
+
+def serialize_license_with_owner(
+    db: Session, lic: LicenseKey, now: datetime | None = None
+) -> dict[str, Any]:
+    owner_admin = None
+    if lic.owner_user_id is not None:
+        owner_admin = _format_owner_admin(db.get(AdminUser, lic.owner_user_id))
+    return serialize_license(lic, now, owner_admin=owner_admin)
 
 
 def batch_create_licenses(
@@ -90,9 +135,18 @@ def batch_create_licenses(
     remark: str = "",
     expires_at: datetime | str | None = None,
     created_by: int | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     if count < 1 or count > 200:
         raise HTTPException(status_code=400, detail="单次批量签发数量需在 1 ~ 200 之间")
+    target_owner_id = owner_user_id if owner_user_id is not None else created_by
+    owner_user: AdminUser | None = None
+    if target_owner_id is not None:
+        owner_user = db.get(AdminUser, target_owner_id)
+        if owner_user is None:
+            raise HTTPException(status_code=400, detail="指定的归属账号不存在")
+    owner_admin = _format_owner_admin(owner_user)
+
     exp = to_naive_utc(expires_at)
     results: list[dict[str, Any]] = []
     for idx in range(count):
@@ -117,11 +171,12 @@ def batch_create_licenses(
             remark=remark.strip(),
             status="unused",
             expires_at=exp,
+            owner_user_id=target_owner_id,
             created_by=created_by,
         )
         db.add(lic)
         db.flush()
-        item = serialize_license(lic)
+        item = serialize_license(lic, owner_admin=owner_admin)
         item["plaintextKey"] = raw_key
         results.append(item)
     return results
@@ -132,12 +187,21 @@ def list_licenses(
     *,
     keyword: str | None = None,
     status: str | None = None,
+    owner_user_id: int | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> dict[str, Any]:
     now = utc_now()
-    stmt = select(LicenseKey)
-    count_stmt = select(func.count(LicenseKey.id))
+    stmt = select(LicenseKey).outerjoin(AdminUser, AdminUser.id == LicenseKey.owner_user_id)
+    count_stmt = (
+        select(func.count(LicenseKey.id))
+        .select_from(LicenseKey)
+        .outerjoin(AdminUser, AdminUser.id == LicenseKey.owner_user_id)
+    )
+    if owner_user_id is not None:
+        stmt = stmt.where(LicenseKey.owner_user_id == owner_user_id)
+        count_stmt = count_stmt.where(LicenseKey.owner_user_id == owner_user_id)
+
     if keyword and keyword.strip():
         kw = f"%{keyword.strip()}%"
         cond = or_(
@@ -147,6 +211,8 @@ def list_licenses(
             LicenseKey.bound_device_name.ilike(kw),
             LicenseKey.bound_device_fingerprint.ilike(kw),
             LicenseKey.last_ip.ilike(kw),
+            AdminUser.username.ilike(kw),
+            AdminUser.real_name.ilike(kw),
         )
         stmt = stmt.where(cond)
         count_stmt = count_stmt.where(cond)
@@ -175,8 +241,20 @@ def list_licenses(
         .scalars()
         .all()
     )
+    owner_map = _load_owner_map(
+        db, {r.owner_user_id for r in rows if r.owner_user_id is not None}
+    )
     return {
-        "items": [serialize_license(r, now) for r in rows],
+        "items": [
+            serialize_license(
+                r,
+                now,
+                owner_admin=(
+                    owner_map.get(r.owner_user_id) if r.owner_user_id is not None else None
+                ),
+            )
+            for r in rows
+        ],
         "total": total,
         "page": page,
         "pageSize": page_size,
@@ -491,6 +569,132 @@ def set_license_enabled(
     return lic
 
 
+def _transfer_license_ownership(
+    db: Session,
+    lic: LicenseKey,
+    *,
+    old_owner: int | None,
+    new_owner: int | None,
+) -> None:
+    """将密钥及其历史采集/迁移记录平滑迁移到新归属账号（遇到目标账号已有同场演出时保留目标账号原记录）。"""
+    lic.owner_user_id = new_owner
+    db.execute(
+        update(CloudCrawlRun)
+        .where(CloudCrawlRun.license_id == lic.id)
+        .values(owner_user_id=new_owner)
+    )
+    db.execute(
+        update(MigrationJob)
+        .where(MigrationJob.license_id == lic.id)
+        .values(owner_user_id=new_owner)
+    )
+
+    if old_owner == new_owner:
+        return
+
+    owner_clause = (
+        CloudShow.owner_user_id.is_(None)
+        if old_owner is None
+        else CloudShow.owner_user_id == old_owner
+    )
+    show_rows = (
+        db.execute(
+            select(CloudShow).where(
+                CloudShow.last_license_id == lic.id,
+                owner_clause,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not show_rows:
+        return
+
+    moved_pairs: set[tuple[str, str]] = set()
+    id_renames: list[tuple[str, str]] = []
+    for row in show_rows:
+        canonical = canonical_show_id(row)
+        new_id = scoped_show_key(new_owner, canonical)
+        if new_id == row.id:
+            row.owner_user_id = new_owner
+            row.show_id = canonical
+            moved_pairs.add((row.source, row.source_id))
+            continue
+        if db.get(CloudShow, new_id) is not None:
+            continue
+        old_id = row.id
+        db.execute(
+            update(CloudShow)
+            .where(CloudShow.id == old_id)
+            .values(id=new_id, owner_user_id=new_owner, show_id=canonical)
+        )
+        id_renames.append((old_id, new_id))
+        moved_pairs.add((row.source, row.source_id))
+
+    if id_renames:
+        db.flush()
+        for old_id, new_id in id_renames:
+            db.execute(
+                update(MigrationChange)
+                .where(
+                    MigrationChange.entity == "shows",
+                    MigrationChange.record_id == old_id,
+                )
+                .values(record_id=new_id)
+            )
+        db.expire_all()
+
+    raw_old_clause = (
+        CloudRawItem.owner_user_id.is_(None)
+        if old_owner is None
+        else CloudRawItem.owner_user_id == old_owner
+    )
+    raw_new_clause = (
+        CloudRawItem.owner_user_id.is_(None)
+        if new_owner is None
+        else CloudRawItem.owner_user_id == new_owner
+    )
+    for source, source_id in moved_pairs:
+        target_exists = db.execute(
+            select(CloudRawItem.id).where(
+                raw_new_clause,
+                CloudRawItem.source == source,
+                CloudRawItem.source_id == source_id,
+            )
+        ).first()
+        if target_exists is not None:
+            continue
+        old_raw = db.execute(
+            select(CloudRawItem).where(
+                raw_old_clause,
+                CloudRawItem.source == source,
+                CloudRawItem.source_id == source_id,
+            )
+        ).scalar_one_or_none()
+        if old_raw is None:
+            continue
+        remaining_old = db.execute(
+            select(CloudShow.id).where(
+                owner_clause,
+                CloudShow.source == source,
+                CloudShow.source_id == source_id,
+            ).limit(1)
+        ).first()
+        if remaining_old is None:
+            old_raw.owner_user_id = new_owner
+        else:
+            db.add(
+                CloudRawItem(
+                    owner_user_id=new_owner,
+                    source=old_raw.source,
+                    source_id=old_raw.source_id,
+                    title=old_raw.title,
+                    payload=dict(old_raw.payload or {}),
+                    crawled_at=old_raw.crawled_at,
+                )
+            )
+
+
 def update_license_meta(
     db: Session,
     *,
@@ -499,8 +703,10 @@ def update_license_meta(
     remark: str | None = None,
     expires_at: datetime | str | None = None,
     update_expires_at: bool = False,
+    owner_user_id: int | None = None,
+    update_owner: bool = False,
 ) -> LicenseKey:
-    """仅允许修改标签、备注与到期时间；不可修改设备绑定。"""
+    """仅允许修改标签、备注、到期时间与归属账号；不可修改设备绑定。"""
     lic = db.get(LicenseKey, license_id)
     if lic is None:
         raise HTTPException(status_code=404, detail="密钥不存在")
@@ -510,6 +716,18 @@ def update_license_meta(
         lic.remark = remark.strip()
     if update_expires_at:
         lic.expires_at = to_naive_utc(expires_at)
+    if update_owner:
+        if owner_user_id is None:
+            raise HTTPException(status_code=400, detail="必须指定有效的归属账号")
+        if db.get(AdminUser, owner_user_id) is None:
+            raise HTTPException(status_code=400, detail="指定的归属账号不存在")
+        old_owner = lic.owner_user_id
+        if old_owner != owner_user_id:
+            db.flush()
+            _transfer_license_ownership(
+                db, lic, old_owner=old_owner, new_owner=owner_user_id
+            )
+            lic = db.get(LicenseKey, license_id) or lic
     return lic
 
 

@@ -1,18 +1,9 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { App as AntdApp, ConfigProvider, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
+import { queryClient } from '@/api/queryClient';
 import { AppRouter } from '@/router/AppRouter';
 import { useUiStore } from '@/stores/uiStore';
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: 1,
-      refetchOnWindowFocus: false,
-      staleTime: 15_000,
-    },
-  },
-});
 
 export function App() {
   const themeMode = useUiStore((s) => s.themeMode);
@@ -21,6 +12,7 @@ export function App() {
     <QueryClientProvider client={queryClient}>
       <ConfigProvider
         locale={zhCN}
+        modal={{ centered: true }}
         theme={{
           cssVar: { key: 'daxi' },
           algorithm:

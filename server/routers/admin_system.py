@@ -135,6 +135,34 @@ class ResetPasswordRequest(BaseModel):
     password: str = Field(..., min_length=6, max_length=128)
 
 
+@router.get("/users/options")
+def list_user_options(
+    principal: AdminPrincipal = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """账号归属下拉选项：超级管理员可查看全部账号，普通账号仅返回本人。"""
+    if principal.can_view_all_data:
+        rows = (
+            db.execute(select(AdminUser).order_by(AdminUser.id.asc()))
+            .scalars()
+            .all()
+        )
+    else:
+        rows = [principal.user]
+    return vben_ok(
+        [
+            {
+                "id": u.id,
+                "username": u.username,
+                "realName": u.real_name,
+                "status": u.status,
+                "isSuperuser": u.is_superuser,
+            }
+            for u in rows
+        ]
+    )
+
+
 @router.get("/users")
 def list_admin_users(
     keyword: str | None = Query(default=None),
@@ -771,11 +799,14 @@ def list_audit_logs(
     targetType: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     pageSize: int = Query(default=20, ge=1, le=200),
-    _principal: AdminPrincipal = Depends(require_permission("system:audit:list")),
+    principal: AdminPrincipal = Depends(require_permission("system:audit:list")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     stmt = select(AdminAuditLog)
     count_stmt = select(func.count(AdminAuditLog.id))
+    if not principal.can_view_all_data:
+        stmt = stmt.where(AdminAuditLog.admin_id == principal.user.id)
+        count_stmt = count_stmt.where(AdminAuditLog.admin_id == principal.user.id)
     if username and username.strip():
         cond = AdminAuditLog.username.ilike(f"%{username.strip()}%")
         stmt = stmt.where(cond)

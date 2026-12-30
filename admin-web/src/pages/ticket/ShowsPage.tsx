@@ -42,7 +42,9 @@ import {
   UploadOutlined,
 } from '@ant-design/icons';
 import { showsApi, type ClearPreviewResult, type ShowRecord } from '@/api/shows';
+import { systemApi } from '@/api/system';
 import { Permission } from '@/components/Permission';
+import { useAuthStore } from '@/stores/authStore';
 import { MigrationManager } from './MigrationManager';
 import { ShowColumnConfigDrawer } from './ShowColumnConfigDrawer';
 import { ShowDetailDrawer } from './ShowDetailDrawer';
@@ -108,12 +110,19 @@ function PosterThumb({
   );
 }
 
+function showRecordKey(row: ShowRecord): string {
+  return row.record_id || row.id;
+}
+
 export function ShowsPage() {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
+  const currentUser = useAuthStore((s) => s.user);
+  const canViewAll = Boolean(currentUser?.canViewAllData ?? currentUser?.isSuperuser);
 
   const [keywordInput, setKeywordInput] = useState('');
   const [keyword, setKeyword] = useState('');
+  const [ownerUserId, setOwnerUserId] = useState<number | undefined>();
   const [source, setSource] = useState<string | undefined>();
   const [city, setCity] = useState<string | undefined>();
   const [category, setCategory] = useState<string | undefined>();
@@ -156,6 +165,7 @@ export function ShowsPage() {
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [importLicense, setImportLicense] = useState<number | null>(null);
+  const [importOwnerUserId, setImportOwnerUserId] = useState<number | null>(null);
   const [importing, setImporting] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
   const [clearScope, setClearScope] = useState<'selected' | 'filtered' | 'all'>('filtered');
@@ -163,8 +173,26 @@ export function ShowsPage() {
   const [clearing, setClearing] = useState(false);
   const [exporting, setExporting] = useState(false);
 
+  const userOptionsQuery = useQuery({
+    queryKey: ['system-user-options'],
+    queryFn: systemApi.listUserOptions,
+    enabled: canViewAll,
+  });
+
+  const ownerSelectOptions = useMemo(
+    () =>
+      (userOptionsQuery.data || []).map((u) => ({
+        value: u.id,
+        label: u.realName ? `${u.username}（${u.realName}）` : u.username,
+      })),
+    [userOptionsQuery.data],
+  );
+
+  const effectiveOwnerId = canViewAll ? ownerUserId : undefined;
+
   const filterParams = useMemo(
     () => ({
+      owner_user_id: effectiveOwnerId,
       source,
       city,
       category,
@@ -178,6 +206,7 @@ export function ShowsPage() {
       dedupe,
     }),
     [
+      effectiveOwnerId,
       source,
       city,
       category,
@@ -193,8 +222,8 @@ export function ShowsPage() {
   );
 
   const facetsQuery = useQuery({
-    queryKey: ['shows-facets'],
-    queryFn: showsApi.getFacets,
+    queryKey: ['shows-facets', effectiveOwnerId],
+    queryFn: () => showsApi.getFacets(effectiveOwnerId),
   });
 
   const listQuery = useQuery({
@@ -317,6 +346,7 @@ export function ShowsPage() {
   const handleResetFilters = () => {
     setKeywordInput('');
     setKeyword('');
+    setOwnerUserId(undefined);
     setSource(undefined);
     setCity(undefined);
     setCategory(undefined);
@@ -417,14 +447,16 @@ export function ShowsPage() {
 
   const handleConfirmSingleDelete = async () => {
     if (!deleteTarget) return;
+    const targetKey = showRecordKey(deleteTarget);
     setDeletingSingle(true);
     try {
       await showsApi.clear({
+        owner_user_id: effectiveOwnerId,
         scope: 'selected',
-        ids: [deleteTarget.id],
+        ids: [targetKey],
       });
       message.success('已删除该条演出记录');
-      setSelectedRowKeys((prev) => prev.filter((k) => String(k) !== deleteTarget.id));
+      setSelectedRowKeys((prev) => prev.filter((k) => String(k) !== targetKey));
       setDeleteTarget(null);
       refresh();
     } catch (err) {
@@ -436,7 +468,7 @@ export function ShowsPage() {
 
   const openDetail = async (row: ShowRecord) => {
     try {
-      const full = await showsApi.getDetail(row.id);
+      const full = await showsApi.getDetail(showRecordKey(row));
       setDetailShow(full);
     } catch {
       setDetailShow(row);
@@ -445,7 +477,7 @@ export function ShowsPage() {
 
   const openEdit = async (row: ShowRecord) => {
     try {
-      const full = await showsApi.getDetail(row.id);
+      const full = await showsApi.getDetail(showRecordKey(row));
       setEditingShow(full);
     } catch {
       setEditingShow(row);
@@ -510,8 +542,8 @@ export function ShowsPage() {
           title: col.title,
           width: col.width,
           render: (_: unknown, r: ShowRecord) => {
-            const label = formatLicenseAdmin(r.last_license_admin);
-            if (!label) return <span className="show-muted-dash">未关联管理员</span>;
+            const label = formatLicenseAdmin(r.owner_admin || r.last_license_admin);
+            if (!label) return <span className="show-muted-dash">未分配账号</span>;
             return (
               <Tooltip title={label}>
                 <Tag color="purple" className="show-source-tag">
@@ -860,6 +892,23 @@ export function ShowsPage() {
             style={{ width: 204, maxWidth: '100%' }}
           />
 
+          {canViewAll && (
+            <Select
+              size="small"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="全部归属账号"
+              value={ownerUserId}
+              onChange={(v) => {
+                setOwnerUserId(v);
+                resetPageAndSelection();
+              }}
+              options={ownerSelectOptions}
+              style={{ width: 164 }}
+            />
+          )}
+
           <Select
             size="small"
             allowClear
@@ -954,9 +1003,11 @@ export function ShowsPage() {
             <Permission code="ticket:show:edit">
               <MigrationManager
                 size="small"
+                ownerUserId={effectiveOwnerId}
                 refresh={refresh}
                 retry={(license) => {
                   setImportLicense(license);
+                  setImportOwnerUserId(effectiveOwnerId ?? null);
                   setImportOpen(true);
                 }}
               />
@@ -965,6 +1016,7 @@ export function ShowsPage() {
                 icon={<UploadOutlined />}
                 onClick={() => {
                   setImportLicense(null);
+                  setImportOwnerUserId(effectiveOwnerId ?? null);
                   setImportOpen(true);
                 }}
               >
@@ -988,7 +1040,7 @@ export function ShowsPage() {
       <Card className="page-card show-table-card">
         <Table<ShowRecord>
           className="shows-desktop-table"
-          rowKey="id"
+          rowKey={showRecordKey}
           size="small"
           loading={listQuery.isLoading || listQuery.isFetching}
           dataSource={listQuery.data?.items || []}
@@ -996,7 +1048,7 @@ export function ShowsPage() {
           tableLayout="fixed"
           scroll={{ x: totalScrollX }}
           rowClassName={(record, idx) => {
-            const selected = selectedRowKeys.includes(record.id);
+            const selected = selectedRowKeys.includes(showRecordKey(record));
             if (selected) return 'show-row-selected';
             return idx % 2 === 1 ? 'show-row-stripe' : '';
           }}
@@ -1080,7 +1132,7 @@ export function ShowsPage() {
               referrerPolicy="no-referrer"
               style={{
                 maxWidth: '100%',
-                maxHeight: '72vh',
+                maxHeight: 'min(72vh, calc(100dvh - 148px))',
                 borderRadius: 8,
                 objectFit: 'contain',
               }}
@@ -1101,7 +1153,7 @@ export function ShowsPage() {
           <Text>您即将彻底删除演出项目：</Text>
           {deleteTarget && <Alert type="error" showIcon title={deleteTarget.title} />}
           <Text type="secondary" style={{ fontSize: 12.5 }}>
-            此删除操作不可撤销，删除后该记录将从云端共享库中移除。
+            此删除操作不可撤销，删除后该记录将从该账号的云端数据中移除。
           </Text>
         </Space>
       </Modal>
@@ -1116,18 +1168,31 @@ export function ShowsPage() {
           type="info"
           showIcon
           style={{ marginBottom: 14 }}
-          title="历史演出将合并到共享库"
-          description="此处上传整个文件。请先关闭旧客户端，确认客户已授权并保留备份。系统按场次合并，人工修订也会共享，采集记录按客户保存。单文件上限 200 MB。"
+          title="历史演出将导入对应账号的独立空间"
+          description="此处上传整个文件。请先关闭旧客户端并保留备份。指定授权编号时归属到该密钥所属账号；留空时归属到下方选定账号（普通账号默认归属本人）。单文件上限 200 MB。"
         />
         <InputNumber
           value={importLicense}
           min={1}
           precision={0}
           disabled={importing}
-          style={{ width: '100%', marginBottom: 14 }}
+          style={{ width: '100%', marginBottom: canViewAll ? 10 : 14 }}
           onChange={setImportLicense}
-          placeholder="客户授权编号（非密钥），留空将按独立离线库保存"
+          placeholder="客户授权编号（非密钥，可选）"
         />
+        {canViewAll && (
+          <Select
+            allowClear
+            showSearch
+            optionFilterProp="label"
+            disabled={importing || importLicense != null}
+            value={importOwnerUserId ?? undefined}
+            onChange={(v) => setImportOwnerUserId(v ?? null)}
+            options={ownerSelectOptions}
+            style={{ width: '100%', marginBottom: 14 }}
+            placeholder="未填授权编号时指定归属账号（默认当前管理员）"
+          />
+        )}
         <Upload.Dragger
           accept=".sqlite3,.db,.sqlite"
           multiple={false}
@@ -1136,7 +1201,11 @@ export function ShowsPage() {
           customRequest={async (opts) => {
             setImporting(true);
             try {
-              const res = await showsApi.importSqlite(opts.file as File, importLicense);
+              const res = await showsApi.importSqlite(
+                opts.file as File,
+                importLicense,
+                canViewAll && importLicense == null ? importOwnerUserId : null,
+              );
               void queryClient.invalidateQueries({ queryKey: ['migrations'] });
               const s = res.data.summary;
               if (s.shows_invalid || s.raw_invalid || s.runs_invalid || s.conflicts) {
@@ -1181,7 +1250,14 @@ export function ShowsPage() {
                 disabled: selectedRowKeys.length === 0,
               },
               { label: '当前筛选结果', value: 'filtered' },
-              { label: '全部云端演出库', value: 'all' },
+              {
+                label: canViewAll
+                  ? effectiveOwnerId != null
+                    ? '该账号全部演出库'
+                    : '全部账号演出库'
+                  : '我的全部演出库',
+                value: 'all',
+              },
             ]}
           />
 

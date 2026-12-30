@@ -24,13 +24,27 @@ from app.services.migration_records import (
     merge_summary,
     migration_payload,
 )
-from server.models import CloudCrawlRun, CloudShow
+from server.models import CloudCrawlRun, CloudShow, LicenseKey
 from server.services.show_service import (
     _apply_raw,
+    _exact_owner_clause,
     _extract_index_fields,
     _prepare_raw,
     _strip_timestamps,
+    scoped_show_key,
 )
+
+
+def _resolve_owner_id(
+    db: Session, owner_user_id: int | None, license_id: int | None
+) -> int | None:
+    if owner_user_id is not None:
+        return owner_user_id
+    if license_id is not None:
+        lic = db.get(LicenseKey, license_id)
+        if lic is not None:
+            return lic.owner_user_id if lic.owner_user_id is not None else lic.created_by
+    return None
 
 
 def _earlier_iso(a: str | None, b: str | None) -> str | None:
@@ -82,6 +96,7 @@ def ingest_migration_batch(
     raw_records: list[dict[str, Any]] | None = None,
     show_records: list[dict[str, Any]] | None = None,
     crawl_runs: list[dict[str, Any]] | None = None,
+    owner_user_id: int | None = None,
     license_id: int | None = None,
     device_fingerprint: str = "",
     issues: list[dict[str, Any]] | None = None,
@@ -89,7 +104,8 @@ def ingest_migration_batch(
     references: set[tuple[str, str]] | None = None,
     commit: bool = True,
 ) -> dict[str, int]:
-    """将一批历史数据按防劣化规则与时间合并策略安全写入云端库。"""
+    """将一批历史数据按防劣化规则与时间合并策略安全写入对应账号的云端空间。"""
+    resolved_owner_id = _resolve_owner_id(db, owner_user_id, license_id)
     summary = empty_migration_summary()
     raw_records = raw_records or []
     show_records = show_records or []
@@ -123,7 +139,9 @@ def ingest_migration_batch(
     if parsed_raw:
         # 同批同项目有多份快照时也按采集时间比较，不能依赖旧库行号。
         parsed_raw.sort(key=lambda item: item.crawled_at)
-        unique_raw, existing_raw, protected_raw = _prepare_raw(db, parsed_raw, lock_rows=True)
+        unique_raw, existing_raw, protected_raw = _prepare_raw(
+            db, parsed_raw, owner_user_id=resolved_owner_id, lock_rows=True
+        )
         for item in unique_raw:
             key = (item.source.value, item.source_id)
             old = existing_raw.get(key)
@@ -131,7 +149,9 @@ def ingest_migration_batch(
                 references.add(("raw_items", str(old.id)))
             if old and not _is_newer(item.crawled_at.isoformat(), old.crawled_at):
                 protected_raw.add(key)
-        summary["raw_written"] = _apply_raw(db, unique_raw, existing_raw, protected_raw)
+        summary["raw_written"] = _apply_raw(
+            db, unique_raw, existing_raw, protected_raw, owner_user_id=resolved_owner_id
+        )
         summary["raw_protected"] = len(parsed_raw) - summary["raw_written"]
 
     # 2. shows（按场次拆分 + 保留首采 min(crawled_at) & 最近确认 max(last_confirmed_at) + 防劣化）
@@ -190,7 +210,10 @@ def ingest_migration_batch(
             rows = (
                 db.execute(
                     select(CloudShow)
-                    .where(tuple_(CloudShow.source, CloudShow.source_id).in_(chunk))
+                    .where(
+                        _exact_owner_clause(CloudShow.owner_user_id, resolved_owner_id),
+                        tuple_(CloudShow.source, CloudShow.source_id).in_(chunk),
+                    )
                     .order_by(CloudShow.id.asc())
                     .with_for_update()
                 )
@@ -202,7 +225,10 @@ def ingest_migration_batch(
                 existing_by_key.setdefault((row.source, row.source_id), []).append(row)
 
         id_only = [
-            s.id for s, _, _ in expanded if not s.source_id and s.id not in existing_by_id
+            scoped_show_key(resolved_owner_id, s.id)
+            for s, _, _ in expanded
+            if not s.source_id
+            and scoped_show_key(resolved_owner_id, s.id) not in existing_by_id
         ]
         if id_only:
             rows = (
@@ -239,9 +265,10 @@ def ingest_migration_batch(
         replacement_times: dict[tuple[str, str], str | None] = {}
         for s, eff_crawled, eff_confirmed in expanded:
             key = (s.source.value, s.source_id)
-            old_row = existing_by_id.get(s.id)
+            storage_id = scoped_show_key(resolved_owner_id, s.id)
+            old_row = existing_by_id.get(storage_id)
             if old_row and references is not None:
-                references.add(("shows", s.id))
+                references.add(("shows", storage_id))
             # 项目不完整时仍可补充此前没有的真实场次，不能补入列表兜底行。
             if old_row is None and key in protected_keys and not (s.sessions and s.start_time):
                 summary["shows_protected"] += 1
@@ -270,9 +297,13 @@ def ingest_migration_batch(
                     summary["shows_protected"] += 1
                     if issues is not None:
                         issues.append({
-                            "id": s.id, "title": s.title, "start_time": old_row.start_time,
+                            "id": storage_id,
+                            "show_id": s.id,
+                            "title": s.title,
+                            "start_time": old_row.start_time,
                             "cloud_price": old_row.payload.get("price"),
-                            "incoming_price": payload["price"], "decision": "pending",
+                            "incoming_price": payload["price"],
+                            "decision": "pending",
                         })
                     continue
                 if (
@@ -284,6 +315,7 @@ def ingest_migration_batch(
                 ):
                     summary["shows_protected"] += 1
                     continue
+                old_row.show_id = s.id
                 old_row.title = s.title
                 old_row.city = s.venue.city
                 old_row.venue_name = s.venue.name
@@ -306,7 +338,9 @@ def ingest_migration_batch(
             else:
                 grp, detail_pending, detail_complete, tier_count = _extract_index_fields(s)
                 new_row = CloudShow(
-                    id=s.id,
+                    id=storage_id,
+                    owner_user_id=resolved_owner_id,
+                    show_id=s.id,
                     source=s.source.value,
                     source_id=s.source_id,
                     title=s.title,
@@ -330,15 +364,19 @@ def ingest_migration_batch(
                     last_license_id=license_id,
                 )
                 db.add(new_row)
-                existing_by_id[s.id] = new_row
+                existing_by_id[storage_id] = new_row
                 summary["shows_inserted"] += 1
 
         # 列表兜底也是云端记录。仅允许较新的真实场次替代未人工改价的旧兜底。
         for key, confirmed in replacement_times.items():
             project_id = f"{key[0]}:{key[1]}"
+            fallback_storage_ids = {
+                scoped_show_key(resolved_owner_id, project_id),
+                scoped_show_key(resolved_owner_id, f"{project_id}:1"),
+            }
             for row in existing_by_key.get(key, []):
                 if (
-                    row.id in (project_id, f"{project_id}:1")
+                    row.id in fallback_storage_ids
                     and not row.payload.get("sessions")
                     and not (row.payload.get("extras") or {}).get("price_edited")
                     and _is_newer(confirmed, row.last_confirmed_at or row.crawled_at)
@@ -350,7 +388,8 @@ def ingest_migration_batch(
     if crawl_runs:
         existing_run_keys: set[str] = set()
         owner_records = select(CloudCrawlRun.payload, CloudCrawlRun.created_at).where(
-            CloudCrawlRun.license_id == license_id
+            _exact_owner_clause(CloudCrawlRun.owner_user_id, resolved_owner_id),
+            CloudCrawlRun.license_id == license_id,
         )
         if license_id is None:
             owner_records = owner_records.where(CloudCrawlRun.device_fingerprint == device_fingerprint)
@@ -386,6 +425,7 @@ def ingest_migration_batch(
             stored_payload = {**payload, "_migration_key": dedupe_key}
             db.add(
                 CloudCrawlRun(
+                    owner_user_id=resolved_owner_id,
                     license_id=license_id,
                     device_fingerprint=device_fingerprint,
                     payload=stored_payload,
@@ -403,12 +443,14 @@ def import_sqlite_file(
     db: Session,
     db_path: Path,
     *,
+    owner_user_id: int | None = None,
     license_id: int | None = None,
     device_fingerprint: str = "",
     batch_size: int = 120,
     origin: str = "cli",
 ) -> dict[str, Any]:
-    """在服务端读取 SQLite 文件，分批合入云端并按来源行核对结果。"""
+    """在服务端读取 SQLite 文件，分批合入对应账号的云端库并按来源行核对结果。"""
+    resolved_owner_id = _resolve_owner_id(db, owner_user_id, license_id)
     info = inspect_sqlite_file(db_path)
     if not info["exists"] or not (info["shows"] or info["raw_items"] or info["crawl_runs"]):
         raise ValueError("未找到可导入的历史演出、原始详情或采集记录")
@@ -426,7 +468,14 @@ def import_sqlite_file(
     batches = 0
     for batch in iter_sqlite_migration_batches(db_path, batch_size=batch_size):
         part = apply_batch(
-            db, job_id, batches + 1, counts, batch, origin=origin, license_id=license_id,
+            db,
+            job_id,
+            batches + 1,
+            counts,
+            batch,
+            origin=origin,
+            owner_user_id=resolved_owner_id,
+            license_id=license_id,
             device_fingerprint=device_fingerprint,
         )
         merge_summary(total, part)

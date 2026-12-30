@@ -753,14 +753,17 @@ def check_client_version_allowed(db: Session, app_version: str) -> tuple[bool, s
     return True, ""
 
 
-def client_version_distribution(db: Session) -> dict[str, Any]:
+def client_version_distribution(
+    db: Session, *, owner_user_id: int | None = None
+) -> dict[str, Any]:
     policy = get_release_policy(db)
     min_ver = policy["minSupportedVersion"]
+    stmt = select(LicenseKey).where(LicenseKey.bound_device_fingerprint.is_not(None))
+    if owner_user_id is not None:
+        stmt = stmt.where(LicenseKey.owner_user_id == owner_user_id)
     rows = (
         db.execute(
-            select(LicenseKey)
-            .where(LicenseKey.bound_device_fingerprint.is_not(None))
-            .order_by(LicenseKey.last_seen_at.desc().nullslast(), LicenseKey.id.desc())
+            stmt.order_by(LicenseKey.last_seen_at.desc().nullslast(), LicenseKey.id.desc())
         )
         .scalars()
         .all()
@@ -811,7 +814,9 @@ def client_version_distribution(db: Session) -> dict[str, Any]:
     }
 
 
-def release_overview_summary(db: Session) -> dict[str, Any]:
+def release_overview_summary(
+    db: Session, *, owner_user_id: int | None = None
+) -> dict[str, Any]:
     published = get_published_release(db)
     total_releases = int(db.scalar(select(func.count(AppRelease.id))) or 0)
     total_downloads = int(
@@ -821,7 +826,7 @@ def release_overview_summary(db: Session) -> dict[str, Any]:
         db.scalar(select(func.coalesce(func.sum(ReleaseAsset.file_size), 0))) or 0
     )
     policy = get_release_policy(db)
-    dist = client_version_distribution(db)
+    dist = client_version_distribution(db, owner_user_id=owner_user_id)
     return {
         "totalReleases": total_releases,
         "totalDownloads": total_downloads,

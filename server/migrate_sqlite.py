@@ -15,7 +15,8 @@ from rich.table import Table
 
 from app.services.migration_records import invalid_count
 from server.db import DatabaseManager, set_db_manager
-from server.models import LicenseKey
+from server.deps import get_default_superuser_id, resolve_license_owner_id
+from server.models import AdminUser, LicenseKey
 from server.services.migration_service import (
     empty_migration_summary,
     import_sqlite_file,
@@ -53,6 +54,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--license-id", type=int, help="该批旧库所属客户的授权编号，省略时按文件独立保存",
+    )
+    parser.add_argument(
+        "--owner-user-id",
+        type=int,
+        help="归属后台账号 ID（未提供 --license-id 时用于指定归属账号，默认归入超级管理员）",
     )
     parser.add_argument(
         "--batch-size",
@@ -96,12 +102,29 @@ def main(argv: list[str] | None = None) -> int:
 
     grand_total = empty_migration_summary()
     with mgr.session_factory() as db:
-        if args.license_id is not None and db.get(LicenseKey, args.license_id) is None:
-            console.print("[red]未找到对应的客户授权编号[/red]")
-            return 1
+        target_owner_id: int | None
+        if args.license_id is not None:
+            lic = db.get(LicenseKey, args.license_id)
+            if lic is None:
+                console.print("[red]未找到对应的客户授权编号[/red]")
+                return 1
+            target_owner_id = resolve_license_owner_id(db, lic)
+        elif args.owner_user_id is not None:
+            if db.get(AdminUser, args.owner_user_id) is None:
+                console.print("[red]未找到对应的归属账号 ID[/red]")
+                return 1
+            target_owner_id = args.owner_user_id
+        else:
+            target_owner_id = get_default_superuser_id(db)
         for f in targets:
             console.print(f"[cyan]正在导入:[/cyan] {f}")
-            res = import_sqlite_file(db, f, batch_size=args.batch_size, license_id=args.license_id)
+            res = import_sqlite_file(
+                db,
+                f,
+                batch_size=args.batch_size,
+                owner_user_id=target_owner_id,
+                license_id=args.license_id,
+            )
             console.print(f"  迁移任务 {res['job_id']}")
             merge_summary(grand_total, res["summary"])
             s = res["summary"]

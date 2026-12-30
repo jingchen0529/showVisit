@@ -50,6 +50,39 @@ class AdminPrincipal:
     role_codes: list[str]
     permission_codes: set[str]
 
+    @property
+    def can_view_all_data(self) -> bool:
+        return bool(self.user.is_superuser or "super_admin" in self.role_codes)
+
+    def effective_owner_id(self, requested_owner_id: int | None = None) -> int | None:
+        """返回当前请求的数据归属范围：超管可查看全部或按指定账号筛选，普通账号强制限定为本人。"""
+        if self.can_view_all_data:
+            return requested_owner_id
+        if requested_owner_id is not None and requested_owner_id != self.user.id:
+            raise HTTPException(status_code=403, detail="无权查看其他账号的数据")
+        return self.user.id
+
+
+def get_default_superuser_id(db: Session) -> int | None:
+    uid = db.scalar(
+        select(AdminUser.id)
+        .where(AdminUser.is_superuser.is_(True))
+        .order_by(AdminUser.id.asc())
+        .limit(1)
+    )
+    if uid is not None:
+        return int(uid)
+    fallback = db.scalar(select(AdminUser.id).order_by(AdminUser.id.asc()).limit(1))
+    return int(fallback) if fallback is not None else None
+
+
+def resolve_license_owner_id(db: Session, lic: LicenseKey) -> int | None:
+    if lic.owner_user_id is not None:
+        return lic.owner_user_id
+    if lic.created_by is not None:
+        return lic.created_by
+    return get_default_superuser_id(db)
+
 
 def load_admin_principal(db: Session, user_id: int) -> AdminPrincipal:
     stmt = (
@@ -145,6 +178,7 @@ def record_audit(
 class ClientLicenseContext:
     license: LicenseKey
     device_fingerprint: str
+    owner_user_id: int | None
 
 
 def get_current_client_license(
@@ -201,5 +235,12 @@ def get_current_client_license(
     lic.last_seen_at = now
     if ip:
         lic.last_ip = ip
+    owner_user_id = resolve_license_owner_id(db, lic)
+    if lic.owner_user_id is None and owner_user_id is not None:
+        lic.owner_user_id = owner_user_id
     db.commit()
-    return ClientLicenseContext(license=lic, device_fingerprint=token_fp)
+    return ClientLicenseContext(
+        license=lic,
+        device_fingerprint=token_fp,
+        owner_user_id=owner_user_id,
+    )

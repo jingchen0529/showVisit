@@ -42,7 +42,7 @@ export function ShowEditDrawer({ show, onClose, onSaved }: ShowEditDrawerProps) 
     }
     setSaving(true);
     try {
-      const res = await showsApi.update(show.id, patch);
+      const res = await showsApi.update(show.record_id || show.id, patch);
       message.success(res.message);
       onSaved();
       onClose();
@@ -58,7 +58,7 @@ export function ShowEditDrawer({ show, onClose, onSaved }: ShowEditDrawerProps) 
       title={
         <div>
           <div style={{ fontSize: 16, fontWeight: 600 }}>
-            全量演出数据编辑 {show ? `(ID: ${show.id})` : ''}
+            全量演出数据编辑 {show ? `(ID: ${show.show_id || show.id})` : ''}
           </div>
           <Text type="secondary" style={{ fontSize: 12, fontWeight: 400 }}>
             与表格全量字段对齐，修改后点击底部保存生效。
@@ -72,7 +72,7 @@ export function ShowEditDrawer({ show, onClose, onSaved }: ShowEditDrawerProps) 
       footer={
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <Text type="secondary" style={{ fontSize: 12.5 }}>
-            修改直接作用于当前条目云端共享数据
+            修改直接作用于该账号名下的云端演出数据
           </Text>
           <Space>
             <Button disabled={saving} onClick={onClose}>

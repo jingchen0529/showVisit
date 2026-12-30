@@ -63,17 +63,34 @@ def _load_license_context(
 ) -> dict[int, tuple[LicenseKey, str | None, str | None]]:
     if not license_ids:
         return {}
+    owner_col = func.coalesce(LicenseKey.owner_user_id, LicenseKey.created_by)
     rows = db.execute(
         select(LicenseKey, AdminUser.username, AdminUser.real_name)
-        .outerjoin(AdminUser, AdminUser.id == LicenseKey.created_by)
+        .outerjoin(AdminUser, AdminUser.id == owner_col)
         .where(LicenseKey.id.in_(license_ids))
     ).all()
     return {lic.id: (lic, username, real_name) for lic, username, real_name in rows}
 
 
+def _load_owner_users(
+    db: Session, owner_ids: set[int]
+) -> dict[int, tuple[str, str]]:
+    if not owner_ids:
+        return {}
+    return {
+        uid: (username, real_name)
+        for uid, username, real_name in db.execute(
+            select(AdminUser.id, AdminUser.username, AdminUser.real_name).where(
+                AdminUser.id.in_(owner_ids)
+            )
+        ).all()
+    }
+
+
 def _extract_run_fields(
     row: CloudCrawlRun,
     license_ctx: dict[int, tuple[LicenseKey, str | None, str | None]],
+    owner_users: dict[int, tuple[str, str]] | None = None,
     *,
     include_payload: bool = False,
 ) -> dict[str, Any]:
@@ -123,6 +140,10 @@ def _extract_run_fields(
     lic = ctx[0] if ctx else None
     admin_username = ctx[1] if ctx else None
     admin_real_name = ctx[2] if ctx else None
+    if not admin_username and row.owner_user_id is not None and owner_users:
+        owner_pair = owner_users.get(row.owner_user_id)
+        if owner_pair:
+            admin_username, admin_real_name = owner_pair
     license_admin = (
         {"username": admin_username, "real_name": admin_real_name}
         if admin_username
@@ -131,6 +152,7 @@ def _extract_run_fields(
 
     item: dict[str, Any] = {
         "id": row.id,
+        "ownerUserId": row.owner_user_id,
         "licenseId": row.license_id,
         "licenseAdmin": license_admin,
         "keyMask": lic.key_mask if lic else "",
@@ -209,18 +231,27 @@ def _matches_memory_filters(
 
 @router.get("/summary")
 def admin_crawl_runs_summary(
-    _principal: AdminPrincipal = Depends(require_permission("ticket:crawl_run:list")),
+    owner_user_id: int | None = Query(default=None),
+    principal: AdminPrincipal = Depends(require_permission("ticket:crawl_run:list")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    scope_owner = principal.effective_owner_id(owner_user_id)
+    owner_cond = (
+        [CloudCrawlRun.owner_user_id == scope_owner] if scope_owner is not None else []
+    )
     local_midnight = datetime.now().astimezone().replace(
         hour=0, minute=0, second=0, microsecond=0
     )
     today_start_utc = local_midnight.astimezone(UTC).replace(tzinfo=None)
 
-    total_runs = int(db.scalar(select(func.count(CloudCrawlRun.id))) or 0)
+    total_runs = int(
+        db.scalar(select(func.count(CloudCrawlRun.id)).where(*owner_cond)) or 0
+    )
     today_rows = (
         db.execute(
-            select(CloudCrawlRun).where(CloudCrawlRun.created_at >= today_start_utc)
+            select(CloudCrawlRun).where(
+                *owner_cond, CloudCrawlRun.created_at >= today_start_utc
+            )
         )
         .scalars()
         .all()
@@ -233,7 +264,9 @@ def admin_crawl_runs_summary(
 
     failed_runs = 0
     partial_runs = 0
-    for payload in db.execute(select(CloudCrawlRun.payload)).scalars().all():
+    for payload in db.execute(
+        select(CloudCrawlRun.payload).where(*owner_cond)
+    ).scalars().all():
         if not isinstance(payload, dict):
             continue
         errors = payload.get("errors")
@@ -245,21 +278,26 @@ def admin_crawl_runs_summary(
             else:
                 failed_runs += 1
 
-    lic_rows = db.execute(
+    owner_col = func.coalesce(LicenseKey.owner_user_id, LicenseKey.created_by)
+    lic_stmt = (
         select(LicenseKey, AdminUser.username, AdminUser.real_name)
-        .outerjoin(AdminUser, AdminUser.id == LicenseKey.created_by)
+        .outerjoin(AdminUser, AdminUser.id == owner_col)
         .order_by(LicenseKey.id.desc())
-    ).all()
+    )
+    if scope_owner is not None:
+        lic_stmt = lic_stmt.where(LicenseKey.owner_user_id == scope_owner)
+    lic_rows = db.execute(lic_stmt).all()
     license_options = []
     for lic, username, real_name in lic_rows:
         admin_text = (
             f"{username}（{real_name}）"
             if username and real_name
-            else (username or "未关联管理员")
+            else (username or "未关联账号")
         )
         license_options.append(
             {
                 "id": lic.id,
+                "ownerUserId": lic.owner_user_id,
                 "label": admin_text,
                 "keyMask": lic.key_mask,
                 "deviceName": lic.bound_device_name,
@@ -280,6 +318,7 @@ def admin_crawl_runs_summary(
 
 @router.get("")
 def admin_list_crawl_runs(
+    owner_user_id: int | None = Query(default=None),
     license_id: int | None = Query(default=None),
     source: str | None = Query(default=None),
     status: str | None = Query(default=None, pattern="^(succeeded|partial|failed)$"),
@@ -288,11 +327,16 @@ def admin_list_crawl_runs(
     date_to: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     page: int = Query(default=1, ge=1),
     pageSize: int = Query(default=20, ge=1, le=200),
-    _principal: AdminPrincipal = Depends(require_permission("ticket:crawl_run:list")),
+    principal: AdminPrincipal = Depends(require_permission("ticket:crawl_run:list")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    scope_owner = principal.effective_owner_id(owner_user_id)
     stmt = select(CloudCrawlRun)
     count_stmt = select(func.count(CloudCrawlRun.id))
+
+    if scope_owner is not None:
+        stmt = stmt.where(CloudCrawlRun.owner_user_id == scope_owner)
+        count_stmt = count_stmt.where(CloudCrawlRun.owner_user_id == scope_owner)
 
     if license_id is not None:
         stmt = stmt.where(CloudCrawlRun.license_id == license_id)
@@ -321,7 +365,10 @@ def admin_list_crawl_runs(
         license_ctx = _load_license_context(
             db, {r.license_id for r in rows if r.license_id is not None}
         )
-        items = [_extract_run_fields(r, license_ctx) for r in rows]
+        owner_users = _load_owner_users(
+            db, {r.owner_user_id for r in rows if r.owner_user_id is not None}
+        )
+        items = [_extract_run_fields(r, license_ctx, owner_users) for r in rows]
         return vben_ok(
             {"items": items, "total": total, "page": page, "pageSize": pageSize}
         )
@@ -330,11 +377,14 @@ def admin_list_crawl_runs(
     license_ctx = _load_license_context(
         db, {r.license_id for r in all_rows if r.license_id is not None}
     )
+    owner_users = _load_owner_users(
+        db, {r.owner_user_id for r in all_rows if r.owner_user_id is not None}
+    )
     matched = [
         item
         for r in all_rows
         if _matches_memory_filters(
-            (item := _extract_run_fields(r, license_ctx)),
+            (item := _extract_run_fields(r, license_ctx, owner_users)),
             source=source,
             status=status,
             keyword=keyword,
@@ -355,13 +405,20 @@ def admin_list_crawl_runs(
 @router.get("/{run_id}")
 def admin_get_crawl_run(
     run_id: int,
-    _principal: AdminPrincipal = Depends(require_permission("ticket:crawl_run:list")),
+    principal: AdminPrincipal = Depends(require_permission("ticket:crawl_run:list")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     row = db.get(CloudCrawlRun, run_id)
     if row is None:
         raise HTTPException(status_code=404, detail="采集记录不存在")
+    if not principal.can_view_all_data and row.owner_user_id != principal.user.id:
+        raise HTTPException(status_code=403, detail="无权查看其他账号的采集记录")
     license_ctx = _load_license_context(
         db, {row.license_id} if row.license_id is not None else set()
     )
-    return vben_ok(_extract_run_fields(row, license_ctx, include_payload=True))
+    owner_users = _load_owner_users(
+        db, {row.owner_user_id} if row.owner_user_id is not None else set()
+    )
+    return vben_ok(
+        _extract_run_fields(row, license_ctx, owner_users, include_payload=True)
+    )

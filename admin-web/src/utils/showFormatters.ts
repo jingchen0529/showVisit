@@ -77,7 +77,7 @@ export const SHOW_TABLE_COLUMNS: ShowColumnDef[] = [
   { key: 'performers', title: '演员', width: 152, defaultVisible: true },
   { key: 'price', title: '票价档', width: 176, defaultVisible: true, sorterField: 'min_price' },
   { key: 'url', title: 'url', width: 112, defaultVisible: true },
-  { key: 'last_admin', title: '关联管理员', width: 156, defaultVisible: true },
+  { key: 'last_admin', title: '归属账号', width: 156, defaultVisible: true },
   { key: 'crawled_at', title: '采集日期', width: 152, defaultVisible: false, sorterField: 'crawled_at' },
   {
     key: 'last_confirmed_at',

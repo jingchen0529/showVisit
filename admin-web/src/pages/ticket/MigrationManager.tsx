@@ -10,6 +10,8 @@ type Stats = Record<string, number>;
 type Job = {
   id: string;
   customer: string;
+  owner_user_id?: number | null;
+  owner_admin?: { username?: string | null; real_name?: string | null } | null;
   license_id: number | null;
   counts: Stats;
   batches: number;
@@ -53,9 +55,10 @@ const price = (p?: ShowPrice) => {
   return values.length ? '¥' + values.join(' – ') : p?.raw || '暂无报价';
 };
 
-export function MigrationManager({ refresh, retry, size = 'middle' }: {
+export function MigrationManager({ refresh, retry, ownerUserId, size = 'middle' }: {
   refresh: () => void;
   retry: (license: number | null) => void;
+  ownerUserId?: number;
   size?: 'small' | 'middle' | 'large';
 }) {
   const [open, setOpen] = useState(false);
@@ -66,8 +69,12 @@ export function MigrationManager({ refresh, retry, size = 'middle' }: {
   const { message } = App.useApp();
   const cache = useQueryClient();
   const list = useQuery({
-    queryKey: ['migrations', 'list', page],
-    queryFn: () => apiRequest<Page<Job>>({ url: '/migrations', params: { page } }),
+    queryKey: ['migrations', 'list', page, ownerUserId],
+    queryFn: () =>
+      apiRequest<Page<Job>>({
+        url: '/migrations',
+        params: { page, ...(ownerUserId != null ? { owner_user_id: ownerUserId } : {}) },
+      }),
     enabled: open, refetchInterval: open ? 10000 : false,
   });
   const detail = useQuery({
@@ -107,16 +114,25 @@ export function MigrationManager({ refresh, retry, size = 'middle' }: {
       <Drawer title="数据迁移管理" open={open} size="min(1160px, 98vw)" onClose={() => setOpen(false)}
         extra={<Button loading={list.isFetching} onClick={() => list.refetch()}>刷新</Button>}>
         <Alert type="info" showIcon style={{ marginBottom: 16 }}
-          title="演出与人工修订共享，采集记录按客户保存"
+          title="演出、人工修订与采集记录按归属账号独立保存"
           description="进度按旧库原始行数核对，一条演出可以拆成多场。中断后请在原电脑继续上传。无效记录需修正原库再补传。"/>
         {list.error && <Alert type="error" title={list.error.message} />}
         <Table<Job> size="small" rowKey="id" dataSource={list.data?.items} loading={list.isLoading}
           scroll={{ x: 1030 }} pagination={{ current: page, total: list.data?.total, pageSize: 20,
             onChange: setPage, showSizeChanger: false }} columns={[
-            { title: '客户 / 来源', render: (_, j) => <div>
-              <strong>{j.customer || (j.license_id ? '授权 #' + j.license_id : '独立离线库')}</strong>
-              <div><Typography.Text type="secondary">{sources[j.origin]} · {j.id.slice(0, 8)}</Typography.Text></div>
-            </div> },
+            { title: '账号 / 来源', render: (_, j) => {
+              const ownerLabel = j.owner_admin?.username
+                ? (j.owner_admin.real_name
+                  ? `${j.owner_admin.username}（${j.owner_admin.real_name}）`
+                  : j.owner_admin.username)
+                : '';
+              return <div>
+                <strong>{ownerLabel || j.customer || (j.license_id ? '授权 #' + j.license_id : '独立离线库')}</strong>
+                <div><Typography.Text type="secondary">
+                  {sources[j.origin]} · {j.id.slice(0, 8)}{j.customer && ownerLabel ? ` · ${j.customer}` : ''}
+                </Typography.Text></div>
+              </div>;
+            } },
             { title: '最近更新', render: (_, j) => new Date(j.updated_at + 'Z').toLocaleString() },
             { title: '接收 / 总行数', render: (_, j) => received(j.summary) + ' / ' +
               (j.counts.shows + j.counts.raw_items + j.counts.crawl_runs) },

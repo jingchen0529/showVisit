@@ -187,6 +187,7 @@ def admin_user_info(
             "desc": user.remark,
             "homePath": home_path,
             "isSuperuser": user.is_superuser,
+            "canViewAllData": principal.can_view_all_data,
             "roles": principal.role_codes,
             "roleNames": [r.name for r in user.roles if r.status == 1] or (["超级管理员"] if user.is_superuser else []),
             "permissions": sorted(principal.permission_codes),

@@ -23,8 +23,9 @@ from server.deps import (
     get_db,
     record_audit,
     require_permission,
+    resolve_license_owner_id,
 )
-from server.models import LicenseKey
+from server.models import AdminUser, LicenseKey
 from server.responses import vben_ok
 from server.services import migration_service, show_service
 
@@ -34,6 +35,7 @@ router = APIRouter(prefix="/api/admin/shows", tags=["admin-shows"])
 class ClearPreviewRequest(BaseModel):
     scope: str = Field(default="filtered", pattern="^(all|filtered|selected)$")
     ids: list[str] = Field(default_factory=list)
+    owner_user_id: int | None = None
     source: str | None = None
     city: str | None = None
     category: str | None = None
@@ -79,22 +81,27 @@ def _enrich_show(show: dict[str, Any]) -> dict[str, Any]:
 
 @router.get("/stats")
 def admin_show_stats(
-    _principal: AdminPrincipal = Depends(require_permission("ticket:show:list")),
+    owner_user_id: int | None = Query(default=None),
+    principal: AdminPrincipal = Depends(require_permission("ticket:show:list")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return vben_ok(show_service.stats(db))
+    scope_owner = principal.effective_owner_id(owner_user_id)
+    return vben_ok(show_service.stats(db, owner_user_id=scope_owner))
 
 
 @router.get("/facets")
 def admin_show_facets(
-    _principal: AdminPrincipal = Depends(require_permission("ticket:show:list")),
+    owner_user_id: int | None = Query(default=None),
+    principal: AdminPrincipal = Depends(require_permission("ticket:show:list")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return vben_ok(show_service.facets(db))
+    scope_owner = principal.effective_owner_id(owner_user_id)
+    return vben_ok(show_service.facets(db, owner_user_id=scope_owner))
 
 
 @router.get("")
 def admin_list_shows(
+    owner_user_id: int | None = Query(default=None),
     source: str | None = Query(default=None),
     city: str | None = Query(default=None),
     category: str | None = Query(default=None),
@@ -112,9 +119,10 @@ def admin_list_shows(
     desc: bool = Query(default=True),
     page: int = Query(default=1, ge=1),
     pageSize: int = Query(default=50, ge=1, le=500),
-    _principal: AdminPrincipal = Depends(require_permission("ticket:show:list")),
+    principal: AdminPrincipal = Depends(require_permission("ticket:show:list")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    scope_owner = principal.effective_owner_id(owner_user_id)
     q = ShowQuery(
         source=source,
         city=city,
@@ -132,7 +140,7 @@ def admin_list_shows(
         limit=pageSize,
         offset=(page - 1) * pageSize,
     )
-    total = show_service.count_shows(db, q)
+    total = show_service.count_shows(db, q, owner_user_id=scope_owner)
     channel_total = (
         show_service.count_shows(
             db,
@@ -151,11 +159,17 @@ def admin_list_shows(
                 detail_pending=detail_pending,
                 dedupe=False,
             ),
+            owner_user_id=scope_owner,
         )
         if dedupe
         else total
     )
-    items = [_enrich_show(item) for item in show_service.list_shows(db, q, sort_by=sort_by, descending=desc)]
+    items = [
+        _enrich_show(item)
+        for item in show_service.list_shows(
+            db, q, sort_by=sort_by, descending=desc, owner_user_id=scope_owner
+        )
+    ]
     return vben_ok(
         {
             "items": items,
@@ -170,6 +184,7 @@ def admin_list_shows(
 @router.get("/export")
 def admin_export_shows(
     format: str = Query(default="xlsx", pattern="^(csv|xlsx|json)$"),
+    owner_user_id: int | None = Query(default=None),
     source: str | None = Query(default=None),
     city: str | None = Query(default=None),
     category: str | None = Query(default=None),
@@ -184,9 +199,10 @@ def admin_export_shows(
     detail_pending: bool | None = Query(default=None),
     dedupe: bool = Query(default=True),
     ids: list[str] | None = Query(default=None),
-    _principal: AdminPrincipal = Depends(require_permission("ticket:show:export")),
+    principal: AdminPrincipal = Depends(require_permission("ticket:show:export")),
     db: Session = Depends(get_db),
 ) -> Response:
+    scope_owner = principal.effective_owner_id(owner_user_id)
     q = ShowQuery(
         source=source,
         city=city,
@@ -202,7 +218,7 @@ def admin_export_shows(
         detail_pending=detail_pending,
         dedupe=dedupe,
     )
-    items = show_service.iter_for_export(db, q, ids=ids)
+    items = show_service.iter_for_export(db, q, ids=ids, owner_user_id=scope_owner)
     content, media_type, filename = show_service.render_export(items, format)
     encoded = quote(filename)
     return Response(
@@ -224,15 +240,35 @@ async def admin_import_sqlite(
     request: Request,
     file: UploadFile = File(...),
     license_id: int | None = Form(None, gt=0),
+    owner_user_id: int | None = Form(None, gt=0),
     principal: AdminPrincipal = Depends(require_permission("ticket:show:edit")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """后台上传客户授权提供的 daxi.sqlite3 文件并分批导入。"""
+    """后台上传客户授权提供的 daxi.sqlite3 文件并分批导入对应账号空间。"""
     filename = (file.filename or "upload.sqlite3").strip()
     tmp_path: Path | None = None
     try:
-        if license_id is not None and db.get(LicenseKey, license_id) is None:
-            raise HTTPException(400, "未找到对应的客户授权编号")
+        target_owner_id: int | None
+        if license_id is not None:
+            lic = db.get(LicenseKey, license_id)
+            if lic is None:
+                raise HTTPException(400, "未找到对应的客户授权编号")
+            lic_owner = resolve_license_owner_id(db, lic)
+            if not principal.can_view_all_data and lic_owner != principal.user.id:
+                raise HTTPException(403, "无权使用其他账号的授权编号导入数据")
+            target_owner_id = lic_owner
+        else:
+            if principal.can_view_all_data:
+                if owner_user_id is not None and db.get(AdminUser, owner_user_id) is None:
+                    raise HTTPException(400, "指定的归属账号不存在")
+                target_owner_id = (
+                    owner_user_id if owner_user_id is not None else principal.user.id
+                )
+            else:
+                if owner_user_id is not None and owner_user_id != principal.user.id:
+                    raise HTTPException(403, "无权向其他账号导入数据")
+                target_owner_id = principal.user.id
+
         written = 0
         with tempfile.NamedTemporaryFile(
             prefix="daxi_import_", suffix=".sqlite3", delete=False
@@ -249,7 +285,13 @@ async def admin_import_sqlite(
                         detail="上传的 SQLite 文件超过 200MB 上限，请改用服务端 CLI `python -m server.migrate_sqlite` 导入",
                     )
                 tmp.write(chunk)
-        result = migration_service.import_sqlite_file(db, tmp_path, origin="admin", license_id=license_id)
+        result = migration_service.import_sqlite_file(
+            db,
+            tmp_path,
+            origin="admin",
+            owner_user_id=target_owner_id,
+            license_id=license_id,
+        )
     except sqlite3.DatabaseError as exc:
         raise HTTPException(status_code=400, detail="旧库损坏或表结构不兼容，请检查原文件") from exc
     except ValueError as exc:
@@ -265,7 +307,12 @@ async def admin_import_sqlite(
         action="ticket.show.import_sqlite",
         target_type="sqlite_import",
         target_id=filename,
-        detail={**result["summary"], "job_id": result["job_id"], "license_id": license_id},
+        detail={
+            **result["summary"],
+            "job_id": result["job_id"],
+            "license_id": license_id,
+            "owner_user_id": target_owner_id,
+        },
         ip=client_ip_from(request),
     )
     db.commit()
@@ -286,10 +333,16 @@ async def admin_import_sqlite(
 @router.get("/{show_id:path}")
 def admin_get_show(
     show_id: str,
-    _principal: AdminPrincipal = Depends(require_permission("ticket:show:list")),
+    principal: AdminPrincipal = Depends(require_permission("ticket:show:list")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    item = show_service.get_show(db, show_id)
+    scope_owner = principal.effective_owner_id()
+    row = show_service.find_show_row(db, show_id, owner_user_id=scope_owner)
+    if row is None:
+        raise HTTPException(status_code=404, detail="演出记录不存在")
+    if scope_owner is not None and row.owner_user_id != scope_owner:
+        raise HTTPException(status_code=403, detail="无权查看其他账号的演出记录")
+    item = show_service.get_show(db, row.id, owner_user_id=scope_owner)
     if item is None:
         raise HTTPException(status_code=404, detail="演出记录不存在")
     return vben_ok(_enrich_show(item))
@@ -303,8 +356,14 @@ def admin_update_show(
     principal: AdminPrincipal = Depends(require_permission("ticket:show:edit")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    scope_owner = principal.effective_owner_id()
+    row = show_service.find_show_row(db, show_id, owner_user_id=scope_owner)
+    if row is None:
+        raise HTTPException(status_code=404, detail="演出记录不存在")
+    if scope_owner is not None and row.owner_user_id != scope_owner:
+        raise HTTPException(status_code=403, detail="无权编辑其他账号的演出记录")
     try:
-        updated = show_service.update_show(db, show_id, patch)
+        updated = show_service.update_show(db, row.id, patch, owner_user_id=scope_owner)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if updated is None:
@@ -314,7 +373,7 @@ def admin_update_show(
         principal,
         action="ticket.show.update",
         target_type="show",
-        target_id=show_id,
+        target_id=row.id,
         detail={"fields": sorted(patch.keys())},
         ip=client_ip_from(request),
     )
@@ -325,11 +384,14 @@ def admin_update_show(
 @router.post("/clear/preview")
 def admin_clear_preview(
     body: ClearPreviewRequest,
-    _principal: AdminPrincipal = Depends(require_permission("ticket:show:delete")),
+    principal: AdminPrincipal = Depends(require_permission("ticket:show:delete")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    scope_owner = principal.effective_owner_id(body.owner_user_id)
     q = _query_from_body(body)
-    preview = show_service.preview_clear(db, q, scope=body.scope, ids=body.ids)
+    preview = show_service.preview_clear(
+        db, q, scope=body.scope, ids=body.ids, owner_user_id=scope_owner
+    )
     return vben_ok({"scope": body.scope, **preview})
 
 
@@ -342,12 +404,17 @@ def admin_clear_shows(
 ) -> dict[str, Any]:
     if not body.confirm:
         raise HTTPException(status_code=400, detail="请确认清除操作（confirm=true）")
+    scope_owner = principal.effective_owner_id(body.owner_user_id)
     if body.scope == "all":
-        deleted = show_service.clear_all_data(db)
+        deleted = show_service.clear_all_data(db, owner_user_id=scope_owner)
     elif body.scope == "selected":
-        deleted = show_service.delete_shows(db, ShowQuery(), ids=body.ids)
+        deleted = show_service.delete_shows(
+            db, ShowQuery(), ids=body.ids, owner_user_id=scope_owner
+        )
     else:
-        deleted = show_service.delete_shows(db, _query_from_body(body))
+        deleted = show_service.delete_shows(
+            db, _query_from_body(body), owner_user_id=scope_owner
+        )
 
     record_audit(
         db,
@@ -355,7 +422,7 @@ def admin_clear_shows(
         action="ticket.show.clear",
         target_type="show",
         target_id=body.scope,
-        detail={"scope": body.scope, "deleted": deleted},
+        detail={"scope": body.scope, "owner_user_id": scope_owner, "deleted": deleted},
         ip=client_ip_from(request),
     )
     db.commit()
