@@ -49,6 +49,7 @@ export function LicensesPage() {
   const queryClient = useQueryClient();
   const currentUser = useAuthStore((s) => s.user);
   const canViewAll = Boolean(currentUser?.canViewAllData ?? currentUser?.isSuperuser);
+  const canManageLicenses = canViewAll;
 
   const [keyword, setKeyword] = useState('');
   const [status, setStatus] = useState<string | undefined>();
@@ -111,6 +112,7 @@ export function LicensesPage() {
         pageSize,
       }),
   });
+  const issueBatchMax = listQuery.data?.batchMax ?? 20;
 
   const eventsQuery = useQuery({
     queryKey: ['license-events', eventsLic?.id],
@@ -226,9 +228,17 @@ export function LicensesPage() {
         description={
           canViewAll
             ? '每把授权密钥在首次激活时与桌面设备硬件指纹永久锁定（不可解绑）。管理员可查看全部账号密钥并指定归属账号；桌面端采集的演出与记录均独立归属到密钥所属账号。'
-            : '每把授权密钥在首次激活时与桌面设备硬件指纹永久锁定（不可解绑）。当前仅展示您账号名下的授权密钥；如需换机请吊销旧密钥并签发新密钥。'
+            : '每把授权密钥在首次激活时与桌面设备硬件指纹永久锁定（不可解绑）。当前仅展示您账号名下的授权密钥，签发、停用、吊销和编辑由超级管理员处理。'
         }
       />
+
+      {listQuery.data?.quota && (
+        <Alert
+          type={listQuery.data.quota.remaining > 0 ? 'info' : 'warning'}
+          showIcon
+          title={`当前账号授权配额 ${listQuery.data.quota.used} / ${listQuery.data.quota.limit}，剩余 ${listQuery.data.quota.remaining} 把`}
+        />
+      )}
 
       <Card className="page-card">
         <div className="page-toolbar">
@@ -276,15 +286,17 @@ export function LicensesPage() {
             </Button>
           </div>
 
-          <Permission code="license:create">
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => setCreateOpen(true)}
-            >
-              批量签发密钥
-            </Button>
-          </Permission>
+          {canManageLicenses && (
+            <Permission code="license:create">
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={() => setCreateOpen(true)}
+              >
+                批量签发密钥
+              </Button>
+            </Permission>
+          )}
         </div>
 
         <Table
@@ -400,56 +412,60 @@ export function LicensesPage() {
                       流水
                     </Button>
                   </Tooltip>
-                  <Permission code="license:toggle">
-                    <Button
-                      size="small"
-                      type="link"
-                      icon={<EditOutlined />}
-                      onClick={() => setEditingLic(r)}
-                    >
-                      编辑
-                    </Button>
-                    {r.status !== 'revoked' && (
-                      <Popconfirm
-                        title={
-                          r.status === 'disabled'
-                            ? '恢复启用该密钥？'
-                            : '停用该密钥？（不会解除设备绑定）'
-                        }
-                        onConfirm={() => handleToggle(r, r.status === 'disabled')}
-                      >
-                        <Button
-                          size="small"
-                          type="link"
-                          icon={
-                            r.status === 'disabled' ? (
-                              <PlayCircleOutlined />
-                            ) : (
-                              <PauseCircleOutlined />
-                            )
-                          }
-                        >
-                          {r.status === 'disabled' ? '启用' : '停用'}
-                        </Button>
-                      </Popconfirm>
-                    )}
-                  </Permission>
-                  <Permission code="license:revoke">
-                    {r.status !== 'revoked' && (
+                  {canManageLicenses && (
+                    <Permission code="license:toggle">
                       <Button
                         size="small"
                         type="link"
-                        danger
-                        icon={<StopOutlined />}
-                        onClick={() => {
-                          setRevokingLic(r);
-                          setRevokeReason('');
-                        }}
+                        icon={<EditOutlined />}
+                        onClick={() => setEditingLic(r)}
                       >
-                        吊销
+                        编辑
                       </Button>
-                    )}
-                  </Permission>
+                      {r.status !== 'revoked' && (
+                        <Popconfirm
+                          title={
+                            r.status === 'disabled'
+                              ? '恢复启用该密钥？'
+                              : '停用该密钥？（不会解除设备绑定）'
+                          }
+                          onConfirm={() => handleToggle(r, r.status === 'disabled')}
+                        >
+                          <Button
+                            size="small"
+                            type="link"
+                            icon={
+                              r.status === 'disabled' ? (
+                                <PlayCircleOutlined />
+                              ) : (
+                                <PauseCircleOutlined />
+                              )
+                            }
+                          >
+                            {r.status === 'disabled' ? '启用' : '停用'}
+                          </Button>
+                        </Popconfirm>
+                      )}
+                    </Permission>
+                  )}
+                  {canManageLicenses && (
+                    <Permission code="license:revoke">
+                      {r.status !== 'revoked' && (
+                        <Button
+                          size="small"
+                          type="link"
+                          danger
+                          icon={<StopOutlined />}
+                          onClick={() => {
+                            setRevokingLic(r);
+                            setRevokeReason('');
+                          }}
+                        >
+                          吊销
+                        </Button>
+                      )}
+                    </Permission>
+                  )}
                 </Space>
               ),
             },
@@ -468,10 +484,10 @@ export function LicensesPage() {
         <Form form={createForm} layout="vertical" onFinish={handleBatchCreate}>
           <Form.Item
             name="count"
-            label="签发数量（1 ~ 200）"
+            label={`签发数量（1 ~ ${issueBatchMax}）`}
             rules={[{ required: true, message: '请输入数量' }]}
           >
-            <InputNumber min={1} max={200} style={{ width: '100%' }} />
+            <InputNumber min={1} max={issueBatchMax} style={{ width: '100%' }} />
           </Form.Item>
           {canViewAll && (
             <Form.Item

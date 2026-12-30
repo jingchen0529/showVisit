@@ -14,6 +14,7 @@ from server.deps import (
     get_db,
     record_audit,
     require_permission,
+    require_super_admin,
 )
 from server.models import LicenseKey
 from server.responses import vben_ok
@@ -84,7 +85,7 @@ def list_licenses(
 def batch_create_licenses(
     body: BatchCreateLicensesRequest,
     request: Request,
-    principal: AdminPrincipal = Depends(require_permission("license:create")),
+    principal: AdminPrincipal = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     if principal.can_view_all_data:
@@ -96,15 +97,37 @@ def batch_create_licenses(
             raise HTTPException(status_code=403, detail="普通账号只能为自己签发授权密钥")
         target_owner_id = principal.user.id
 
-    created = license_service.batch_create_licenses(
-        db,
-        count=body.count,
-        label=body.label,
-        remark=body.remark,
-        expires_at=body.expiresAt,
-        created_by=principal.user.id,
-        owner_user_id=target_owner_id,
-    )
+    quota_before = license_service.get_license_quota(db, target_owner_id)
+    try:
+        created = license_service.batch_create_licenses(
+            db,
+            count=body.count,
+            label=body.label,
+            remark=body.remark,
+            expires_at=body.expiresAt,
+            created_by=principal.user.id,
+            owner_user_id=target_owner_id,
+        )
+    except HTTPException as exc:
+        record_audit(
+            db,
+            principal,
+            action="license.batch_create_rejected",
+            target_type="license_key",
+            target_id="",
+            detail={
+                "count": body.count,
+                "label": body.label,
+                "ownerUserId": target_owner_id,
+                "statusCode": exc.status_code,
+                "reason": str(exc.detail),
+                "quota": quota_before,
+            },
+            ip=client_ip_from(request),
+        )
+        db.commit()
+        raise
+    quota_after = license_service.get_license_quota(db, target_owner_id)
     record_audit(
         db,
         principal,
@@ -116,12 +139,17 @@ def batch_create_licenses(
             "label": body.label,
             "expiresAt": body.expiresAt,
             "ownerUserId": target_owner_id,
+            "quota": quota_after,
         },
         ip=client_ip_from(request),
     )
     db.commit()
     return vben_ok(
-        {"items": created, "count": len(created)},
+        {
+            "items": created,
+            "count": len(created),
+            "quota": quota_after,
+        },
         message=f"已签发 {len(created)} 个密钥，请立即保存明文（后续仅显示掩码）",
     )
 
@@ -144,7 +172,7 @@ def update_license_meta(
     license_id: int,
     body: UpdateLicenseMetaRequest,
     request: Request,
-    principal: AdminPrincipal = Depends(require_permission("license:toggle")),
+    principal: AdminPrincipal = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     _ensure_license_access(db, principal, license_id)
@@ -191,7 +219,7 @@ def toggle_license_status(
     license_id: int,
     body: ToggleLicenseStatusRequest,
     request: Request,
-    principal: AdminPrincipal = Depends(require_permission("license:toggle")),
+    principal: AdminPrincipal = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     _ensure_license_access(db, principal, license_id)
@@ -224,7 +252,7 @@ def revoke_license(
     license_id: int,
     body: RevokeLicenseRequest,
     request: Request,
-    principal: AdminPrincipal = Depends(require_permission("license:revoke")),
+    principal: AdminPrincipal = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     _ensure_license_access(db, principal, license_id)

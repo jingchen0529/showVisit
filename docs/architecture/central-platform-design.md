@@ -44,12 +44,12 @@ flowchart LR
 1. **密钥存储**：数据库保存 `key_hash`（SHA-256）与掩码展示 `key_prefix`（如 `DAXI-XXXX-****-YYYY`），后台仅在创建时一次性返回明文密钥列表，后续不可反查明文。
 2. **首次激活绑定**：
    - `POST /api/client/license/activate` 在 PostgreSQL 事务内使用 `SELECT ... FOR UPDATE` 锁定 `license_keys` 记录：
-     - 状态为 `unused` → 写入 `bound_device_fingerprint`、`bound_device_meta`、`bound_at`、`status='bound'`，签发绑定该 `license_id + device_fingerprint` 的短期会话 JWT（默认 2 小时，可经 `/verify` 强联网刷新）。
+     - 状态为 `unused` → 写入 `bound_device_fingerprint`、`bound_device_meta`、`bound_at`、`status='bound'`，签发绑定该 `license_id + device_fingerprint` 的短期会话 JWT（默认 60 分钟，可经 `/verify` 强联网刷新）。
      - 状态为 `bound` 且 `bound_device_fingerprint == 请求指纹` → 幂等重新签发会话 JWT 并刷新 `last_seen_at`。
      - 状态为 `bound` 且 `bound_device_fingerprint != 请求指纹` → 拒绝（HTTP 403 `LICENSE_BOUND_OTHER_DEVICE`），记录异常尝试日志。
      - 状态为 `revoked` / `disabled` 或已过 `expires_at` → 拒绝并记录事件。
 3. **绝对不可解绑（应用层 + 数据库触发器双重保障）**：
-   - 应用层不提供任何「解绑」接口或参数；管理后台仅提供「停用/启用（不改绑定设备）」「吊销（永久作废）」与「签发新密钥」。
+   - 应用层不提供任何「解绑」接口或参数；管理后台仅允许超级管理员执行「编辑」「停用/启用（不改绑定设备）」「吊销（永久作废）」与「签发新密钥」，普通账号只能查看本人归属授权。
    - PostgreSQL 建表同时创建 `BEFORE UPDATE ON license_keys` 触发器 `prevent_license_unbind`：一旦 `OLD.bound_device_fingerprint IS NOT NULL`，任何将其清空（`NEW.bound_device_fingerprint IS NULL`）或改写为其他设备指纹（`NEW.bound_device_fingerprint <> OLD.bound_device_fingerprint`）的 SQL 更新都会被数据库直接拒绝并抛错。
 4. **强联网运行期校验**：
    - 桌面端启动时强制调用 `POST /api/client/license/verify` 向中央服务端校验设备与密钥状态，未解锁、断网校验失败、密钥被吊销或到期均立即锁定桌面端采集与查询接口（HTTP 403 `LICENSE_REQUIRED`）。
@@ -61,7 +61,7 @@ flowchart LR
   - `admin_roles`：角色名、角色编码（如 `super_admin`、`operator`、`viewer`）、描述、状态
   - `admin_menus`：树形菜单与权限节点（`type`: `catalog` / `menu` / `button`、`parent_id`、`name`、`path`、`component`、`auth_code`、`icon`、`sort_order`、`status`、`meta_json`）
   - `admin_user_roles`、`admin_role_menus`：多对多关联表
-  - `admin_audit_logs`：管理员关键操作审计（登录、改角色、改菜单、签发/吊销密钥、删除演出、同步城市）
+  - `admin_audit_logs`：管理员关键操作审计（登录、改角色、改菜单、签发/拒绝签发/吊销密钥、删除演出、同步城市）
 - **密钥授权表**：
   - `license_keys`：密钥哈希、掩码前缀、备注、状态（`unused` / `bound` / `disabled` / `revoked`）、过期时间、永久绑定设备指纹与设备信息、首次绑定时间、最近心跳时间
   - `license_events`：激活、校验、异机拦截、吊销、停用流水
@@ -90,7 +90,7 @@ flowchart LR
   - `/ticket/platforms`：票务平台主数据维护（平台名称、接口地址、启停、排序与每个平台的城市同步按钮）
   - `/ticket/cities`：城市主数据维护（按平台筛选、启停、热门标记和排序）
   - `/release/list`：客户端版本发布管理（本机汇总后通过 `POST /api/ci/releases*` 自动上传或后台手动上传安装包至服务器本地磁盘、编辑更新说明、确认发布、撤回、补传后重新上线、标准 `/api/releases/latest.json` 输出、最低兼容版本强更门禁、终端版本分布监控）
-  - `/license/list`：桌面端密钥管理（批量生成、一次性导出明文、设备绑定详情、停用/吊销，无解绑操作）
+  - `/license/list`：桌面端密钥管理（普通账号只读本人授权，超级管理员可按配额批量生成、一次性导出明文、查看设备绑定、编辑、停用/吊销，无解绑操作）
   - `/system/user`：管理员管理
   - `/system/role`：角色与树形菜单/按钮权限分配
   - `/system/menu`：菜单与按钮权限树管理

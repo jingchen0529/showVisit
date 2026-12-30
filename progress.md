@@ -355,3 +355,17 @@
 - 线上验证：`https://daxi.idaolue.com/` 已切换至 `index-rCdCaCiS.js` 与 `index-BPcy7V0N.css`（确认包含 `.show-filter-footer`、`.show-detail-hero-panel`、`.show-tier-grid`）；`/api/health` 返回 200，`latest.json` 保持 `v1.0.38`，`daxi-server-1` 与 `daxi-postgres-1` 均 healthy，`https://qwhd.idaolue.com/` 返回 302 正常。
 ### Notes
 - 回滚方式：在 `qwhd` 将 `/opt/daxi/app.nginx.before-24ab2c8` 覆盖回 `/opt/daxi/app.nginx`（指向 `/var/www/daxi/28d4e5d`），执行 `nginx -t && systemctl reload nginx` 即可瞬间回退，无需重启后端容器或处理数据库。
+
+## 2026-12-30 - Task: 收紧授权管理权限并增加签发配额
+### What was done
+- 普通后台账号保留授权列表和校验流水的本人范围查看权限，移除默认 `operator`、`viewer` 角色的签发、编辑、停用、恢复和吊销按钮权限。服务端新增超级管理员守卫，即使旧自定义角色仍带有这些按钮权限也不能执行写操作。
+- 增加授权签发边界。默认单次最多 20 把，每个归属账号最多保留 100 把未吊销密钥，两个值可通过 `DAXI_SERVER_LICENSE_BATCH_MAX` 和 `DAXI_SERVER_LICENSE_OWNER_QUOTA` 调整。超额请求整批拒绝，配额查询和成功响应返回当前使用量，拒绝写入 `license.batch_create_rejected` 审计记录。
+- 更新后台授权页的只读提示、配额展示和动态单次上限，补充授权权限、配额、绑定生命周期和回滚边界文档，并修正中央架构文档中的令牌有效期和角色说明。
+### Testing
+- `.venv/bin/python -m pytest -q --tb=short` 通过，979 passed，3 skipped，7 warnings。
+- `.venv/bin/python -m pytest -q tests/test_license_permissions_quota.py tests/test_account_data_isolation.py --tb=short` 通过，7 passed。
+- `admin-web` 执行 `pnpm typecheck` 和 `pnpm exec vite build --outDir /tmp/daxi-admin-auth-quota-build-2` 通过。构建存在已有的 Vite 大 chunk warning，未阻断构建。未执行浏览器手工交互验收。
+- `git diff --check` 通过。
+### Notes
+- 改动文件包括 `server/config.py`、`server/deps.py`、`server/routers/admin_licenses.py`、`server/services/license_service.py`、`server/seed.py`、`admin-web/src/api/licenses.ts`、`admin-web/src/pages/license/LicensesPage.tsx`、`tests/test_license_permissions_quota.py`、`tests/test_account_data_isolation.py`、`docs/architecture/license-permission-and-quota.md`、`docs/architecture/central-platform-design.md`、`docs/README.md` 和本文件。
+- 本轮未提交、未推送、未部署。回滚时回退上述源码、测试和文档差异即可，数据库无需迁移，已有授权密钥和设备绑定不会被修改。若只需放宽角色菜单，可恢复 `server/seed.py` 中的默认角色权限并重新运行服务初始化。

@@ -43,6 +43,12 @@ export interface LicenseEventItem {
   createdAt: string;
 }
 
+export interface LicenseQuota {
+  limit: number;
+  used: number;
+  remaining: number;
+}
+
 export const licensesApi = {
   list: (params: {
     keyword?: string;
@@ -51,7 +57,14 @@ export const licensesApi = {
     page?: number;
     pageSize?: number;
   }) =>
-    apiRequest<{ items: LicenseItem[]; total: number; page: number; pageSize: number }>({
+    apiRequest<{
+      items: LicenseItem[];
+      total: number;
+      page: number;
+      pageSize: number;
+      batchMax: number;
+      quota: LicenseQuota | null;
+    }>({
       url: '/licenses',
       method: 'GET',
       params,
@@ -64,7 +77,7 @@ export const licensesApi = {
     expiresAt?: string | null;
     ownerUserId?: number | null;
   }) =>
-    apiRequestWithMessage<{ items: LicenseItem[]; count: number }>({
+    apiRequestWithMessage<{ items: LicenseItem[]; count: number; quota: LicenseQuota }>({
       url: '/licenses/batch',
       method: 'POST',
       data: payload,

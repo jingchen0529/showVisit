@@ -350,7 +350,10 @@ _VIEWER_AUTH_CODES = {
     "ticket:crawl_run:list",
     "ticket:city:list",
     "ticket:platform:list",
+    "license:list",
 }
+
+_LICENSE_MUTATION_AUTH_CODES = {"license:create", "license:toggle", "license:revoke"}
 
 
 def seed_rbac(db: Session) -> None:
@@ -374,11 +377,22 @@ def seed_rbac(db: Session) -> None:
             elif code == "operator":
                 role.menus = [
                     m
-                    for m in all_menus
-                    if m.auth_code.startswith(("dashboard:", "ticket:", "license:", "release:"))
+                    for m in role.menus
+                    if m.auth_code not in _LICENSE_MUTATION_AUTH_CODES
                 ]
+                existing_ids = {m.id for m in role.menus}
+                role.menus.extend(
+                    m
+                    for m in all_menus
+                    if m.id not in existing_ids
+                    and m.auth_code.startswith(("dashboard:", "ticket:", "license:", "release:"))
+                    and m.auth_code not in _LICENSE_MUTATION_AUTH_CODES
+                )
             elif code == "viewer":
-                role.menus = [m for m in all_menus if m.auth_code in _VIEWER_AUTH_CODES]
+                existing_ids = {m.id for m in role.menus}
+                role.menus.extend(
+                    m for m in all_menus if m.id not in existing_ids and m.auth_code in _VIEWER_AUTH_CODES
+                )
         elif created_menus:
             existing_ids = {m.id for m in role.menus}
             if code == "operator":

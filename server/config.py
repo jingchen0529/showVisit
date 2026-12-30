@@ -24,6 +24,9 @@ class ServerSettings(BaseSettings):
     admin_refresh_token_days: int = 7
     # 桌面端强联网短令牌：到期或重启必须重新向中央服务端校验
     client_token_minutes: int = 60
+    # 授权签发由超级管理员执行，按归属账号限制单次数量与现存未吊销密钥总量。
+    license_batch_max: int = 20
+    license_owner_quota: int = 100
     # 用于加密中央配置中的打码平台凭据；未显式设置时从 JWT 密钥派生。
     config_encryption_key: str = ""
 

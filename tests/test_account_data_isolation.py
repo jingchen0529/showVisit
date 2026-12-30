@@ -169,7 +169,7 @@ def test_full_per_account_isolation_web_and_desktop(tmp_path: Path):
         alice_opts = client.get("/api/admin/system/users/options", headers=alice_headers).json()["data"]
         assert [u["id"] for u in alice_opts] == [alice_id]
 
-        # 2. 超管分别给 alice、bob 签发密钥；alice 自己再签发 1 把，但禁止替 bob 签发
+        # 2. 超管分别给 alice、bob 签发密钥，普通账号只能查看自己的密钥
         lic_a1 = client.post(
             "/api/admin/licenses/batch",
             headers=super_headers,
@@ -185,31 +185,22 @@ def test_full_per_account_isolation_web_and_desktop(tmp_path: Path):
         ).json()["data"]["items"][0]
         assert lic_b1["ownerUserId"] == bob_id
 
-        lic_a2_resp = client.post(
-            "/api/admin/licenses/batch",
-            headers=alice_headers,
-            json={"count": 1, "label": "Alice-Self"},
-        )
-        assert lic_a2_resp.status_code == 200
-        lic_a2 = lic_a2_resp.json()["data"]["items"][0]
-        assert lic_a2["ownerUserId"] == alice_id
-
         assert (
             client.post(
                 "/api/admin/licenses/batch",
                 headers=alice_headers,
-                json={"count": 1, "label": "Cross", "ownerUserId": bob_id},
+                json={"count": 1, "label": "Alice-Self"},
             ).status_code
             == 403
         )
 
         # 密钥列表隔离 + 超管按归属筛选
         alice_lics = client.get("/api/admin/licenses", headers=alice_headers).json()["data"]
-        assert {x["id"] for x in alice_lics["items"]} == {lic_a1["id"], lic_a2["id"]}
+        assert {x["id"] for x in alice_lics["items"]} == {lic_a1["id"]}
         bob_lics = client.get("/api/admin/licenses", headers=bob_headers).json()["data"]
         assert {x["id"] for x in bob_lics["items"]} == {lic_b1["id"]}
         all_lics = client.get("/api/admin/licenses", headers=super_headers).json()["data"]
-        assert all_lics["total"] == 3
+        assert all_lics["total"] == 2
         super_only_bob = client.get(
             "/api/admin/licenses", headers=super_headers, params={"ownerUserId": bob_id}
         ).json()["data"]
@@ -328,7 +319,7 @@ def test_full_per_account_isolation_web_and_desktop(tmp_path: Path):
         assert client.get(f"/api/admin/crawl-runs/{run_b}", headers=alice_headers).status_code == 403
         assert client.get("/api/admin/crawl-runs/summary", headers=alice_headers).json()["data"]["totalRuns"] == 1
         assert client.get("/api/admin/crawl-runs/summary", headers=super_headers).json()["data"]["totalRuns"] == 2
-        assert len(client.get("/api/admin/crawl-runs/summary", headers=alice_headers).json()["data"]["licenses"]) == 2
+        assert len(client.get("/api/admin/crawl-runs/summary", headers=alice_headers).json()["data"]["licenses"]) == 1
 
         # 6. 迁移任务隔离
         job_a = uuid4().hex
@@ -348,12 +339,12 @@ def test_full_per_account_isolation_web_and_desktop(tmp_path: Path):
         dash_b = client.get("/api/admin/dashboard/overview", headers=bob_headers).json()["data"]
         dash_all = client.get("/api/admin/dashboard/overview", headers=super_headers).json()["data"]
         assert dash_a["shows"]["total"] == 2
-        assert dash_a["licenses"]["total"] == 2
+        assert dash_a["licenses"]["total"] == 1
         assert dash_b["shows"]["total"] == 2
         assert dash_b["licenses"]["total"] == 1
         assert dash_all["shows"]["total"] == 4
-        assert dash_all["licenses"]["total"] == 3
-        assert all(ev["licenseId"] in {lic_a1["id"], lic_a2["id"]} for ev in dash_a["recentLicenseEvents"])
+        assert dash_all["licenses"]["total"] == 2
+        assert all(ev["licenseId"] == lic_a1["id"] for ev in dash_a["recentLicenseEvents"])
 
         dev_a = client.get("/api/admin/releases/devices", headers=alice_headers).json()["data"]
         assert [d["licenseId"] for d in dev_a["devices"]] == [lic_a1["id"]]

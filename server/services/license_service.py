@@ -17,6 +17,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.clock import utc_now
+from server.config import get_settings
 from server.models import (
     AdminUser,
     CloudCrawlRun,
@@ -137,14 +138,41 @@ def batch_create_licenses(
     created_by: int | None = None,
     owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    if count < 1 or count > 200:
-        raise HTTPException(status_code=400, detail="单次批量签发数量需在 1 ~ 200 之间")
+    settings = get_settings()
+    batch_max = get_license_batch_max()
+    owner_quota = max(1, int(settings.license_owner_quota))
+    if count < 1 or count > batch_max:
+        raise HTTPException(
+            status_code=400,
+            detail=f"单次批量签发数量需在 1 ~ {batch_max} 之间",
+        )
     target_owner_id = owner_user_id if owner_user_id is not None else created_by
     owner_user: AdminUser | None = None
     if target_owner_id is not None:
-        owner_user = db.get(AdminUser, target_owner_id)
+        owner_user = db.execute(
+            select(AdminUser)
+            .where(AdminUser.id == target_owner_id)
+            .with_for_update()
+        ).scalar_one_or_none()
         if owner_user is None:
             raise HTTPException(status_code=400, detail="指定的归属账号不存在")
+        used = int(
+            db.scalar(
+                select(func.count(LicenseKey.id)).where(
+                    LicenseKey.owner_user_id == target_owner_id,
+                    LicenseKey.status.in_(("unused", "bound", "disabled")),
+                )
+            )
+            or 0
+        )
+        if used + count > owner_quota:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"归属账号当前有 {used} 把未吊销密钥，配额为 {owner_quota} 把，"
+                    f"本次最多还能签发 {max(owner_quota - used, 0)} 把"
+                ),
+            )
     owner_admin = _format_owner_admin(owner_user)
 
     exp = to_naive_utc(expires_at)
@@ -180,6 +208,25 @@ def batch_create_licenses(
         item["plaintextKey"] = raw_key
         results.append(item)
     return results
+
+
+def get_license_batch_max() -> int:
+    return max(1, int(get_settings().license_batch_max))
+
+
+def get_license_quota(db: Session, owner_user_id: int) -> dict[str, int]:
+    settings = get_settings()
+    limit = max(1, int(settings.license_owner_quota))
+    used = int(
+        db.scalar(
+            select(func.count(LicenseKey.id)).where(
+                LicenseKey.owner_user_id == owner_user_id,
+                LicenseKey.status.in_(("unused", "bound", "disabled")),
+            )
+        )
+        or 0
+    )
+    return {"limit": limit, "used": used, "remaining": max(limit - used, 0)}
 
 
 def list_licenses(
@@ -258,6 +305,8 @@ def list_licenses(
         "total": total,
         "page": page,
         "pageSize": page_size,
+        "batchMax": get_license_batch_max(),
+        "quota": get_license_quota(db, owner_user_id) if owner_user_id is not None else None,
     }
 
 

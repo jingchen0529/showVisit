@@ -151,6 +151,15 @@ def require_permission(auth_code: str) -> Callable[..., AdminPrincipal]:
     return _checker
 
 
+def require_super_admin(
+    principal: AdminPrincipal = Depends(get_current_admin),
+) -> AdminPrincipal:
+    """授权签发与生命周期变更仅允许超级管理员。"""
+    if not principal.can_view_all_data:
+        raise HTTPException(status_code=403, detail="仅超级管理员可操作授权密钥")
+    return principal
+
+
 def record_audit(
     db: Session,
     principal: AdminPrincipal | None,
