@@ -382,3 +382,14 @@
 - 超级管理员的写操作未使用有效生产账号在浏览器中单独执行，已由本地接口测试覆盖 `require_super_admin`、单次上限、归属账号配额和拒绝审计路径。
 ### Notes
 - 当前回滚点为 `/opt/daxi/backups/pre-dc0491a-20261230-074740`、镜像 `daxi-server:28d4e5d-qwhd1` 和静态目录 `/var/www/daxi/24ab2c8`。回滚时恢复备份中的 `compose.yaml` 与 `app.nginx`，执行 `docker compose up -d`，再运行 `nginx -t && systemctl reload nginx`。数据库无需回滚。
+
+## 2026-12-30 - Task: 后台全站页面 UI 样式统一与抽屉弹窗层级修复部署
+### What was done
+- 提交并推送 `8e9683f` 到远端 `main`：在 `App.tsx`、`AdminLayout.tsx` 与 `global.css` 建立全站统一的页面头（`.admin-page-head`）、KPI 指标网格（`.admin-kpi-grid`）、筛选卡（`.admin-filter-card`）、一体化表格卡（`.admin-table-card`）、紧凑数据表（`.admin-table`）及抽屉分区样式，全局关闭按钮二字自动插空格并统一 32px 控件高度与亮/暗色语义令牌。
+- 逐页重构全部 15 个后台页面及抽屉/弹窗：修复 `CrawlRunsPage` 因 `.show-action-bar` 缺失导致筛选控件零间距贴死的问题；统一总览、演出、采集记录、城市、平台、授权、版本、账号、角色、菜单、审计、系统配置、个人中心、登录及异常页的间距、表格密度、移动端自适应与暗色模式；修复菜单弹窗双列表单宽度与系统配置页眉标/暗色硬编码；将演出详情抽屉与版本产物抽屉内打开的同级弹窗（图片预览、清单预览、发布确认等）显式提升至 `zIndex={1200}`，彻底解决抽屉盖住图片预览弹窗的问题。
+- 本次仅涉及前端静态资源，未触及后端镜像、数据库结构或桌面端安装包；在 `qwhd` 上传静态产物至 `/var/www/daxi/8e9683f`，备份 `/opt/daxi/app.nginx` 至 `/opt/daxi/app.nginx.before-8e9683f` 后切换 Nginx `root` 并平滑重载；`daxi-server-1`（`daxi-server:dc0491a-qwhd1`）、`daxi-postgres-1` 及同机 `qwhd.idaolue.com` 均保持原状。
+### Testing
+- 本地验证：`pnpm --dir admin-web typecheck` 与 `vite build` 零错误通过；全站 CSS 类名核对无缺失；Playwright Chromium 完成 `1440x900`（亮色全 14 页 + 抽屉 + 暗色 3 页）与 `390x844`（移动端 4 页）共 21 组渲染与交互验证，全部满足 `overflow=0`、`touching=[]` 与零控制台/页面报错；专项验证演出详情抽屉内点击海报预览与版本抽屉内预览清单弹窗层级均为 `1200 > 1000` 且置顶无遮挡。
+- 线上验证：`https://daxi.idaolue.com/` 已切换至 `index-C1T5Ue60.js` 与 `index-Cl01GBfY.css`（确认包含 `.admin-filter-card`、`.admin-kpi-grid`、`.admin-page-head`、`.admin-table-card`、`.show-action-bar`），JS/CSS 返回 200；`/api/health` 返回 200，`/api/releases/latest.json` 保持 `1.0.38`，`daxi-server-1` 与 `daxi-postgres-1` 均 healthy，`https://qwhd.idaolue.com/` 返回 302 正常。
+### Notes
+- 回滚方式：在 `qwhd` 将 `/opt/daxi/app.nginx.before-8e9683f` 覆盖回 `/opt/daxi/app.nginx`（指向 `/var/www/daxi/dc0491a`），执行 `nginx -t && systemctl reload nginx` 即可瞬间回退，无需重启后端容器或处理数据库。
