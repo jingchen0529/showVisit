@@ -284,3 +284,13 @@
 ### Notes
 - server/services/release_service.py 负责文件校验、统计和清理，server/routers/admin_releases.py 负责发布提交、清理结果与审计，tests/test_server_releases.py 覆盖回归。admin-web/src/pages/release/ReleasesPage.tsx 更新发布交互，admin-web/src/layouts/AdminLayout.tsx、admin-web/src/stores/uiStore.ts 和 admin-web/src/styles/global.css 处理窄屏。BUILD.md、docs/architecture/central-platform-design.md 和 progress.md 说明使用及恢复步骤。
 - 回滚点 98220d6。回退发布逻辑需同步回退后台前后端。已删除的包不会随代码回退恢复，需要从本机 desktop/dist 保存的原包和签名补传，再确认上线。
+
+## 2026-12-30 - Task: 部署采集平台后台优化与新版发布清理流程
+### What was done
+- 提交并推送 9e4aef8 到远端 main。qwhd 已备份数据库、角色信息、compose、Nginx 配置和容器标识，备份目录为 /opt/daxi/backups/pre-9e4aef8-20261230-131643。数据库备份已在隔离 PostgreSQL 容器恢复，版本号和版本资产数量一致。
+- qwhd 的 daxi 服务切换到镜像 daxi-server:9e4aef8-qwhd1，后台静态资源切换到 /var/www/daxi/9e4aef8。切换使用备用端口和 Nginx 平滑 reload，另一个 qwhd 网站保持原配置和容器不变。
+### Testing
+- 线上服务健康检查返回 200，qwhd 登录页返回 200，Nginx 配置检查通过，PostgreSQL 容器 ID 与备份前一致，服务容器健康且带有 9e4ef8 revision。
+- 线上浏览器标题为「采集平台」，公开更新清单为已由用户此前上线的 v1.0.38。部署前数据库已只有该版本的 5 个文件，部署过程未触发发布清理。当前管理员初始环境密码已不再有效，登录接口返回 401，未重置账号。
+### Notes
+- 服务器回滚点为 /opt/daxi/backups/pre-9e4ef8-20261230-131643、镜像 daxi-server:acd683e-qwhd1 和静态目录 /var/www/daxi/acd683e。回滚需恢复备份配置、切换镜像和 Nginx root 后 reload。此次部署没有删除线上安装包。
