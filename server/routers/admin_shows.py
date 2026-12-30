@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.repositories.show_repo import ShowQuery
+from app.services.migration_records import invalid_count
 from server.deps import (
     AdminPrincipal,
     client_ip_from,
@@ -20,6 +22,7 @@ from server.deps import (
     record_audit,
     require_permission,
 )
+from server.models import LicenseKey
 from server.responses import vben_ok
 from server.services import migration_service, show_service
 
@@ -182,13 +185,16 @@ _MAX_SQLITE_UPLOAD_BYTES = 200 * 1024 * 1024  # 200 MB
 async def admin_import_sqlite(
     request: Request,
     file: UploadFile = File(...),
+    license_id: int | None = Form(None, gt=0),
     principal: AdminPrincipal = Depends(require_permission("ticket:show:edit")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """后台直接上传客户本地 daxi.sqlite3 文件，分批无损合并进云端 PostgreSQL。"""
+    """后台上传客户授权提供的 daxi.sqlite3 文件并分批导入。"""
     filename = (file.filename or "upload.sqlite3").strip()
     tmp_path: Path | None = None
     try:
+        if license_id is not None and db.get(LicenseKey, license_id) is None:
+            raise HTTPException(400, "未找到对应的客户授权编号")
         written = 0
         with tempfile.NamedTemporaryFile(
             prefix="daxi_import_", suffix=".sqlite3", delete=False
@@ -205,7 +211,9 @@ async def admin_import_sqlite(
                         detail="上传的 SQLite 文件超过 200MB 上限，请改用服务端 CLI `python -m server.migrate_sqlite` 导入",
                     )
                 tmp.write(chunk)
-        result = migration_service.import_sqlite_file(db, tmp_path)
+        result = migration_service.import_sqlite_file(db, tmp_path, origin="admin", license_id=license_id)
+    except sqlite3.DatabaseError as exc:
+        raise HTTPException(status_code=400, detail="旧库损坏或表结构不兼容，请检查原文件") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
@@ -219,17 +227,20 @@ async def admin_import_sqlite(
         action="ticket.show.import_sqlite",
         target_type="sqlite_import",
         target_id=filename,
-        detail=result["summary"],
+        detail={**result["summary"], "job_id": result["job_id"], "license_id": license_id},
         ip=client_ip_from(request),
     )
     db.commit()
+    invalid = invalid_count(result["summary"])
+    status = f"有 {invalid} 条无效记录未导入，请检查原库" if invalid else "导入完成"
     return vben_ok(
         {"filename": filename, **result},
         message=(
-            f"导入完成：新增演出 {result['summary']['shows_inserted']} 条，"
+            f"{status}。新增演出 {result['summary']['shows_inserted']} 条，"
             f"更新 {result['summary']['shows_updated']} 条，"
             f"跳过重复 {result['summary']['shows_unchanged']} 条，"
-            f"防劣化保留 {result['summary']['shows_protected']} 条"
+            f"保留云端 {result['summary']['shows_protected']} 条。"
+            f"另有 {result['summary']['manual_prices']} 条人工改价，待审核 {result['summary']['conflicts']} 条"
         ),
     )
 

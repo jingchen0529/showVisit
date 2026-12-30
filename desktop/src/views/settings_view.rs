@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::config::AppearancePref;
 use crate::models::{
-    BingtuoBalanceResponse, LicenseStatus, LocalMigrationInfo, MigrationSummary, ProxyTestResponse,
+    BingtuoBalanceResponse, LicenseStatus, LocalMigrationInfo, ProxyTestResponse,
     PublicSettings,
 };
 use crate::theme::{
@@ -42,7 +42,7 @@ pub struct SettingsViewState {
     // License & local migration
     pub license_verifying: bool,
     pub local_migrating: bool,
-    pub last_migration_summary: Option<MigrationSummary>,
+    pub confirm_upload: bool,
     pub copied_fp_until: Option<Instant>,
     // Bingtuo
     pub bingtuo_user: String,
@@ -84,7 +84,7 @@ impl SettingsViewState {
             active_section: SettingsSection::All,
             license_verifying: false,
             local_migrating: false,
-            last_migration_summary: None,
+            confirm_upload: false,
             copied_fp_until: None,
             bingtuo_user: String::new(),
             bingtuo_pass: String::new(),
@@ -560,7 +560,7 @@ impl SettingsViewState {
                                     ui.badge("待上传").warning();
                                 }
                             });
-                            ui.text("将本机旧版 daxi.sqlite3 中的演出、原始详情与采集记录分批上传至云端，保留原始采集时间并按防劣化规则去重合并。")
+                            ui.text("先备份再分批上传。原库保留在本机，断网后可继续。")
                                 .text_sm()
                                 .muted();
                         });
@@ -576,14 +576,17 @@ impl SettingsViewState {
                                 *action = SettingsAction::RefreshLocalData;
                             }
                             let can_migrate = !self.local_migrating
-                                && local_migration.is_some_and(|m| m.has_data)
+                                && self.confirm_upload
+                                && local_migration.is_some_and(|m| m.has_data && m.error.is_none())
                                 && unlocked;
                             let label = if self.local_migrating {
                                 "正在分批上传…"
+                            } else if local_migration.is_some_and(|m| m.confirmed_batches > 0) {
+                                "继续上传"
                             } else if local_migration.is_some_and(|m| m.already_migrated) {
                                 "再次核对补传"
                             } else {
-                                "一键上传历史数据"
+                                "备份并上传"
                             };
                             if ui
                                 .button(label)
@@ -593,11 +596,32 @@ impl SettingsViewState {
                                 .clicked()
                             {
                                 self.local_migrating = true;
+                                self.confirm_upload = false;
                                 *action = SettingsAction::RunLocalMigration;
                             }
                         });
                     });
 
+                if let Some(info) = local_migration {
+                    ui.text(format!("旧库位置：{}", info.path)).text_sm().muted();
+                    if let Some(error) = &info.error {
+                        ui.alert(format!("旧库读取失败：{error}")).danger();
+                    } else if info.has_data && !self.local_migrating {
+                        if info.restart {
+                            ui.alert("上次任务已回滚或已不存在，确认后将从第一批重新上传。").warning();
+                        }
+                        ui.checkbox(
+                            &mut self.confirm_upload,
+                            "我确认共享演出、票档和人工修订。采集记录按授权客户单独保存。",
+                        );
+                    }
+                    if info.confirmed_batches > 0 {
+                        ui.text(format!("已核对 {} 批，可从下一批继续", info.confirmed_batches));
+                    }
+                    if let Some(id) = &info.job_id {
+                        ui.text(format!("迁移任务：{}", id)).text_sm().muted();
+                    }
+                }
                 ui.grid_cols(3).w_fill().gap(10).children(|ui| {
                     metric_tile(
                         ui,
@@ -606,7 +630,7 @@ impl SettingsViewState {
                     );
                     metric_tile(
                         ui,
-                        "本地原始详情",
+                        "本地详情记录",
                         &local_migration
                             .map(|m| m.raw_items)
                             .unwrap_or(0)
@@ -622,21 +646,32 @@ impl SettingsViewState {
                     );
                 });
 
-                if let Some(s) = self
-                    .last_migration_summary
-                    .as_ref()
-                    .or_else(|| local_migration.and_then(|m| m.last_summary.as_ref()))
-                {
-                    ui.alert(format!(
-                        "最近上传结果：新增演出 {}，更新 {}，未变跳过 {}，防劣化保留 {}；原始详情写入 {}；采集记录新增 {}。",
+                if let Some(s) = local_migration.and_then(|m| m.last_summary.as_ref()) {
+                    if s.manual_prices > 0 {
+                        ui.alert(format!(
+                            "{} 条人工改价已提交，其中 {} 条待管理员审核。",
+                            s.manual_prices, s.conflicts
+                        )).warning();
+                    }
+                    let result = format!(
+                        "新增 {} 场，更新 {} 场，未变 {} 场，保留云端 {} 场。详情写入 {} 条，采集记录新增 {} 条。",
                         s.shows_inserted,
                         s.shows_updated,
                         s.shows_unchanged,
                         s.shows_protected,
                         s.raw_written,
                         s.runs_inserted
-                    ))
-                    .success();
+                    );
+                    if s.invalid_count() > 0 {
+                        ui.alert(format!(
+                            "{} 未上传的无效记录：演出 {}，详情 {}，采集记录 {}。请检查旧库后补传。",
+                            result, s.shows_invalid, s.raw_invalid, s.runs_invalid
+                        )).warning();
+                    } else if local_migration.is_some_and(|m| m.already_migrated) {
+                        ui.alert(result).success();
+                    } else {
+                        ui.alert(result).warning();
+                    }
                 }
             }
         });
@@ -1645,12 +1680,14 @@ mod tests {
         };
 
         let cloud_migration = LocalMigrationInfo {
+            path: "~/Library/Application Support/daxi/daxi.sqlite3".into(),
             shows: 4286,
             raw_items: 9120,
             crawl_runs: 64,
             has_data: true,
             already_migrated: false,
             last_summary: None,
+            ..Default::default()
         };
 
         let out_dir = std::env::var("DAXI_RENDER_SNAPSHOT_DIR")

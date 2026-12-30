@@ -236,3 +236,19 @@
 - 核对 BUILD.md 与发布入口 --help。运行 .venv/bin/python -m pytest -q tests/test_release_workflow.py tests/test_server_releases.py -k 'release_workflow or desktop_upload_stays_draft'，7 项通过。git diff --check 通过。此次未触发实际发布。
 ### Notes
 - 仅修改 AGENTS.md 和追加 progress.md。回滚可删除 AGENTS.md 新增的“桌面端打包发布”节，保留进度记录。脚本参数未变。
+
+## 2026-12-30 - Task: 老客户桌面历史库迁移、人工修订审核和批次回滚
+### What was done
+- 按用户确认的范围在本地开发。演出、票档和人工修订共享，采集记录按客户授权编号保存。未指定编号的离线文件用独立文件摘要区分。未连接生产库、未上传真实客户数据、未发布。
+- 桌面端检测常用旧目录，展示旧库路径和数量，要求勾选确认。校验本地一致性备份，从已确认批次继续上传。按服务地址、客户、设备、数据库和 WAL 状态区分任务。处理期间变库、坏行、回执缺失均不会误报完成。
+- 服务端按场次保护较新数据，允许另一客户补充缺失场次，保留原始票档和人工改价。冲突先保留云端，审核采用后展示、导出和后续重采保留人工定价。后台演出管理增加任务列表、批次明细、错误行定位、补传入口、审核和受保护的回滚。
+### Testing
+- 独立 DAXI_DATA_DIR 下运行 .venv/bin/python -m pytest -q --tb=short -rs --disable-warnings，964 通过、3 跳过（验证码样本缺失）、7 个警告。迁移专项 21 项通过，覆盖跨客户隔离、重复批次、丢失回执、授权变化、WAL、损坏备份、时间先后、人工改价、补场次及后续改动保护。
+- 用 v1.0.0、v1.0.36 标签内的原版存储代码在临时目录生成合成库。早期库 1 条拆为 2 场，v1.0.36 的 320 元人工价保留。再次导入未新增，旧库文件哈希不变。
+- 本机临时 PostgreSQL 仅监听私有 Unix socket，执行 alembic upgrade head、downgrade 20261225_0001、再次 upgrade head，验证幂等、归属、审核和批次回滚，测试后已停止。临时 SQLite + FastAPI + Chromium 实测后台上传、坏行警告、补传入口、人工价 180 → 320 审核及回滚到 180，数据库与界面一致。
+- 设置 DAXI_BUNDLED_SERVER_URL 后 cargo test --manifest-path desktop/Cargo.toml -q 为 27 通过，cargo build --release --manifest-path desktop/Cargo.toml 成功，检查了迁移卡片离屏渲染。admin-web 下 pnpm typecheck 和 pnpm exec vite build（临时输出目录）通过。git diff --check 通过。未在真实客户机器上覆盖安装或进行大库实测。
+### Notes
+- 旧库读取、确认与导出涉及 app/routers/license.py、app/services/local_migration.py、migration_records.py、export.py。桌面端涉及 desktop/src/api.rs、app.rs、models.rs、domain/source_catalog.rs、views/settings_view.rs。
+- 中央服务涉及 server/main.py、models.py、migrate_sqlite.py、migrations/versions/20261230_0002_history_migration.py、routers/admin_shows.py、client_data.py、migrations.py、services/migration_service.py、migration_jobs.py、show_service.py。后台涉及 admin-web/src/api/shows.ts、pages/ticket/ShowsPage.tsx 和 MigrationManager.tsx。
+- 测试为 tests/test_local_migration.py 和 tests/test_server_platform.py。文档为 docs/README.md、docs/历史数据迁移.md 及本机按项目约定不入库的 docs/客户使用手册.md。旧版只有人工改价具备明确标记，其他编辑随演出字段合并，不能还原完整编辑历史。
+- 程序回滚点为 ff84142。部署前先备份数据库，先更新服务端及后台再更新客户端。已导入业务数据须在新后台从后往前逐批回滚，保留后续改动。回退程序时先保留迁移表及回执，数据库降级不能撤销已导入数据，详见 docs/历史数据迁移.md。

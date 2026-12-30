@@ -1,24 +1,29 @@
-"""历史本地 SQLite 数据无损迁移入云服务（防劣化合并 + 保留首采/确认时间 + 幂等去重）。"""
+"""迁移历史演出、结构化详情和采集统计，保护云端较新数据及完整场次。"""
 
 from __future__ import annotations
 
 import hashlib
-import logging
-import sqlite3
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import orjson
-from pydantic import ValidationError
-from sqlalchemy import delete, select, tuple_
+from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
 from app.core.clock import utc_now
 from app.models import RawShowItem, Show
 from app.pipeline.normalize import split_show_by_sessions
 from app.repositories.storage.sqlite_store import SqliteStorage
+from app.services.migration_records import (
+    TABLES,
+    check_receipt,
+    empty_migration_summary,
+    inspect_sqlite_file,
+    iter_sqlite_migration_batches,
+    merge_summary,
+    migration_payload,
+)
 from server.models import CloudCrawlRun, CloudShow
 from server.services.show_service import (
     _apply_raw,
@@ -27,23 +32,19 @@ from server.services.show_service import (
     _strip_timestamps,
 )
 
-logger = logging.getLogger(__name__)
-
-_SQLITE_MAGIC = b"SQLite format 3\x00"
-
 
 def _earlier_iso(a: str | None, b: str | None) -> str | None:
-    vals = [v.strip() for v in (a, b) if isinstance(v, str) and v.strip()]
-    return min(vals) if vals else None
+    vals = [dt for v in (a, b) if (dt := _parse_naive_utc(v)) is not None]
+    return min(vals).isoformat() if vals else None
 
 
 def _later_iso(a: str | None, b: str | None) -> str | None:
-    vals = [v.strip() for v in (a, b) if isinstance(v, str) and v.strip()]
-    return max(vals) if vals else None
+    vals = [dt for v in (a, b) if (dt := _parse_naive_utc(v)) is not None]
+    return max(vals).isoformat() if vals else None
 
 
 def _parse_naive_utc(value: str | None) -> datetime | None:
-    if not value or not value.strip():
+    if not isinstance(value, str) or not value.strip():
         return None
     raw = value.strip()
     if raw.endswith("Z"):
@@ -60,6 +61,12 @@ def _parse_naive_utc(value: str | None) -> datetime | None:
     return dt
 
 
+def _is_newer(incoming: str | None, stored: str | None) -> bool:
+    current = _parse_naive_utc(stored)
+    candidate = _parse_naive_utc(incoming)
+    return candidate is not None and (current is None or candidate > current)
+
+
 def _run_dedupe_key(payload: dict[str, Any], created_at: str | None) -> str:
     clean = {k: v for k, v in payload.items() if k != "_migration_key"}
     blob = orjson.dumps(
@@ -67,204 +74,6 @@ def _run_dedupe_key(payload: dict[str, Any], created_at: str | None) -> str:
         option=orjson.OPT_SORT_KEYS,
     )
     return hashlib.sha256(blob).hexdigest()
-
-
-def validate_sqlite_file(db_path: Path) -> None:
-    if not db_path.exists() or not db_path.is_file():
-        raise ValueError(f"SQLite 文件不存在: {db_path}")
-    with db_path.open("rb") as f:
-        header = f.read(16)
-    if header != _SQLITE_MAGIC:
-        raise ValueError("无效的 SQLite 数据库文件（文件头校验失败）")
-
-
-def _open_readonly_sqlite(db_path: Path) -> sqlite3.Connection:
-    validate_sqlite_file(db_path)
-    conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-
-def inspect_sqlite_file(db_path: Path) -> dict[str, Any]:
-    """只读检查本地 SQLite 库结构与记录数，绝不修改原文件。"""
-    if not db_path.exists():
-        return {
-            "exists": False,
-            "path": str(db_path),
-            "file_size_bytes": 0,
-            "shows": 0,
-            "raw_items": 0,
-            "crawl_runs": 0,
-            "has_last_confirmed_at": False,
-        }
-    with _open_readonly_sqlite(db_path) as conn:
-        tables = {
-            str(r[0])
-            for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
-        }
-
-        def _count(table: str) -> int:
-            if table not in tables:
-                return 0
-            row = conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()
-            return int(row["n"]) if row else 0
-
-        has_last_confirmed = False
-        if "shows" in tables:
-            cols = {
-                str(r[1])
-                for r in conn.execute("PRAGMA table_info(shows)").fetchall()
-            }
-            has_last_confirmed = "last_confirmed_at" in cols
-
-        return {
-            "exists": True,
-            "path": str(db_path),
-            "file_size_bytes": db_path.stat().st_size,
-            "shows": _count("shows"),
-            "raw_items": _count("raw_items"),
-            "crawl_runs": _count("crawl_runs"),
-            "has_last_confirmed_at": has_last_confirmed,
-        }
-
-
-def iter_sqlite_migration_batches(
-    db_path: Path,
-    *,
-    batch_size: int = 120,
-) -> Iterator[dict[str, list[dict[str, Any]]]]:
-    """按批流式读取 SQLite 的 raw_items / shows / crawl_runs。
-
-    关键约束：shows 按 (source, source_id) 排序并按项目边界切批，确保同一演出项目的
-    多个场次永远落在同一批次，避免跨批误判项目完整度。
-    """
-    batch_size = max(10, min(int(batch_size), 500))
-    with _open_readonly_sqlite(db_path) as conn:
-        tables = {
-            str(r[0])
-            for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
-        }
-
-        # 1. raw_items
-        if "raw_items" in tables:
-            cur = conn.execute(
-                "SELECT payload, crawled_at FROM raw_items ORDER BY id ASC"
-            )
-            buf: list[dict[str, Any]] = []
-            for row in cur:
-                try:
-                    payload = orjson.loads(row["payload"])
-                except (orjson.JSONDecodeError, TypeError):
-                    continue
-                if isinstance(payload, dict):
-                    buf.append(
-                        {
-                            "payload": payload,
-                            "crawled_at": row["crawled_at"],
-                        }
-                    )
-                if len(buf) >= batch_size:
-                    yield {"raw_items": buf, "shows": [], "crawl_runs": []}
-                    buf = []
-            if buf:
-                yield {"raw_items": buf, "shows": [], "crawl_runs": []}
-
-        # 2. shows（按 (source, source_id) 完整分组切批）
-        if "shows" in tables:
-            cols = {
-                str(r[1])
-                for r in conn.execute("PRAGMA table_info(shows)").fetchall()
-            }
-            if "last_confirmed_at" in cols:
-                sql = (
-                    "SELECT source, source_id, payload, crawled_at, last_confirmed_at "
-                    "FROM shows ORDER BY source ASC, source_id ASC, id ASC"
-                )
-            else:
-                sql = (
-                    "SELECT source, source_id, payload, crawled_at, crawled_at AS last_confirmed_at "
-                    "FROM shows ORDER BY source ASC, source_id ASC, id ASC"
-                )
-            cur = conn.execute(sql)
-            buf = []
-            current_key: tuple[str, str] | None = None
-            for row in cur:
-                row_key = (str(row["source"] or ""), str(row["source_id"] or ""))
-                if (
-                    buf
-                    and len(buf) >= batch_size
-                    and row_key != current_key
-                ):
-                    yield {"raw_items": [], "shows": buf, "crawl_runs": []}
-                    buf = []
-                current_key = row_key
-                try:
-                    payload = orjson.loads(row["payload"])
-                except (orjson.JSONDecodeError, TypeError):
-                    continue
-                if isinstance(payload, dict):
-                    buf.append(
-                        {
-                            "payload": payload,
-                            "crawled_at": row["crawled_at"],
-                            "last_confirmed_at": row["last_confirmed_at"]
-                            or row["crawled_at"],
-                        }
-                    )
-            if buf:
-                yield {"raw_items": [], "shows": buf, "crawl_runs": []}
-
-        # 3. crawl_runs
-        if "crawl_runs" in tables:
-            cur = conn.execute(
-                "SELECT payload, created_at FROM crawl_runs ORDER BY id ASC"
-            )
-            buf = []
-            for row in cur:
-                try:
-                    payload = orjson.loads(row["payload"])
-                except (orjson.JSONDecodeError, TypeError):
-                    continue
-                if isinstance(payload, dict):
-                    buf.append(
-                        {
-                            "payload": payload,
-                            "created_at": row["created_at"],
-                        }
-                    )
-                if len(buf) >= batch_size:
-                    yield {"raw_items": [], "shows": [], "crawl_runs": buf}
-                    buf = []
-            if buf:
-                yield {"raw_items": [], "shows": [], "crawl_runs": buf}
-
-
-def empty_migration_summary() -> dict[str, int]:
-    return {
-        "shows_received": 0,
-        "shows_inserted": 0,
-        "shows_updated": 0,
-        "shows_unchanged": 0,
-        "shows_protected": 0,
-        "shows_invalid": 0,
-        "raw_received": 0,
-        "raw_written": 0,
-        "raw_protected": 0,
-        "raw_invalid": 0,
-        "runs_received": 0,
-        "runs_inserted": 0,
-        "runs_skipped": 0,
-    }
-
-
-def merge_summary(total: dict[str, int], part: dict[str, int]) -> dict[str, int]:
-    for key in total:
-        total[key] += int(part.get(key, 0))
-    return total
 
 
 def ingest_migration_batch(
@@ -275,6 +84,10 @@ def ingest_migration_batch(
     crawl_runs: list[dict[str, Any]] | None = None,
     license_id: int | None = None,
     device_fingerprint: str = "",
+    issues: list[dict[str, Any]] | None = None,
+    failures: list[dict[str, str]] | None = None,
+    references: set[tuple[str, str]] | None = None,
+    commit: bool = True,
 ) -> dict[str, int]:
     """将一批历史数据按防劣化规则与时间合并策略安全写入云端库。"""
     summary = empty_migration_summary()
@@ -282,24 +95,44 @@ def ingest_migration_batch(
     show_records = show_records or []
     crawl_runs = crawl_runs or []
 
+    def reject(table: str, rec: dict[str, Any], reason: str) -> None:
+        summary[f"{TABLES[table]}_invalid"] += 1
+        if failures is not None:
+            row = str(rec.get("source_row", ""))[:200] if isinstance(rec, dict) else ""
+            failures.append({"table": table, "row": row, "reason": reason})
+
     # 1. raw_items（复用防劣化保护）
     summary["raw_received"] = len(raw_records)
     parsed_raw: list[RawShowItem] = []
     for rec in raw_records:
         payload = rec.get("payload") if isinstance(rec, dict) and "payload" in rec else rec
-        if not isinstance(payload, dict):
-            summary["raw_invalid"] += 1
+        payload = migration_payload("raw_items", payload)
+        if not payload or not payload.get("source_id"):
+            reject("raw_items", rec, "内容无法解析或缺少项目编号")
             continue
-        if isinstance(rec, dict) and rec.get("crawled_at") and not payload.get("crawled_at"):
-            payload = {**payload, "crawled_at": rec["crawled_at"]}
+        stamp = _parse_naive_utc(rec.get("crawled_at") or payload.get("crawled_at"))
+        if stamp is None:
+            reject("raw_items", rec, "采集时间无效")
+            continue
         try:
-            parsed_raw.append(RawShowItem.model_validate(payload))
-        except ValidationError:
-            summary["raw_invalid"] += 1
+            item = RawShowItem.model_validate({**payload, "crawled_at": stamp})
+            SqliteStorage._raw_session_quality(item.model_dump(mode="json"))
+            parsed_raw.append(item)
+        except (ValueError, TypeError):
+            reject("raw_items", rec, "详情字段无效")
     if parsed_raw:
-        unique_raw, existing_raw, protected_raw = _prepare_raw(db, parsed_raw)
+        # 同批同项目有多份快照时也按采集时间比较，不能依赖旧库行号。
+        parsed_raw.sort(key=lambda item: item.crawled_at)
+        unique_raw, existing_raw, protected_raw = _prepare_raw(db, parsed_raw, lock_rows=True)
+        for item in unique_raw:
+            key = (item.source.value, item.source_id)
+            old = existing_raw.get(key)
+            if old and references is not None:
+                references.add(("raw_items", str(old.id)))
+            if old and not _is_newer(item.crawled_at.isoformat(), old.crawled_at):
+                protected_raw.add(key)
         summary["raw_written"] = _apply_raw(db, unique_raw, existing_raw, protected_raw)
-        summary["raw_protected"] = len(protected_raw)
+        summary["raw_protected"] = len(parsed_raw) - summary["raw_written"]
 
     # 2. shows（按场次拆分 + 保留首采 min(crawled_at) & 最近确认 max(last_confirmed_at) + 防劣化）
     summary["shows_received"] = len(show_records)
@@ -315,18 +148,30 @@ def ingest_migration_batch(
             col_confirmed = (
                 rec.get("last_confirmed_at") if isinstance(rec, dict) else None
             )
-        if not isinstance(payload, dict):
-            summary["shows_invalid"] += 1
+        payload = migration_payload("shows", payload)
+        if payload is None:
+            reject("shows", rec, "演出内容无法解析")
             continue
         try:
             show = Show.model_validate(payload)
-        except ValidationError:
-            summary["shows_invalid"] += 1
+            split_list = split_show_by_sessions(show) if show.sessions else [show]
+            if show.extras.get("price_edited"):
+                summary["manual_prices"] += 1
+                # 旧版按场次记录改价。重新拆场时不能用原票档覆盖修订价。
+                if len(split_list) != 1:
+                    raise ValueError("无法将人工改价归到特定场次")
+                split_list[0].price = show.price
+                split_list[0].extras.update(
+                    price_edited=True, session_price_missing=False, price_raw=show.price.raw,
+                )
+            for key in ("ticket_sessions_requested", "dropped_invalid_sessions", "ticket_tier_count"):
+                int(show.extras.get(key) or 0)
+        except (ValueError, TypeError):
+            reject("shows", rec, "演出字段无效或人工改价无法对应唯一场次")
             continue
-        fallback_crawled = show.crawled_at.isoformat() if show.crawled_at else None
-        eff_crawled = col_crawled or fallback_crawled
-        eff_confirmed = col_confirmed or eff_crawled
-        split_list = split_show_by_sessions(show) if show.sessions else [show]
+        # 缺失时间的历史记录不能使用模型默认的“当前时间”抢占云端数据。
+        eff_crawled = _earlier_iso(col_crawled or payload.get("crawled_at"), None)
+        eff_confirmed = _later_iso(col_confirmed, eff_crawled)
         for s in split_list:
             expanded.append((s, eff_crawled, eff_confirmed))
 
@@ -347,6 +192,7 @@ def ingest_migration_batch(
                     select(CloudShow)
                     .where(tuple_(CloudShow.source, CloudShow.source_id).in_(chunk))
                     .order_by(CloudShow.id.asc())
+                    .with_for_update()
                 )
                 .scalars()
                 .all()
@@ -390,34 +236,54 @@ def ingest_migration_batch(
             elif old_tiers > new_tiers and not new_complete:
                 protected_keys.add(key)
 
-        accepted_ids_by_key: dict[tuple[str, str], list[str]] = {}
+        replacement_times: dict[tuple[str, str], str | None] = {}
         for s, eff_crawled, eff_confirmed in expanded:
             key = (s.source.value, s.source_id)
             old_row = existing_by_id.get(s.id)
-            if key in protected_keys:
+            if old_row and references is not None:
+                references.add(("shows", s.id))
+            # 项目不完整时仍可补充此前没有的真实场次，不能补入列表兜底行。
+            if old_row is None and key in protected_keys and not (s.sessions and s.start_time):
                 summary["shows_protected"] += 1
-                # 即便被防劣化拦下，仍合并历史首采/最近确认边界时间，不丢历史轨迹
-                if old_row is not None:
-                    old_row.crawled_at = _earlier_iso(old_row.crawled_at, eff_crawled)
-                    old_row.last_confirmed_at = _later_iso(
-                        old_row.last_confirmed_at, eff_confirmed
-                    )
                 continue
 
-            if s.source_id:
-                accepted_ids_by_key.setdefault(key, []).append(s.id)
+            if s.source_id and s.sessions and s.start_time and key not in protected_keys:
+                replacement_times[key] = _later_iso(replacement_times.get(key), eff_confirmed)
 
             payload = s.model_dump(mode="json")
             if old_row is not None:
                 merged_crawled = _earlier_iso(old_row.crawled_at, eff_crawled)
                 merged_confirmed = _later_iso(old_row.last_confirmed_at, eff_confirmed)
+                newer = _is_newer(eff_confirmed, old_row.last_confirmed_at or old_row.crawled_at)
+                old_row.crawled_at = merged_crawled
+                old_row.last_confirmed_at = merged_confirmed
                 if _strip_timestamps(old_row.payload) == _strip_timestamps(payload):
-                    old_row.crawled_at = merged_crawled
-                    old_row.last_confirmed_at = merged_confirmed
                     summary["shows_unchanged"] += 1
                     continue
 
                 grp, detail_pending, detail_complete, tier_count = _extract_index_fields(s)
+                manual = bool(s.extras.get("price_edited"))
+                cloud_manual = bool((old_row.payload.get("extras") or {}).get("price_edited"))
+                different_price = payload["price"] != old_row.payload.get("price")
+                if manual and different_price:
+                    summary["conflicts"] += 1
+                    summary["shows_protected"] += 1
+                    if issues is not None:
+                        issues.append({
+                            "id": s.id, "title": s.title, "start_time": old_row.start_time,
+                            "cloud_price": old_row.payload.get("price"),
+                            "incoming_price": payload["price"], "decision": "pending",
+                        })
+                    continue
+                if (
+                    not newer
+                    or key in protected_keys
+                    or cloud_manual
+                    or (old_row.detail_complete and not detail_complete)
+                    or (old_row.ticket_tier_count and not tier_count)
+                ):
+                    summary["shows_protected"] += 1
+                    continue
                 old_row.title = s.title
                 old_row.city = s.venue.city
                 old_row.venue_name = s.venue.name
@@ -433,9 +299,7 @@ def ingest_migration_batch(
                 old_row.detail_complete = detail_complete
                 old_row.ticket_tier_count = tier_count
                 old_row.payload = payload
-                old_row.crawled_at = merged_crawled
                 old_row.normalized_at = s.normalized_at.isoformat() if s.normalized_at else None
-                old_row.last_confirmed_at = merged_confirmed
                 if license_id is not None:
                     old_row.last_license_id = license_id
                 summary["shows_updated"] += 1
@@ -469,29 +333,28 @@ def ingest_migration_batch(
                 existing_by_id[s.id] = new_row
                 summary["shows_inserted"] += 1
 
-        # 历史多端合并只清理已被真实场次替代的列表兜底行，绝不删除其他客户端已上传的真实场次行
-        for (source, source_id), ids in accepted_ids_by_key.items():
-            project_id = f"{source}:{source_id}"
-            if any(rid.startswith(f"{project_id}:s:") for rid in ids):
-                fallback_ids = [
-                    fid for fid in (project_id, f"{project_id}:1") if fid not in ids
-                ]
-                if fallback_ids:
-                    db.execute(
-                        delete(CloudShow).where(
-                            CloudShow.source == source,
-                            CloudShow.source_id == source_id,
-                            CloudShow.id.in_(fallback_ids),
-                        )
-                    )
+        # 列表兜底也是云端记录。仅允许较新的真实场次替代未人工改价的旧兜底。
+        for key, confirmed in replacement_times.items():
+            project_id = f"{key[0]}:{key[1]}"
+            for row in existing_by_key.get(key, []):
+                if (
+                    row.id in (project_id, f"{project_id}:1")
+                    and not row.payload.get("sessions")
+                    and not (row.payload.get("extras") or {}).get("price_edited")
+                    and _is_newer(confirmed, row.last_confirmed_at or row.crawled_at)
+                ):
+                    db.delete(row)
 
     # 3. crawl_runs（幂等指纹去重）
     summary["runs_received"] = len(crawl_runs)
     if crawl_runs:
         existing_run_keys: set[str] = set()
-        for existing_payload, existing_created in db.execute(
-            select(CloudCrawlRun.payload, CloudCrawlRun.created_at)
-        ).all():
+        owner_records = select(CloudCrawlRun.payload, CloudCrawlRun.created_at).where(
+            CloudCrawlRun.license_id == license_id
+        )
+        if license_id is None:
+            owner_records = owner_records.where(CloudCrawlRun.device_fingerprint == device_fingerprint)
+        for existing_payload, existing_created in db.execute(owner_records):
             if isinstance(existing_payload, dict):
                 key = existing_payload.get("_migration_key")
                 if isinstance(key, str) and key:
@@ -511,7 +374,9 @@ def ingest_migration_batch(
                 else rec
             )
             created_str = rec.get("created_at") if isinstance(rec, dict) else None
-            if not isinstance(payload, dict):
+            payload = migration_payload("crawl_runs", payload)
+            if payload is None:
+                reject("crawl_runs", rec, "采集记录无法解析")
                 continue
             dedupe_key = _run_dedupe_key(payload, created_str)
             if dedupe_key in existing_run_keys:
@@ -529,7 +394,8 @@ def ingest_migration_batch(
             )
             summary["runs_inserted"] += 1
 
-    db.commit()
+    if commit:
+        db.commit()
     return summary
 
 
@@ -540,23 +406,34 @@ def import_sqlite_file(
     license_id: int | None = None,
     device_fingerprint: str = "",
     batch_size: int = 120,
+    origin: str = "cli",
 ) -> dict[str, Any]:
-    """在服务端直接读取 SQLite 文件并分批无损合入云端 PostgreSQL。"""
+    """在服务端读取 SQLite 文件，分批合入云端并按来源行核对结果。"""
     info = inspect_sqlite_file(db_path)
+    if not info["exists"] or not (info["shows"] or info["raw_items"] or info["crawl_runs"]):
+        raise ValueError("未找到可导入的历史演出、原始详情或采集记录")
+    from uuid import uuid4
+
+    from server.services.migration_jobs import apply_batch
+
+    job_id = uuid4().hex
+    counts = {table: info[table] for table in TABLES}
+    if license_id is None and counts["crawl_runs"]:
+        # 管理员未提供授权编号时按原库隔离，不能把不同离线客户的任务混为同一人。
+        with db_path.open("rb") as stream:
+            device_fingerprint = "offline:" + hashlib.file_digest(stream, "sha256").hexdigest()
     total = empty_migration_summary()
     batches = 0
     for batch in iter_sqlite_migration_batches(db_path, batch_size=batch_size):
-        part = ingest_migration_batch(
-            db,
-            raw_records=batch["raw_items"],
-            show_records=batch["shows"],
-            crawl_runs=batch["crawl_runs"],
-            license_id=license_id,
+        part = apply_batch(
+            db, job_id, batches + 1, counts, batch, origin=origin, license_id=license_id,
             device_fingerprint=device_fingerprint,
         )
         merge_summary(total, part)
         batches += 1
+    check_receipt(info, total)
     return {
+        "job_id": job_id,
         "source_info": info,
         "batches": batches,
         "summary": total,

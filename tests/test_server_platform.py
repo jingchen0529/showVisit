@@ -694,3 +694,327 @@ def test_local_sqlite_migration_desktop_admin_and_cli(
             set_license_client(None)
             monkeypatch.undo()
             paths.data_dir.cache_clear()
+
+
+@pytest.fixture
+def migration_db(tmp_path):
+    from server.db import init_database
+
+    mgr = DatabaseManager(f"sqlite:///{tmp_path / 'migration.sqlite3'}")
+    init_database(mgr.engine)
+    with mgr.session_factory() as db:
+        yield db
+    mgr.engine.dispose()
+
+
+def test_migration_old_prices_cannot_replace_newer_cloud_data(migration_db):
+    from server.models import CloudRawItem, CloudShow
+    from server.services.migration_service import ingest_migration_batch
+
+    db = migration_db
+    for stamp, price in [("2026-10-20T00:00:00", 380), ("2026-06-01T00:00:00", 180)]:
+        raw, show = _build_complete_show(
+            "age", "同一场", [("one", "2026-12-22T20:00:00", price)]
+        )
+        raw.crawled_at = show.crawled_at = datetime.fromisoformat(stamp)
+        ingest_migration_batch(
+            db,
+            show_records=[{"payload": show.model_dump(mode="json"), "last_confirmed_at": stamp}],
+            raw_records=[{"payload": raw.model_dump(mode="json"), "crawled_at": stamp}],
+        )
+    db.expire_all()
+    row = db.query(CloudShow).one()
+    assert row.min_price == 380
+    assert row.crawled_at == "2026-06-01T00:00:00"
+    assert row.last_confirmed_at == "2026-10-20T00:00:00"
+    assert db.query(CloudRawItem).one().payload["sessions_raw"][0]["ticket_tiers"][0]["price"] == 380
+
+
+def test_migration_incomplete_project_can_contribute_a_different_session(migration_db):
+    from server.models import CloudShow
+    from server.services.migration_service import ingest_migration_batch
+
+    db = migration_db
+    for sid, day in [("A", 22), ("B", 23), ("B", 23)]:
+        _, show = _build_complete_show(
+            "series", "另一个客户的场次", [(sid, f"2026-12-{day}T20:00:00", 180)]
+        )
+        if sid == "B":
+            show.extras.update(detail_complete=False, ticket_sessions_failed=1)
+        ingest_migration_batch(db, show_records=[show.model_dump(mode="json")])
+    assert sorted(r.start_time for r in db.query(CloudShow)) == [
+        "2026-12-22T20:00:00", "2026-12-23T20:00:00"
+    ]
+
+
+def test_migration_cloud_manual_price_survives_newer_history(migration_db):
+    from server.models import CloudShow
+    from server.services import show_service
+    from server.services.migration_service import ingest_migration_batch
+
+    db = migration_db
+    _, show = _build_complete_show(
+        "edited", "人工修订", [("one", "2026-12-22T20:00:00", 180)]
+    )
+    show.crawled_at = datetime(2026, 4, 1)
+    record = {"payload": show.model_dump(mode="json"), "last_confirmed_at": "2026-04-01"}
+    ingest_migration_batch(db, show_records=[record])
+    key = db.query(CloudShow).one().id
+    show_service.update_show(db, key, {"price": {"min_price": 320, "max_price": 320}})
+    record["last_confirmed_at"] = "2026-11-01"
+    ingest_migration_batch(db, show_records=[record])
+    db.expire_all()
+    assert db.get(CloudShow, key).min_price == 320
+
+
+def test_migration_counts_unreadable_rows_in_all_tables(tmp_path, migration_db):
+    import sqlite3
+
+    from app.repositories.storage.sqlite_store import SqliteStorage
+    from server.services.migration_service import import_sqlite_file
+
+    source = tmp_path / "bad.sqlite3"
+    store = SqliteStorage(tmp_path, db_path=source)
+    raw, show = _build_complete_show(
+        "bad", "部分损坏", [("a", "2026-12-22T20:00:00", 180),
+                         ("b", "2026-12-23T20:00:00", 280),
+                         ("c", "2026-12-24T20:00:00", 380)]
+    )
+    store.save_checkpoint([raw], [show])
+    with sqlite3.connect(source) as con:
+        con.execute("UPDATE shows SET payload='invalid' WHERE id=(SELECT min(id) FROM shows)")
+        con.execute("UPDATE shows SET payload='{}' WHERE id=(SELECT max(id) FROM shows)")
+        con.execute("UPDATE raw_items SET payload='[]'")
+        con.execute("INSERT INTO crawl_runs(payload) VALUES ('not-json')")
+    result = import_sqlite_file(migration_db, source)
+    summary = result["summary"]
+    assert summary["shows_inserted"] == 1
+    assert summary["shows_invalid"] == 2
+    assert summary["raw_invalid"] == 1
+    assert summary["runs_invalid"] == 1
+    from server.models import MigrationBatch
+    failures = [
+        error for batch in migration_db.query(MigrationBatch) for error in batch.failures
+    ]
+    assert sorted(item["table"] for item in failures) == ["crawl_runs", "raw_items", "shows", "shows"]
+    assert all(item["row"] and item["reason"] and "payload" not in item for item in failures)
+
+
+def test_migration_shares_manual_price_but_not_private_capture_fields(tmp_path, migration_db):
+    import json
+    import sqlite3
+
+    from app.repositories.show_repo import ShowRepository
+    from app.repositories.storage.sqlite_store import SqliteStorage
+    from app.services.migration_records import iter_sqlite_migration_batches
+    from server.models import CloudShow
+    from server.services.migration_service import import_sqlite_file
+
+    source = tmp_path / "manual.sqlite3"
+    store = SqliteStorage(tmp_path, db_path=source)
+    raw, show = _build_complete_show(
+        "manual", "带原票档的人工改价", [("one", "2026-12-22T20:00:00", 180)]
+    )
+    raw.raw_payload["headers"] = {"Cookie": "private-data"}
+    raw.raw_payload["record"] = {"token": "private-data"}
+    raw.url = "https://example.test/show?id=123&token=private-data"
+    show.extras["private_note"] = "private-data"
+    show.extras["performers"] = ["甲演员", "乙演员"]
+    show.extras["pictures"] = ["https://example.test/poster.jpg?token=private-data"]
+    store.save_checkpoint([raw], [show])
+    with sqlite3.connect(source) as con:
+        key = con.execute("SELECT id FROM shows").fetchone()[0]
+        con.execute("""INSERT INTO crawl_runs(payload)
+            VALUES ('{"raw_count": 1, "output_path": "private-data", "errors": ["private-data"]}')""")
+    ShowRepository(source).update_show(
+        key, {"price": {"min_price": 320, "max_price": 320, "raw": "客户手工报价"}}
+    )
+    batches = list(iter_sqlite_migration_batches(source))
+    outgoing = json.dumps(batches, ensure_ascii=False)
+    assert "客户手工报价" in outgoing
+    assert "private-data" not in outgoing
+    assert "id=123" in outgoing
+    result = import_sqlite_file(migration_db, source)
+    assert result["summary"]["manual_prices"] == 1
+    uploaded = migration_db.query(CloudShow).one()
+    assert uploaded.min_price == 320
+    assert uploaded.payload["extras"].get("price_edited")
+    assert uploaded.payload["extras"]["performers"] == ["甲演员", "乙演员"]
+    assert uploaded.payload["extras"]["pictures"] == ["https://example.test/poster.jpg"]
+    assert uploaded.payload["sessions"][0]["ticket_tiers"][0]["price"] == 180
+    from app.services.export import _price
+    assert _price(uploaded.payload) == "320"
+    from server.services import show_service
+    show_service.ingest_shows(migration_db, [show])
+    migration_db.expire_all()
+    assert migration_db.query(CloudShow).one().min_price == 320
+    with sqlite3.connect(source) as con:
+        assert con.execute("SELECT min_price FROM shows").fetchone()[0] == 320
+
+
+def test_migration_crawl_history_deduplicates_per_license(migration_db):
+    from server.models import CloudCrawlRun
+    from server.services.migration_service import ingest_migration_batch
+
+    for owner in (100, 200, 100):
+        ingest_migration_batch(
+            migration_db, license_id=owner,
+            crawl_runs=[{"payload": {"raw_count": 3}, "created_at": "2026-11-01T10:00:00"}],
+        )
+    assert sorted(row.license_id for row in migration_db.query(CloudCrawlRun)) == [100, 200]
+
+
+def test_migration_does_not_delete_more_recent_or_manually_edited_cloud_fallback(migration_db):
+    from server.models import CloudShow
+    from server.services import show_service
+    from server.services.migration_service import ingest_migration_batch
+
+    db = migration_db
+    for project, edited in (("new", False), ("manual", True), ("replace", False)):
+        _, full = _build_complete_show(
+            project, "列表兜底", [("one", "2026-12-22T20:00:00", 180)]
+        )
+        fallback = full.model_copy(deep=True)
+        fallback.sessions = []
+        fallback.extras = {"detail_complete": False}
+        fallback.crawled_at = datetime(2026, 11 if project == "new" else 2, 1)
+        full.crawled_at = datetime(2026, 10, 1)
+        ingest_migration_batch(db, show_records=[fallback.model_dump(mode="json")])
+        if edited:
+            show_service.update_show(db, fallback.id, {"price": {"min_price": 320}})
+        ingest_migration_batch(db, show_records=[full.model_dump(mode="json")])
+        assert (db.get(CloudShow, fallback.id) is None) == (project == "replace")
+        assert db.query(CloudShow).filter_by(source_id=project).count() == (
+            1 if project == "replace" else 2
+        )
+
+
+def test_migration_duplicate_raw_prefers_newer_and_accounts_for_both_rows(migration_db):
+    from server.models import CloudRawItem
+    from server.services.migration_service import ingest_migration_batch
+
+    data = [{"source": "damai", "source_id": "sample", "title": title, "crawled_at": stamp}
+            for title, stamp in [("new", "2026-11-25T16:01:00Z"), ("old", "2026-11-26T00:00:00+08:00")]]
+    summary = ingest_migration_batch(migration_db, raw_records=data)
+    assert migration_db.query(CloudRawItem).one().title == "new"
+    assert summary["raw_written"] == 1
+    assert summary["raw_protected"] == 1
+
+
+def test_migration_job_idempotency_owner_conflict_and_guarded_rollback(migration_db):
+    from fastapi import HTTPException
+    from server.models import CloudCrawlRun, CloudRawItem, CloudShow, MigrationBatch
+    from server.services import migration_jobs as jobs, show_service
+
+    db = migration_db
+    raw, show = _build_complete_show("task", "共享人工修订", [("S1", "2027-01-01T20:00:00", 180)])
+    show.extras["price_edited"] = True
+    show.price.min_price = show.price.max_price = 320
+    batch = {
+        "shows": [{"payload": show.model_dump(mode="json")}],
+        "raw_items": [{"payload": raw.model_dump(mode="json")}],
+        "crawl_runs": [{"payload": {"raw_count": 1}, "created_at": "2026-12-30"}],
+    }
+    counts = dict.fromkeys(batch, 1)
+
+    def send(key, owner=1):
+        return jobs.apply_batch(db, key, 1, counts, batch, license_id=owner, origin="desktop")
+
+    result = send("first")
+    assert send("first") == result
+    assert db.query(CloudCrawlRun).count() == 1
+    with pytest.raises(HTTPException) as denied:
+        send("first", 2)
+    assert denied.value.status_code == 404
+    batch["shows"][0]["payload"]["price"].update(min_price=420, max_price=420)
+    with pytest.raises(HTTPException) as mismatch:
+        send("first")
+    assert mismatch.value.status_code == 409
+    assert send("second", 2)["conflicts"] == 1
+    current = db.query(CloudShow).one()
+    assert current.min_price == 320
+    assert db.get(MigrationBatch, ("second", 1)).issues[0]["id"] == current.id
+    jobs.resolve_issue(db, "second", 1, 0, "accept")
+    db.commit()
+    assert current.min_price == 420
+    assert db.query(CloudCrawlRun).count() == 2
+    assert jobs.rollback_batch(db, "second", 1)["skipped"] == 0
+    db.commit()
+    db.expire_all()
+    assert db.query(CloudShow).one().min_price == 320
+    assert db.query(CloudCrawlRun).one().license_id == 1
+    show_service.update_show(db, current.id, {"title": "其他客户后续修订"})
+    assert jobs.rollback_batch(db, "first", 1)["skipped"] == 1
+    db.commit()
+    assert db.query(CloudShow).one().title == "其他客户后续修订"
+    assert db.query(CloudCrawlRun).count() == db.query(CloudRawItem).count() == 0
+
+
+def test_migration_rollback_preserves_another_customers_identical_show(migration_db):
+    from server.models import CloudShow
+    from server.services import migration_jobs
+
+    db = migration_db
+    _, show = _build_complete_show(
+        "repeat", "多客户共用", [("A", "2026-12-22T19:00:00", 320)]
+    )
+    rows = {"shows": [show.model_dump(mode="json")], "raw_items": [], "crawl_runs": []}
+    counts = {key: len(value) for key, value in rows.items()}
+    for customer in (1, 2):
+        migration_jobs.apply_batch(
+            db, str(customer), 1, counts, rows, license_id=customer, origin="desktop"
+        )
+    assert migration_jobs.rollback_batch(db, "1", 1)["skipped"] == 1
+    db.commit()
+    assert db.query(CloudShow).count() == 1
+
+
+def test_migration_api_ownership_replay_review_and_rollback(tmp_path):
+    from uuid import uuid4
+
+    manager, client = _make_server_client(f"sqlite:///{tmp_path / 'api.sqlite3'}")
+    with client:
+        admin = _admin_login(client)
+        assert client.get("/api/admin/migrations").status_code == 401
+        issued = client.post("/api/admin/licenses/batch", headers=admin, json={"count": 2}).json()
+        clients = []
+        for i, license_info in enumerate(issued["data"]["items"]):
+            fp = str(i + 2) * 64
+            auth = client.post("/api/client/license/activate", json={
+                "license_key": license_info["plaintextKey"], "device_fingerprint": fp,
+                "device_name": "migration-test", "device_os": "macos", "app_version": "test",
+            })
+            assert auth.status_code == 200, auth.text
+            clients.append({"Authorization": "Bearer " + auth.json()["access_token"],
+                            "X-Device-Fingerprint": fp})
+
+        path = "/api/client/migrations/" + uuid4().hex
+        _, show = _build_complete_show(
+            "client", "旧库迁移演出", [("s1", "2026-12-22T19:00:00", 180)]
+        )
+        body = {"counts": {"shows": 1, "raw_items": 0, "crawl_runs": 1},
+                "shows": [show.model_dump(mode="json")]}
+        assert client.post(path + "/batches/2", headers=clients[0], json=body).status_code == 409
+        first = client.post(path + "/batches/1", headers=clients[0], json=body)
+        assert first.status_code == 200, first.text
+        assert client.post(path + "/batches/1", headers=clients[0], json=body).json() == first.json()
+        assert client.get(path, headers=clients[0]).json()["status"] == "uploading"
+        assert client.get(path, headers=clients[1]).status_code == 404
+        assert client.post(path + "/batches/1", headers=clients[1], json=body).status_code == 404
+        second = {"counts": body["counts"], "crawl_runs": [{"payload": {"show_count": 1}}]}
+        assert client.post(path + "/batches/2", headers=clients[0], json=second).status_code == 200
+        assert client.get(path, headers=clients[0]).json()["status"] == "completed"
+        assert client.get("/api/admin/migrations", headers=clients[0]).status_code == 401
+        result = client.get("/api/admin/migrations", headers=admin).json()["data"]
+        assert result["total"] == 1
+        job = result["items"][0]
+        assert job["license_id"] == issued["data"]["items"][0]["id"]
+        assert job["batches"] == 2
+        admin_path = "/api/admin/migrations/" + job["id"]
+        assert client.get(admin_path, headers=admin).json()["data"]["total"] == 2
+        rollback = admin_path + "/batches/1/rollback"
+        assert client.post(rollback, headers=admin, json={"confirm": False}).status_code == 422
+        assert client.post(rollback, headers=admin, json={"confirm": True}).json()["data"]["restored"] == 1
+        assert client.get(path, headers=clients[0]).json()["status"] == "partial_rollback"
+        assert client.post(path + "/batches/1", headers=clients[0], json=body).status_code == 409
+    manager.engine.dispose()

@@ -208,6 +208,15 @@ pub fn is_session_price_missing(row: &ShowItem) -> bool {
 }
 
 pub fn format_price_ladder(row: &ShowItem) -> String {
+    if row.extra_bool("price_edited")
+        && let Some(p) = &row.price
+    {
+        return match (p.min_price, p.max_price) {
+            (Some(a), Some(b)) if a != b => format!("{}|{}", fmt_price_number(a), fmt_price_number(b)),
+            (Some(v), _) | (_, Some(v)) => fmt_price_number(v),
+            _ => p.raw.clone().unwrap_or_default(),
+        };
+    }
     let raw_direct = row
         .price
         .as_ref()
@@ -621,6 +630,15 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(format_price_ladder(&show), "180|280");
+        show.extras.insert("price_edited".into(), true.into());
+        show.price = Some(PriceInfo {
+            min_price: Some(320.0),
+            max_price: Some(320.0),
+            raw: Some("180|280".into()),
+            ..Default::default()
+        });
+        assert_eq!(format_price_ladder(&show), "320");
+        show.extras.remove("price_edited");
 
         show.sessions = vec![ShowSession::default()];
         show.price = Some(PriceInfo {

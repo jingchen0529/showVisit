@@ -34,6 +34,7 @@ import {
 } from '@ant-design/icons';
 import { showsApi, type ClearPreviewResult, type ShowRecord } from '@/api/shows';
 import { Permission } from '@/components/Permission';
+import { MigrationManager } from './MigrationManager';
 import {
   PERF_STATE_META,
   SHOW_STATUS_META,
@@ -64,6 +65,7 @@ export function ShowsPage() {
   const [detailShow, setDetailShow] = useState<ShowRecord | null>(null);
   const [editingShow, setEditingShow] = useState<ShowRecord | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [importLicense, setImportLicense] = useState<number | null>(null);
   const [importing, setImporting] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
   const [clearScope, setClearScope] = useState<'selected' | 'filtered' | 'all'>('filtered');
@@ -355,7 +357,11 @@ export function ShowsPage() {
 
         <Space wrap>
           <Permission code="ticket:show:edit">
-            <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>
+            <MigrationManager refresh={refresh} retry={(license) => {
+              setImportLicense(license);
+              setImportOpen(true);
+            }} />
+            <Button icon={<UploadOutlined />} onClick={() => { setImportLicense(null); setImportOpen(true); }}>
               导入历史 SQLite
             </Button>
           </Permission>
@@ -644,9 +650,12 @@ export function ShowsPage() {
           type="info"
           showIcon
           style={{ marginBottom: 14 }}
-          title="支持无损合并导入"
-          description="系统会自动保留首次采集时间并执行防劣化保护，不覆盖已完整的高质量详情（单文件上限 200MB）。"
+          title="历史演出将合并到共享库"
+          description="此处上传整个文件。请先关闭旧客户端，确认客户已授权并保留备份。系统按场次合并，人工修订也会共享，采集记录按客户保存。单文件上限 200 MB。"
         />
+        <InputNumber value={importLicense} min={1} precision={0} disabled={importing}
+          style={{ width: '100%', marginBottom: 14 }} onChange={setImportLicense}
+          placeholder="客户授权编号（非密钥），留空将按独立离线库保存" />
         <Upload.Dragger
           accept=".sqlite3,.db,.sqlite"
           multiple={false}
@@ -655,9 +664,15 @@ export function ShowsPage() {
           customRequest={async (opts) => {
             setImporting(true);
             try {
-              const res = await showsApi.importSqlite(opts.file as File);
-              message.success(res.message);
-              setImportOpen(false);
+              const res = await showsApi.importSqlite(opts.file as File, importLicense);
+              void queryClient.invalidateQueries({ queryKey: ['migrations'] });
+              const s = res.data.summary;
+              if (s.shows_invalid || s.raw_invalid || s.runs_invalid || s.conflicts) {
+                message.warning(res.message, 10);
+              } else {
+                message.success(res.message);
+                setImportOpen(false);
+              }
               refresh();
               opts.onSuccess?.(res.data);
             } catch (err) {

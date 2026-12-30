@@ -53,7 +53,8 @@ impl ApiClient {
         let config = Agent::config_builder()
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_global(Some(Duration::from_secs(300)))
+            // 旧库按批上传，网络超时由随包后端的单批请求控制。
+            .timeout_global(None)
             .build();
         Self {
             agent: config.into(),
@@ -170,8 +171,11 @@ impl ApiClient {
         self.get_json("/license/local-data")
     }
 
-    pub fn migrate_local_to_cloud(&self) -> Result<MigrateLocalResponse, ApiError> {
-        ApiClient::long_running().post_empty("/license/migrate-local")
+    pub fn migrate_local_to_cloud(&self, info: &LocalMigrationInfo) -> Result<MigrateLocalResponse, ApiError> {
+        ApiClient::long_running().post_json(
+            "/license/migrate-local",
+            &serde_json::json!({"source_key": info.source_key, "restart": info.restart}),
+        )
     }
 
     pub fn get_stats(&self) -> Result<StatsResponse, ApiError> {

@@ -69,6 +69,16 @@ pub struct ActivateLicenseRequest {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct MigrationSummary {
     #[serde(default)]
+    pub conflicts: u64,
+    #[serde(default)]
+    pub manual_prices: u64,
+    #[serde(default)]
+    pub shows_invalid: u64,
+    #[serde(default)]
+    pub raw_invalid: u64,
+    #[serde(default)]
+    pub runs_invalid: u64,
+    #[serde(default)]
     pub shows_inserted: u64,
     #[serde(default)]
     pub shows_updated: u64,
@@ -82,8 +92,26 @@ pub struct MigrationSummary {
     pub runs_inserted: u64,
 }
 
+impl MigrationSummary {
+    pub fn invalid_count(&self) -> u64 {
+        self.shows_invalid + self.raw_invalid + self.runs_invalid
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct LocalMigrationInfo {
+    #[serde(default)]
+    pub source_key: String,
+    #[serde(default)]
+    pub restart: bool,
+    #[serde(default)]
+    pub job_id: Option<String>,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub confirmed_batches: u64,
     #[serde(default)]
     pub has_data: bool,
     #[serde(default)]

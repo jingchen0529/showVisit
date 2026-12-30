@@ -126,9 +126,10 @@ export const showsApi = {
       data: { ...payload, confirm: true },
     }),
 
-  importSqlite: (file: File) => {
+  importSqlite: (file: File, licenseId: number | null = null) => {
     const form = new FormData();
     form.append('file', file);
+    if (licenseId) form.append('license_id', String(licenseId));
     return apiRequestWithMessage<{
       filename: string;
       summary: Record<string, number>;

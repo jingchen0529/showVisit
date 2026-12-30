@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from app.core.device import DeviceIdentity, get_device_identity
 from app.services.license_client import LicenseLockedError, get_license_client
 from app.services.local_migration import (
-    inspect_local_sqlite,
+    inspect_migration_status,
     migrate_local_sqlite_to_cloud,
 )
 from app.services.remote_config import sync_remote_captcha_config
@@ -75,12 +75,17 @@ def verify_desktop_license() -> dict[str, Any]:
 
 @router.get("/local-data")
 def inspect_local_data() -> dict[str, Any]:
-    """检查客户本机是否留存旧版 daxi.sqlite3 历史数据（只读，绝不修改本地库）。"""
-    return inspect_local_sqlite()
+    """只读检查本机旧库，并核对已上传任务的审核与回滚状态。"""
+    return inspect_migration_status()
+
+
+class MigrationChoice(BaseModel):
+    source_key: str = Field(min_length=64, max_length=64)
+    restart: bool = False
 
 
 @router.post("/migrate-local")
-async def migrate_local_data() -> dict[str, Any]:
+async def migrate_local_data(body: MigrationChoice | None = None) -> dict[str, Any]:
     """将客户本机历史 daxi.sqlite3 中的演出/原始详情/采集记录一键分批上传至云端库。"""
     lic = get_license_client()
     if not lic.is_cloud_enabled():
@@ -88,7 +93,11 @@ async def migrate_local_data() -> dict[str, Any]:
     if not lic.is_unlocked():
         raise HTTPException(status_code=403, detail="请先完成授权密钥解锁后再上传历史数据")
     try:
-        return await asyncio.to_thread(migrate_local_sqlite_to_cloud)
+        return await asyncio.to_thread(
+            migrate_local_sqlite_to_cloud,
+            expected_source=body.source_key if body else None,
+            restart=bool(body and body.restart),
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except LicenseLockedError as exc:

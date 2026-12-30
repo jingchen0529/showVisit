@@ -108,8 +108,9 @@ def _price(show: dict[str, Any]) -> str:
     """
     sessions = show.get("sessions") or []
     extras = show.get("extras") or {}
+    # 人工修订优先展示，原始票档仍保留在场次明细。
     prices: list[float] = []
-    for s in sessions:
+    for s in ([] if extras.get("price_edited") else sessions):
         for t in s.get("ticket_tiers") or []:
             p = t.get("price")
             if isinstance(p, (int, float)):
@@ -120,7 +121,9 @@ def _price(show: dict[str, Any]) -> str:
 
     price = show.get("price") or {}
     raw_text = (price.get("raw") or "").strip()
-    if raw_text == "该渠道不支持购买" or extras.get("price_unavailable"):
+    if not extras.get("price_edited") and (
+        raw_text == "该渠道不支持购买" or extras.get("price_unavailable")
+    ):
         return "该渠道不支持购买"
 
     source = str(show.get("source") or "").strip().lower()

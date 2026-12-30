@@ -410,3 +410,50 @@ class SystemSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=utc_now, onupdate=utc_now
     )
+
+
+# 历史迁移任务、批次回执和回滚记录。采集记录归属使用原有 license_id。
+class MigrationJob(Base):
+    __tablename__ = "migration_jobs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    origin: Mapped[str] = mapped_column(String(20), nullable=False)
+    license_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    device_fingerprint: Mapped[str] = mapped_column(String(128), default="")
+    counts: Mapped[dict[str, int]] = mapped_column(JsonType)
+    summary: Mapped[dict[str, int]] = mapped_column(JsonType)
+    batches: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(24), default="uploading")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class MigrationBatch(Base):
+    __tablename__ = "migration_batches"
+
+    job_id: Mapped[str] = mapped_column(ForeignKey("migration_jobs.id"), primary_key=True)
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    checksum: Mapped[str] = mapped_column(String(64))
+    summary: Mapped[dict[str, int]] = mapped_column(JsonType)
+    issues: Mapped[list[dict[str, Any]]] = mapped_column(JsonType, default=list)
+    failures: Mapped[list[dict[str, str]]] = mapped_column(JsonType, default=list)
+    rollback_result: Mapped[dict[str, int] | None] = mapped_column(JsonType, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class MigrationChange(Base):
+    __tablename__ = "migration_changes"
+    __table_args__ = (
+        Index("ix_migration_changes_batch", "job_id", "number"),
+        Index("ix_migration_changes_record", "entity", "record_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    job_id: Mapped[str] = mapped_column(ForeignKey("migration_jobs.id"))
+    number: Mapped[int] = mapped_column(Integer)
+    entity: Mapped[str] = mapped_column(String(32))
+    record_id: Mapped[str] = mapped_column(String(200))
+    before: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    after_digest: Mapped[str] = mapped_column(String(64))
+    reference_only: Mapped[bool] = mapped_column(Boolean, default=False)
+    reverted: Mapped[bool] = mapped_column(Boolean, default=False)

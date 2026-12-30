@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 from urllib.parse import quote
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -14,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.models import RawShowItem, Show
 from app.repositories.show_repo import ShowQuery
 from server.deps import ClientLicenseContext, get_current_client_license, get_db
-from server.services import meta_service, migration_service, show_service
+from server.services import meta_service, migration_jobs, show_service
 
 router = APIRouter(prefix="/api/client", tags=["client-data"])
 _client_sync_lock = asyncio.Lock()
@@ -141,11 +142,10 @@ def client_ingest_migration_batch(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """桌面端历史 SQLite 分批迁云接口：保留首采/确认时间、防劣化合并与幂等去重。"""
-    return migration_service.ingest_migration_batch(
-        db,
-        raw_records=body.raw_items,
-        show_records=body.shows,
-        crawl_runs=body.crawl_runs,
+    # v1.0.37 没有任务号，每次请求保留一条独立批次，仍使用同一套审核与回滚。
+    batch = body.model_dump()
+    return migration_jobs.apply_batch(
+        db, uuid4().hex, 1, {k: len(v) for k, v in batch.items()}, batch, origin="legacy",
         license_id=ctx.license.id,
         device_fingerprint=ctx.device_fingerprint,
     )

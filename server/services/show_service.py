@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from app.core.clock import utc_now
 from app.core.source_catalog import SOURCE_LABELS
-from app.models import RawShowItem, Show
+from app.models import PriceRange, RawShowItem, Show
 from app.pipeline.dedupe import available_single_prices, event_group_id
 from app.pipeline.normalize import split_show_by_sessions
 from app.repositories.show_repo import (
@@ -215,7 +215,7 @@ def _attach_channel_offers(
 
 
 def _prepare_raw(
-    db: Session, items: list[RawShowItem]
+    db: Session, items: list[RawShowItem], *, lock_rows: bool = False
 ) -> tuple[
     list[RawShowItem],
     dict[tuple[str, str], CloudRawItem],
@@ -236,15 +236,12 @@ def _prepare_raw(
     existing_map: dict[tuple[str, str], CloudRawItem] = {}
     for start in range(0, len(keys), 200):
         chunk = keys[start : start + 200]
-        rows = (
-            db.execute(
-                select(CloudRawItem).where(
-                    tuple_(CloudRawItem.source, CloudRawItem.source_id).in_(chunk)
-                )
-            )
-            .scalars()
-            .all()
+        stmt = select(CloudRawItem).where(
+            tuple_(CloudRawItem.source, CloudRawItem.source_id).in_(chunk)
         )
+        if lock_rows:
+            stmt = stmt.order_by(CloudRawItem.id).with_for_update()
+        rows = db.scalars(stmt).all()
         for row in rows:
             existing_map[(row.source, row.source_id)] = row
 
@@ -420,9 +417,14 @@ def _apply_shows(
                 emitted_blocked.add(key)
             continue
 
+        old_row = existing_by_id.get(s.id)
+        if old_row and (old_row.payload.get("extras") or {}).get("price_edited"):
+            # 采集更新票档、状态等公开信息，不撤销人工定价。
+            s = s.model_copy(deep=True)
+            s.price = PriceRange.model_validate(old_row.payload["price"])
+            s.extras.update(price_edited=True, session_price_missing=False, price_raw=s.price.raw)
         accepted_shows.append(s)
         payload = s.model_dump(mode="json")
-        old_row = existing_by_id.get(s.id)
         if s.id:
             written_ids.append(s.id)
             if old_row is not None:

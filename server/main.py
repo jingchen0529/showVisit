@@ -26,6 +26,7 @@ from server.routers import (
     client_data,
     client_config,
     client_license,
+    migrations,
     releases_public,
 )
 
@@ -86,6 +87,7 @@ def create_app() -> FastAPI:
     app.include_router(releases_public.router)
     app.include_router(client_license.router)
     app.include_router(client_data.router)
+    app.include_router(migrations.router)
     app.include_router(client_config.router)
     return app
 

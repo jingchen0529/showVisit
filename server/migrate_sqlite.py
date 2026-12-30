@@ -13,7 +13,9 @@ from pathlib import Path
 from rich.console import Console
 from rich.table import Table
 
+from app.services.migration_records import invalid_count
 from server.db import DatabaseManager, set_db_manager
+from server.models import LicenseKey
 from server.services.migration_service import (
     empty_migration_summary,
     import_sqlite_file,
@@ -36,7 +38,7 @@ def _expand_targets(inputs: list[str]) -> list[Path]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="将本地客户 SQLite 库（shows/raw_items/crawl_runs）无损合入中央 PostgreSQL"
+        description="将客户历史 SQLite 数据分批合入中央数据库并核对回执"
     )
     parser.add_argument(
         "--sqlite",
@@ -48,6 +50,9 @@ def main(argv: list[str] | None = None) -> int:
         "--database-url",
         default=None,
         help="覆盖 DAXI_SERVER_DATABASE_URL 目标数据库连接串",
+    )
+    parser.add_argument(
+        "--license-id", type=int, help="该批旧库所属客户的授权编号，省略时按文件独立保存",
     )
     parser.add_argument(
         "--batch-size",
@@ -91,18 +96,28 @@ def main(argv: list[str] | None = None) -> int:
 
     grand_total = empty_migration_summary()
     with mgr.session_factory() as db:
+        if args.license_id is not None and db.get(LicenseKey, args.license_id) is None:
+            console.print("[red]未找到对应的客户授权编号[/red]")
+            return 1
         for f in targets:
             console.print(f"[cyan]正在导入:[/cyan] {f}")
-            res = import_sqlite_file(db, f, batch_size=args.batch_size)
+            res = import_sqlite_file(db, f, batch_size=args.batch_size, license_id=args.license_id)
+            console.print(f"  迁移任务 {res['job_id']}")
             merge_summary(grand_total, res["summary"])
             s = res["summary"]
+            invalid = invalid_count(s)
+            status = f"[yellow]有 {invalid} 条无效记录[/yellow]" if invalid else "[green]完成[/green]"
             console.print(
-                f"  [green]完成[/green] 演出 新增 {s['shows_inserted']} / 更新 {s['shows_updated']} / "
+                f"  {status} 演出 新增 {s['shows_inserted']} / 更新 {s['shows_updated']} / "
                 f"未变 {s['shows_unchanged']} / 防劣化保留 {s['shows_protected']} | "
                 f"原始详情 写入 {s['raw_written']} / 保留 {s['raw_protected']} | "
-                f"采集记录 新增 {s['runs_inserted']} / 跳过 {s['runs_skipped']}"
+                f"采集记录 新增 {s['runs_inserted']} / 跳过 {s['runs_skipped']} | "
+                f"人工改价 {s['manual_prices']} / 待审核 {s['conflicts']}"
             )
 
+    if invalid_count(grand_total):
+        console.print("\n[yellow]部分记录未导入，请检查原库后补传。[/yellow]", grand_total)
+        return 1
     console.print("\n[bold green]全部导入完成！汇总：[/bold green]", grand_total)
     return 0
 

@@ -482,30 +482,50 @@ impl DaolueApp {
                 }
             }
             AppEvent::LocalMigrationInfoLoaded(res) => {
-                if let Ok(info) = res {
-                    self.local_migration = Some(info);
+                self.settings_view.confirm_upload = false;
+                match res {
+                    Ok(info) => self.local_migration = Some(info),
+                    Err(e) => {
+                        self.local_migration = None;
+                        self.push_toast(ToastMessage::warn(format!("旧库检测失败：{e}")));
+                    }
                 }
             }
             AppEvent::LocalMigrationDone(res) => {
                 self.settings_view.local_migrating = false;
                 match res {
                     Ok(resp) => {
+                        let complete = resp.source_info.as_ref().is_some_and(|m| m.already_migrated);
                         if let Some(info) = resp.source_info {
                             self.local_migration = Some(info);
                         } else {
                             self.spawn_local_migration_info();
                         }
                         if let Some(s) = resp.summary {
-                            self.push_toast(ToastMessage::success(format!(
-                                "历史数据上传完成：新增演出 {} 条，更新 {} 条，未变跳过 {} 条，防劣化保留 {} 条",
-                                s.shows_inserted, s.shows_updated, s.shows_unchanged, s.shows_protected
-                            )));
-                            self.settings_view.last_migration_summary = Some(s);
+                            let toast = if s.invalid_count() > 0 {
+                                ToastMessage::warn(format!(
+                                    "有 {} 条无效记录未上传，请核对旧库。原库和备份均已保留。",
+                                    s.invalid_count()
+                                ))
+                            } else if !complete {
+                                ToastMessage::warn("旧库发生变化，请关闭旧客户端后再次核对补传")
+                            } else if s.conflicts > 0 {
+                                ToastMessage::warn(format!(
+                                    "上传已核对，{} 条人工改价待管理员审核", s.conflicts
+                                ))
+                            } else {
+                                ToastMessage::success(format!(
+                                    "历史数据已核对：新增 {} 场，更新 {} 场，未变 {} 场，保留云端 {} 场",
+                                    s.shows_inserted, s.shows_updated, s.shows_unchanged, s.shows_protected
+                                ))
+                            };
+                            self.push_toast(toast);
                         }
                         self.spawn_fetch_shows(true, false);
                     }
                     Err(e) => {
                         self.push_toast(ToastMessage::error(format!("上传本地历史数据失败：{e}")));
+                        self.spawn_local_migration_info();
                     }
                 }
             }
@@ -1119,7 +1139,7 @@ impl DaolueApp {
         }
         let info = self.local_migration.as_ref().unwrap();
         let text = format!(
-            "检测到本机历史数据库留存 {} 场演出、{} 条原始详情与 {} 条采集记录，可一键无损同步至云端共享库（本地原文件将保留作备份）。",
+            "检测到旧库，含 {} 条演出、{} 条原始详情和 {} 条采集记录。请先关闭旧客户端，再核对上传范围。",
             info.shows, info.raw_items, info.crawl_runs
         );
         let t = ui.theme();
@@ -1141,7 +1161,7 @@ impl DaolueApp {
                             ui.text(text).text_sm().w_fill();
                         });
                         ui.row().gap(8).items_center().children(|ui| {
-                            if ui.button("去一键上传").primary().small().clicked() {
+                            if ui.button("查看旧库").primary().small().clicked() {
                                 self.settings_view.active_section = SettingsSection::License;
                                 self.on_tab_switch(self.current_tab, MainTab::Settings);
                             }
@@ -1343,8 +1363,12 @@ impl DaolueApp {
                 self.spawn_local_migration_info();
             }
             SettingsAction::RunLocalMigration => {
-                self.emit_async(|api, tx, waker| {
-                    let res = api.migrate_local_to_cloud().map_err(|e| e.message);
+                let Some(info) = self.local_migration.clone() else {
+                    self.settings_view.local_migrating = false;
+                    return;
+                };
+                self.emit_async(move |api, tx, waker| {
+                    let res = api.migrate_local_to_cloud(&info).map_err(|e| e.message);
                     let _ = tx.send(AppEvent::LocalMigrationDone(res));
                     if let Some(w) = waker {
                         w.wake();

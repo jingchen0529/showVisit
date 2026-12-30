@@ -1,29 +1,34 @@
-"""桌面端本地历史 SQLite 库检测与分批上传至中央云端服务。
-
-设计原则：
-1. 只读打开本地 daxi.sqlite3，绝不修改或删除客户旧库（保留作本地备份）。
-2. shows 按 (source, source_id) 完整分组切批上传，确保多场次演出在同一批参与云端防劣化评估。
-3. 保留原始 shows.crawled_at / shows.last_confirmed_at 与 crawl_runs.created_at，可安全重复上传。
-4. 独立于 server/ 包，可直接随 PyInstaller 桌面端打包分发。
-"""
+"""桌面旧库只读检测、SQLite 一致性备份与分批续传。"""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-
-import orjson
+from uuid import uuid4
 
 from app.core import paths
 from app.core.config import load_config
-from app.services.remote_client import get_remote_client
+from app.services.license_client import get_license_client
+from app.services.migration_records import (
+    TABLES,
+    check_receipt,
+    empty_migration_summary,
+    inspect_sqlite_file,
+    invalid_count,
+    iter_sqlite_migration_batches,
+    merge_summary,
+    open_readonly_sqlite,
+)
+from app.services.remote_client import RemoteCloudError, get_remote_client
 
-_SQLITE_MAGIC = b"SQLite format 3\x00"
 _migration_lock = threading.Lock()
 
 
@@ -32,11 +37,8 @@ def _migration_state_path() -> Path:
 
 
 def _load_migration_state() -> dict[str, Any]:
-    p = _migration_state_path()
-    if not p.exists():
-        return {}
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(_migration_state_path().read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
@@ -44,170 +46,123 @@ def _load_migration_state() -> dict[str, Any]:
 
 def _save_migration_state(data: dict[str, Any]) -> None:
     p = _migration_state_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp = p.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.replace(p)
 
 
 def default_local_db_path() -> Path:
-    cfg = load_config()
-    return Path(cfg.storage.db_path)
+    configured = Path(load_config().storage.db_path)
+    if not paths.is_frozen() or os.getenv("DAXI_DATA_DIR") or configured.name != "daxi.sqlite3":
+        return configured
+    # 仅检查本产品已使用过的目录。配置的库有业务数据时始终优先。
+    exe = paths.executable_dir()
+    candidates = [
+        configured,
+        paths._system_user_data_dir() / configured.name,
+        *(folder / "data" / configured.name for folder in (
+            exe, exe.parent / "backend", exe.parent / "daxi", exe.parent,
+        )),
+    ]
+    found = []
+    for path in dict.fromkeys(candidates):
+        if not path.is_file():
+            continue
+        try:
+            info = inspect_sqlite_file(path)
+        except (OSError, ValueError, sqlite3.Error):
+            if path == configured:
+                return configured  # 显式报告当前库损坏，避免静默切换。
+            continue
+        if any(info[table] for table in TABLES):
+            if path == configured:
+                return path
+            found.append(path)
+    if len(found) > 1:
+        raise ValueError("找到多份旧库，请用 DAXI_DATA_DIR 指定其中一份：" + "、".join(map(str, found)))
+    return found[0] if found else configured
 
 
-def _open_readonly_sqlite(db_path: Path) -> sqlite3.Connection:
-    if not db_path.exists() or not db_path.is_file():
-        raise FileNotFoundError(f"本地数据库不存在: {db_path}")
-    with db_path.open("rb") as f:
-        if f.read(16) != _SQLITE_MAGIC:
-            raise ValueError(f"不是有效的 SQLite 数据库文件: {db_path}")
-    conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
-    return conn
+def _destination() -> tuple:
+    status = get_license_client().status(auto_verify=False)
+    return (
+        status["server_url"], (status.get("license") or {}).get("id"),
+        status["device"].get("device_fingerprint"),
+    )
+
+
+def _source_key(target: Path) -> str:
+    # WAL 中尚未合回主文件的新数据也会让旧回执失效。不要持久化授权密钥。
+    identity = [*_destination(), str(target.resolve())]
+    for p in (target, Path(f"{target}-wal")):
+        try:
+            stat = p.stat()
+        except FileNotFoundError:
+            continue
+        if stat.st_size:
+            identity.extend((stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
 def inspect_local_sqlite(db_path: Path | None = None) -> dict[str, Any]:
-    target = Path(db_path) if db_path else default_local_db_path()
-    state = _load_migration_state()
     base = {
-        "exists": False,
-        "path": str(target),
-        "file_size_bytes": 0,
-        "shows": 0,
-        "raw_items": 0,
-        "crawl_runs": 0,
-        "has_data": False,
-        "already_migrated": False,
-        "last_migrated_at": state.get("last_migrated_at"),
-        "last_summary": state.get("last_summary"),
+        "exists": False, "path": "", "file_size_bytes": 0,
+        **dict.fromkeys(TABLES, 0), "has_data": False, "already_migrated": False,
+        "last_migrated_at": None, "last_summary": None,
     }
-    if not target.exists() or not target.is_file():
-        return base
     try:
-        with _open_readonly_sqlite(target) as conn:
-            tables = {
-                str(r[0])
-                for r in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                ).fetchall()
-            }
-
-            def _count(table: str) -> int:
-                if table not in tables:
-                    return 0
-                row = conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()
-                return int(row["n"]) if row else 0
-
-            shows = _count("shows")
-            raw_items = _count("raw_items")
-            crawl_runs = _count("crawl_runs")
-            mtime = int(target.stat().st_mtime)
-            size = target.stat().st_size
-            already = (
-                bool(state.get("last_migrated_at"))
-                and state.get("source_path") == str(target.resolve())
-                and state.get("source_size") == size
-                and state.get("source_mtime") == mtime
-            )
-            return {
-                **base,
-                "exists": True,
-                "file_size_bytes": size,
-                "shows": shows,
-                "raw_items": raw_items,
-                "crawl_runs": crawl_runs,
-                "has_data": (shows + raw_items + crawl_runs) > 0,
-                "already_migrated": already,
-            }
-    except Exception as exc:  # noqa: BLE001
+        target = Path(db_path) if db_path else default_local_db_path()
+        base["path"] = str(target)
+        info = inspect_sqlite_file(target)
+        if not info["exists"]:
+            return base
+        state = _load_migration_state()
+        key = _source_key(target)
+        if state.get("source_key") != key:
+            state = {}
+        return {
+            **info,
+            "source_key": key,
+            "job_id": state.get("job_id"),
+            "has_data": any(info[table] for table in TABLES),
+            "already_migrated": bool(state.get("last_migrated_at")),
+            "confirmed_batches": state["batches"] if state.get("in_progress") else 0,
+            "last_migrated_at": state.get("last_migrated_at"),
+            "last_summary": state.get("last_summary"),
+        }
+    except (OSError, ValueError, sqlite3.Error) as exc:
         return {**base, "error": str(exc)}
 
 
-def iter_local_sqlite_batches(
-    db_path: Path, *, batch_size: int = 100
-) -> Iterator[dict[str, list[dict[str, Any]]]]:
-    batch_size = max(10, min(int(batch_size), 400))
-    with _open_readonly_sqlite(db_path) as conn:
-        tables = {
-            str(r[0])
-            for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
+def inspect_migration_status() -> dict[str, Any]:
+    info = inspect_local_sqlite()
+    if not info.get("job_id") or _migration_lock.locked():
+        return info
+    try:
+        job = get_remote_client().request_json("GET", f"/api/client/migrations/{info['job_id']}")
+    except RemoteCloudError as exc:
+        if exc.status_code == 404:
+            return {**info, "already_migrated": False, "confirmed_batches": 0, "restart": True}
+        return {**info, "already_migrated": False, "error": "暂时无法核对后台迁移状态，请重新检测"}
+    if job["status"] in ("rolled_back", "partial_rollback"):
+        return {
+            **info, "already_migrated": False, "confirmed_batches": 0, "restart": True,
+            "last_summary": None,
         }
+    return {**info, "last_summary": job["summary"]}
 
-        if "raw_items" in tables:
-            cur = conn.execute(
-                "SELECT payload, crawled_at FROM raw_items ORDER BY id ASC"
-            )
-            buf: list[dict[str, Any]] = []
-            for row in cur:
-                try:
-                    payload = orjson.loads(row["payload"])
-                except (orjson.JSONDecodeError, TypeError):
-                    continue
-                if isinstance(payload, dict):
-                    buf.append({"payload": payload, "crawled_at": row["crawled_at"]})
-                if len(buf) >= batch_size:
-                    yield {"raw_items": buf, "shows": [], "crawl_runs": []}
-                    buf = []
-            if buf:
-                yield {"raw_items": buf, "shows": [], "crawl_runs": []}
 
-        if "shows" in tables:
-            cols = {
-                str(r[1])
-                for r in conn.execute("PRAGMA table_info(shows)").fetchall()
-            }
-            if "last_confirmed_at" in cols:
-                sql = (
-                    "SELECT source, source_id, payload, crawled_at, last_confirmed_at "
-                    "FROM shows ORDER BY source ASC, source_id ASC, id ASC"
-                )
-            else:
-                sql = (
-                    "SELECT source, source_id, payload, crawled_at, crawled_at AS last_confirmed_at "
-                    "FROM shows ORDER BY source ASC, source_id ASC, id ASC"
-                )
-            cur = conn.execute(sql)
-            buf = []
-            current_key: tuple[str, str] | None = None
-            for row in cur:
-                row_key = (str(row["source"] or ""), str(row["source_id"] or ""))
-                if buf and len(buf) >= batch_size and row_key != current_key:
-                    yield {"raw_items": [], "shows": buf, "crawl_runs": []}
-                    buf = []
-                current_key = row_key
-                try:
-                    payload = orjson.loads(row["payload"])
-                except (orjson.JSONDecodeError, TypeError):
-                    continue
-                if isinstance(payload, dict):
-                    buf.append(
-                        {
-                            "payload": payload,
-                            "crawled_at": row["crawled_at"],
-                            "last_confirmed_at": row["last_confirmed_at"]
-                            or row["crawled_at"],
-                        }
-                    )
-            if buf:
-                yield {"raw_items": [], "shows": buf, "crawl_runs": []}
-
-        if "crawl_runs" in tables:
-            cur = conn.execute(
-                "SELECT payload, created_at FROM crawl_runs ORDER BY id ASC"
-            )
-            buf = []
-            for row in cur:
-                try:
-                    payload = orjson.loads(row["payload"])
-                except (orjson.JSONDecodeError, TypeError):
-                    continue
-                if isinstance(payload, dict):
-                    buf.append({"payload": payload, "created_at": row["created_at"]})
-                if len(buf) >= batch_size:
-                    yield {"raw_items": [], "shows": [], "crawl_runs": buf}
-                    buf = []
-            if buf:
-                yield {"raw_items": [], "shows": [], "crawl_runs": buf}
+def _backup(target: Path, snapshot: Path) -> None:
+    snapshot.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temp = snapshot.with_suffix(".tmp")
+    try:
+        with closing(open_readonly_sqlite(target)) as src, closing(sqlite3.connect(temp)) as dst:
+            src.backup(dst)
+            if dst.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise RuntimeError("本地备份校验未通过，未上传数据")
+        temp.replace(snapshot)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def migrate_local_sqlite_to_cloud(
@@ -215,64 +170,81 @@ def migrate_local_sqlite_to_cloud(
     *,
     batch_size: int = 100,
     on_batch: Callable[[int, dict[str, int]], None] | None = None,
+    expected_source: str | None = None,
+    restart: bool = False,
 ) -> dict[str, Any]:
-    """将本地 SQLite 历史数据分批上传到中央云端服务（幂等，保留原库备份）。"""
-    target = Path(db_path) if db_path else default_local_db_path()
-    info = inspect_local_sqlite(target)
-    if not info["exists"]:
-        raise FileNotFoundError(f"未找到本地历史数据库: {target}")
-
+    """只上传固定快照。每批收到可核对的回执后落盘，失败时从最后的回执继续。"""
     if not _migration_lock.acquire(blocking=False):
         raise RuntimeError("已有本地历史数据上传任务正在执行，请稍候")
-
-    totals = {
-        "shows_received": 0,
-        "shows_inserted": 0,
-        "shows_updated": 0,
-        "shows_unchanged": 0,
-        "shows_protected": 0,
-        "shows_invalid": 0,
-        "raw_received": 0,
-        "raw_written": 0,
-        "raw_protected": 0,
-        "raw_invalid": 0,
-        "runs_received": 0,
-        "runs_inserted": 0,
-        "runs_skipped": 0,
-    }
-    batches = 0
     try:
-        client = get_remote_client()
-        for batch in iter_local_sqlite_batches(target, batch_size=batch_size):
-            resp = client.request_json(
-                "POST",
-                "/api/client/ingest/migrate-batch",
-                json_body=batch,
-            )
-            batches += 1
-            if isinstance(resp, dict):
-                for key in totals:
-                    totals[key] += int(resp.get(key, 0))
-            if on_batch is not None:
-                on_batch(batches, dict(totals))
-
-        now_iso = datetime.now(UTC).isoformat()
-        stat = target.stat()
-        _save_migration_state(
-            {
-                "last_migrated_at": now_iso,
-                "source_path": str(target.resolve()),
-                "source_size": stat.st_size,
-                "source_mtime": int(stat.st_mtime),
-                "batches": batches,
-                "last_summary": totals,
+        info = inspect_local_sqlite(db_path)
+        if info.get("error"):
+            raise RuntimeError(f"无法读取旧库：{info['error']}")
+        target = Path(info["path"])
+        if not info["exists"]:
+            raise FileNotFoundError(f"未找到本地历史数据库: {target}")
+        if not info["has_data"]:
+            raise RuntimeError("本地数据库没有可迁移的历史数据")
+        key = info["source_key"]
+        if expected_source is not None and expected_source != key:
+            raise RuntimeError("旧库或授权已变化，请重新检测并确认")
+        destination = _destination()
+        snapshot = paths.data_dir() / "migration_backups" / f"{key}.sqlite3"
+        state = _load_migration_state()
+        if state.get("source_key") != key or not snapshot.is_file():
+            _backup(target, snapshot)
+            state = {}
+        with snapshot.open("rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        if state and state.get("snapshot_digest") != digest:
+            raise RuntimeError("本地备份已变化，请保留该文件并将它移出备份目录后重新核对")
+        if _source_key(target) != key:
+            raise RuntimeError("备份期间旧库发生变化，请关闭旧版后重试")
+        source = inspect_sqlite_file(snapshot)
+        if restart or not state.get("job_id") or state.get("batch_size") != batch_size or not state.get("in_progress"):
+            state = {
+                "job_id": uuid4().hex,
+                "source_key": key,
+                "snapshot_digest": digest,
+                "batch_size": batch_size,
+                "in_progress": True,
+                "batches": 0,
+                "last_summary": empty_migration_summary(),
             }
-        )
+            _save_migration_state(state)
+        totals = state["last_summary"]
+        client = get_remote_client()
+        for index, batch in enumerate(iter_sqlite_migration_batches(snapshot, batch_size=batch_size), 1):
+            if index <= state["batches"]:
+                continue
+            if destination != _destination():
+                raise RuntimeError("上传期间授权或服务器已变化，已停止上传")
+            resp = client.request_json(
+                "POST", f"/api/client/migrations/{state['job_id']}/batches/{index}",
+                json_body={**batch, "counts": {table: source[table] for table in TABLES}},
+            )
+            if not isinstance(resp, dict):
+                raise RuntimeError("未收到有效的迁移回执，请重新核对补传")
+            check_receipt({t: len(rows) for t, rows in batch.items()}, resp)
+            merge_summary(totals, resp)
+            state["batches"] = index
+            _save_migration_state(state)
+            if on_batch is not None:
+                on_batch(index, dict(totals))
+
+        check_receipt(source, totals)
+        state["in_progress"] = False
+        if not invalid_count(totals) and _source_key(target) == key:
+            state["last_migrated_at"] = datetime.now(UTC).isoformat()
+        _save_migration_state(state)
         return {
+            "job_id": state["job_id"],
             "source_info": inspect_local_sqlite(target),
-            "batches": batches,
+            "batches": state["batches"],
             "summary": totals,
-            "migrated_at": now_iso,
+            "migrated_at": state.get("last_migrated_at"),
         }
+    except (sqlite3.Error, OSError) as exc:
+        raise RuntimeError(f"旧库读取或备份失败：{exc}") from exc
     finally:
         _migration_lock.release()
