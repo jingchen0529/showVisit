@@ -46,7 +46,10 @@ export interface ShowRecord {
   crawled_at?: string;
   last_confirmed_at?: string;
   last_license_id?: number | null;
-  last_license_label?: string | null;
+  last_license_admin?: {
+    username?: string | null;
+    real_name?: string | null;
+  } | null;
 }
 
 export interface ShowListParams {

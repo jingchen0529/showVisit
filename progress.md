@@ -311,3 +311,16 @@
 ### Notes
 - 改动文件为 `server/services/show_service.py`、`server/routers/admin_shows.py`、`admin-web/src/api/shows.ts`、`admin-web/src/pages/ticket/ShowsPage.tsx`、`tests/test_admin_show_sync_metadata.py` 和 `docs/历史数据迁移.md`。
 - 回滚方式是回退本次提交并重新构建 daxi 服务与后台静态资源，数据库无需回滚。部署前备份保留了 `.env`、compose、daxi Nginx 配置、PostgreSQL dump 和全局角色脚本。
+
+## 2026-12-30 - Task: 关联管理员而非授权 key 名称
+### What was done
+- 演出列表通过 `license_keys.created_by` 关联 `admin_users`，新增响应字段 `last_license_admin`。
+- “最近同步客户”列改为“关联管理员”，显示后台用户名和姓名，不再显示授权 key 的客户标签。
+- 文档说明该关联代表 key 的签发/关联管理员，当前不等同于实际采集操作者。
+### Testing
+- `.venv/bin/python -m pytest tests/test_admin_show_sync_metadata.py -q` 通过 1 项。
+- `.venv/bin/python -m pytest tests/test_server_platform.py -q` 通过 16 项。
+- `admin-web` 执行 `pnpm typecheck` 和 `pnpm exec vite build --outDir /tmp/daxi-admin-build-admin-link` 通过。
+### Notes
+- 改动文件为 `server/services/show_service.py`、`admin-web/src/api/shows.ts`、`admin-web/src/pages/ticket/ShowsPage.tsx`、`tests/test_admin_show_sync_metadata.py` 和 `docs/历史数据迁移.md`。
+- 本次不改数据库结构。若授权 key 的签发管理员被删除，页面显示“未关联管理员”。

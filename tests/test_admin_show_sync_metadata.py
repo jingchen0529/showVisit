@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from server.db import DatabaseManager, init_database, set_db_manager
 from server.main import create_app
-from server.models import CloudShow, LicenseKey
+from server.models import AdminUser, CloudShow, LicenseKey
 
 
 def test_admin_shows_default_to_recent_sync_and_include_customer(tmp_path: Path):
@@ -14,11 +14,16 @@ def test_admin_shows_default_to_recent_sync_and_include_customer(tmp_path: Path)
     client = TestClient(create_app())
 
     with manager.session_factory() as db:
+        admin = AdminUser(username="issuer", real_name="发版管理员")
+        setattr(admin, "password_hash", "test-password-hash")
+        db.add(admin)
+        db.flush()
         license_key = LicenseKey(
             key_hash="a" * 64,
             key_mask="DAXI-TEST-****-SYNC",
             label="测试客户A",
             status="bound",
+            created_by=admin.id,
         )
         db.add(license_key)
         db.flush()
@@ -86,4 +91,7 @@ def test_admin_shows_default_to_recent_sync_and_include_customer(tmp_path: Path)
     item = response.json()["data"]["items"][0]
     assert item["id"] == "show-new"
     assert item["last_license_id"] == license_key.id
-    assert item["last_license_label"] == "测试客户A"
+    assert item["last_license_admin"] == {
+        "username": "issuer",
+        "real_name": "发版管理员",
+    }

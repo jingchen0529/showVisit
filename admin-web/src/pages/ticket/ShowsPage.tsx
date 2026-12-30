@@ -475,16 +475,18 @@ export function ShowsPage() {
             ),
           },
           {
-            title: '最近同步客户',
+            title: '关联管理员',
             width: 148,
             render: (_: unknown, r: ShowRecord) => (
               <Space size={4} wrap>
-                {r.last_license_label ? (
-                  <Tag color="purple">{r.last_license_label}</Tag>
-                ) : r.last_license_id ? (
-                  <Tag color="purple">授权 #{r.last_license_id}</Tag>
+                {r.last_license_admin?.username ? (
+                  <Tag color="purple">
+                    {r.last_license_admin.username}
+                    {r.last_license_admin.real_name &&
+                      `（${r.last_license_admin.real_name}）`}
+                  </Tag>
                 ) : (
-                  <Text type="secondary">-</Text>
+                  <Text type="secondary">未关联管理员</Text>
                 )}
               </Space>
             ),

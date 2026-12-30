@@ -42,7 +42,14 @@ from app.repositories.show_repo import (
     _local_day_range,
 )
 from app.repositories.storage.sqlite_store import SqliteStorage
-from server.models import CloudCity, CloudCrawlRun, CloudRawItem, CloudShow, LicenseKey
+from server.models import (
+    AdminUser,
+    CloudCity,
+    CloudCrawlRun,
+    CloudRawItem,
+    CloudShow,
+    LicenseKey,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,16 +83,20 @@ def _row_to_show_dict(row: CloudShow) -> dict[str, Any]:
 def _rows_to_show_dicts(db: Session, rows: list[CloudShow]) -> list[dict[str, Any]]:
     items = [_row_to_show_dict(row) for row in rows]
     license_ids = {row.last_license_id for row in rows if row.last_license_id is not None}
-    labels: dict[int, str] = {}
+    admins: dict[int, tuple[str, str]] = {}
     if license_ids:
-        labels = dict(
-            db.execute(
-                select(LicenseKey.id, LicenseKey.label).where(LicenseKey.id.in_(license_ids))
+        admins = {
+            license_id: (username, real_name)
+            for license_id, username, real_name in db.execute(
+                select(LicenseKey.id, AdminUser.username, AdminUser.real_name)
+                .outerjoin(AdminUser, AdminUser.id == LicenseKey.created_by)
+                .where(LicenseKey.id.in_(license_ids))
             ).all()
-        )
+        }
     for row, item in zip(rows, items):
-        item["last_license_label"] = (
-            labels.get(row.last_license_id) if row.last_license_id is not None else None
+        admin = admins.get(row.last_license_id) if row.last_license_id is not None else None
+        item["last_license_admin"] = (
+            {"username": admin[0], "real_name": admin[1]} if admin else None
         )
     return items
 
