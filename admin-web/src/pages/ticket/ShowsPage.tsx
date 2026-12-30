@@ -8,7 +8,6 @@ import {
   Button,
   Card,
   DatePicker,
-  Divider,
   Dropdown,
   Empty,
   Input,
@@ -27,17 +26,21 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import type { MenuProps } from 'antd';
 import {
+  CheckCircleOutlined,
   ClearOutlined,
+  ClockCircleOutlined,
   DeleteOutlined,
   DownOutlined,
   DownloadOutlined,
   EditOutlined,
+  EnvironmentOutlined,
   ExportOutlined,
   EyeOutlined,
   InboxOutlined,
   ReloadOutlined,
   SearchOutlined,
   TableOutlined,
+  UndoOutlined,
   UpOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
@@ -715,264 +718,340 @@ export function ShowsPage() {
   const totalCount = listQuery.data?.total ?? 0;
   const channelTotal = listQuery.data?.channel_total;
 
+  const activeFilterCount = useMemo(() => {
+    let count = 0;
+    if (keyword) count += 1;
+    if (effectiveOwnerId != null) count += 1;
+    if (source) count += 1;
+    if (city) count += 1;
+    if (category) count += 1;
+    if (perfState) count += 1;
+    if (dateFrom || dateTo) count += 1;
+    if (confirmedTodayActive) count += 1;
+    if (detailPendingActive) count += 1;
+    return count;
+  }, [
+    keyword,
+    effectiveOwnerId,
+    source,
+    city,
+    category,
+    perfState,
+    dateFrom,
+    dateTo,
+    confirmedTodayActive,
+    detailPendingActive,
+  ]);
+
   return (
     <Space orientation="vertical" size={14} style={{ width: '100%' }}>
       <Card className="page-card show-filter-card">
-        <div className="show-city-bar">
-          <div className="show-city-bar-left">
-            <Text type="secondary" className="show-city-label">
-              演出城市
-            </Text>
-            <div className="show-city-chips">
+        <div className="show-filter-body">
+          {/* 第一层：核心关键词检索 + 快捷状态筛选 + 右侧高频操作 */}
+          <div className="show-search-top">
+            <div className="show-search-primary">
+              <Space.Compact className="show-search-compact">
+                <Input
+                  allowClear
+                  prefix={<SearchOutlined className="show-search-icon" />}
+                  placeholder="搜索演出标题、剧场或关键词..."
+                  value={keywordInput}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setKeywordInput(v);
+                    if (!v) {
+                      setKeyword('');
+                      resetPageAndSelection();
+                    }
+                  }}
+                  onPressEnter={() => {
+                    setKeyword(keywordInput.trim());
+                    resetPageAndSelection();
+                  }}
+                />
+                <Button
+                  type="primary"
+                  autoInsertSpace={false}
+                  onClick={() => {
+                    setKeyword(keywordInput.trim());
+                    resetPageAndSelection();
+                  }}
+                >
+                  搜索
+                </Button>
+              </Space.Compact>
+
+              <div className="show-quick-pills" role="group" aria-label="快捷筛选">
+                <button
+                  type="button"
+                  aria-pressed={confirmedTodayActive}
+                  className={`show-quick-pill${confirmedTodayActive ? ' is-active' : ''}`}
+                  onClick={handleToggleConfirmedToday}
+                >
+                  <CheckCircleOutlined />
+                  <span>今天确认过</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={detailPendingActive}
+                  className={`show-quick-pill show-quick-pill--warn${detailPendingActive ? ' is-active' : ''}`}
+                  onClick={handleToggleDetailPending}
+                >
+                  <ClockCircleOutlined />
+                  <span>待补详情</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="show-top-actions">
+              <Tooltip title="刷新列表与筛选项">
+                <Button
+                  icon={<ReloadOutlined />}
+                  loading={listQuery.isFetching}
+                  onClick={refresh}
+                >
+                  刷新
+                </Button>
+              </Tooltip>
+
+              <Permission code="ticket:show:export">
+                <Dropdown menu={{ items: exportMenu }}>
+                  <Button icon={<DownloadOutlined />} loading={exporting}>
+                    导出数据
+                    {selectedRowKeys.length > 0 && (
+                      <span className="show-btn-count">{selectedRowKeys.length}</span>
+                    )}
+                    <DownOutlined className="show-btn-caret" />
+                  </Button>
+                </Dropdown>
+              </Permission>
+
               <Button
-                size="small"
-                type={!city ? 'primary' : 'text'}
-                onClick={() => {
-                  setCity(undefined);
+                icon={<TableOutlined />}
+                onClick={() => setColConfigOpen(true)}
+              >
+                列设置
+                <span className="show-btn-count tabular-nums">{enabledColCount}</span>
+              </Button>
+            </div>
+          </div>
+
+          {/* 第二层：日期范围与多维下拉条件（等宽对齐网格，零孤立换行） */}
+          <div className={`show-facets-grid${canViewAll ? ' has-owner' : ''}`}>
+            <RangePicker
+              allowClear
+              value={pickerValue}
+              presets={rangePresets}
+              placeholder={['采集开始日期', '采集结束日期']}
+              className="show-facet-date"
+              onChange={(vals) => {
+                setConfirmedFrom(undefined);
+                setConfirmedTo(undefined);
+                setSavedDateRange(null);
+                if (vals?.[0] && vals?.[1]) {
+                  setDateFrom(vals[0].format('YYYY-MM-DD'));
+                  setDateTo(vals[1].format('YYYY-MM-DD'));
+                } else {
+                  setDateFrom(undefined);
+                  setDateTo(undefined);
+                }
+                resetPageAndSelection();
+              }}
+            />
+
+            {canViewAll && (
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder="全部归属账号"
+                value={ownerUserId}
+                onChange={(v) => {
+                  setOwnerUserId(v);
                   resetPageAndSelection();
                 }}
-              >
-                全部
-              </Button>
-              {hotCities.map((c) => (
-                <Button
-                  key={c}
-                  size="small"
-                  type={city === c ? 'primary' : 'text'}
-                  onClick={() => {
-                    setCity(c);
-                    resetPageAndSelection();
-                  }}
-                >
-                  {c}
-                </Button>
-              ))}
-              {city && !hotCities.includes(city) && (
-                <Tag
-                  color="blue"
-                  closable
-                  onClose={() => {
-                    setCity(undefined);
-                    resetPageAndSelection();
-                  }}
-                  style={{ marginInlineEnd: 0, alignSelf: 'center' }}
-                >
-                  {city}
-                </Tag>
-              )}
-            </div>
-          </div>
-
-          <Button
-            size="small"
-            type="text"
-            icon={cityExpanded ? <UpOutlined /> : <DownOutlined />}
-            onClick={() => setCityExpanded((v) => !v)}
-            style={{ flexShrink: 0 }}
-          >
-            {cityExpanded ? '收起' : '展开'}
-          </Button>
-        </div>
-
-        {cityExpanded && (
-          <div className="show-city-expanded-panel">
-            <div className="show-city-expanded-head">
-              <Input
-                size="small"
-                allowClear
-                prefix={<SearchOutlined style={{ color: 'var(--daxi-text-muted)' }} />}
-                placeholder="搜索更多城市..."
-                value={citySearch}
-                onChange={(e) => setCitySearch(e.target.value)}
-                style={{ width: 220, maxWidth: '100%' }}
+                options={ownerSelectOptions}
               />
-              <Text type="secondary" style={{ fontSize: 12.5 }}>
-                共收录 {allCities.length + 1} 个城市
-              </Text>
-            </div>
-            <div className="show-city-expanded-grid">
-              {filteredExpandedCities.map((c) => (
-                <Button
-                  key={c}
-                  size="small"
-                  type={city === c ? 'primary' : 'default'}
-                  onClick={() => {
-                    setCity(c);
-                    setCityExpanded(false);
-                    setCitySearch('');
-                    resetPageAndSelection();
-                  }}
-                >
-                  {c}
-                </Button>
-              ))}
-              {filteredExpandedCities.length === 0 && (
-                <Text type="secondary" style={{ fontSize: 12.5 }}>
-                  未找到匹配城市
-                </Text>
-              )}
-            </div>
-          </div>
-        )}
+            )}
 
-        <Divider style={{ margin: '10px 0 12px' }} />
-
-        <div className="show-action-bar">
-          <Button
-            size="small"
-            icon={<ReloadOutlined />}
-            loading={listQuery.isFetching}
-            onClick={refresh}
-          >
-            刷新
-          </Button>
-
-          <Permission code="ticket:show:export">
-            <Dropdown menu={{ items: exportMenu }}>
-              <Button size="small" icon={<DownloadOutlined />} loading={exporting}>
-                导出数据
-              </Button>
-            </Dropdown>
-          </Permission>
-
-          <RangePicker
-            size="small"
-            allowClear
-            value={pickerValue}
-            presets={rangePresets}
-            placeholder={['采集开始日期', '采集结束日期']}
-            onChange={(vals) => {
-              setConfirmedFrom(undefined);
-              setConfirmedTo(undefined);
-              setSavedDateRange(null);
-              if (vals?.[0] && vals?.[1]) {
-                setDateFrom(vals[0].format('YYYY-MM-DD'));
-                setDateTo(vals[1].format('YYYY-MM-DD'));
-              } else {
-                setDateFrom(undefined);
-                setDateTo(undefined);
-              }
-              resetPageAndSelection();
-            }}
-          />
-
-          <Button
-            size="small"
-            type={confirmedTodayActive ? 'primary' : 'default'}
-            onClick={handleToggleConfirmedToday}
-          >
-            今天确认过
-          </Button>
-
-          <Button
-            size="small"
-            type={detailPendingActive ? 'primary' : 'default'}
-            onClick={handleToggleDetailPending}
-          >
-            待补详情
-          </Button>
-
-          <Input.Search
-            size="small"
-            allowClear
-            placeholder="搜索演出标题关键词..."
-            value={keywordInput}
-            onChange={(e) => {
-              const v = e.target.value;
-              setKeywordInput(v);
-              if (!v) {
-                setKeyword('');
-                resetPageAndSelection();
-              }
-            }}
-            onSearch={(val) => {
-              setKeyword(val.trim());
-              resetPageAndSelection();
-            }}
-            style={{ width: 204, maxWidth: '100%' }}
-          />
-
-          {canViewAll && (
             <Select
-              size="small"
               allowClear
               showSearch
               optionFilterProp="label"
-              placeholder="全部归属账号"
-              value={ownerUserId}
+              placeholder="全部平台"
+              value={source}
               onChange={(v) => {
-                setOwnerUserId(v);
+                setSource(v);
                 resetPageAndSelection();
               }}
-              options={ownerSelectOptions}
-              style={{ width: 164 }}
+              options={sourceOptions}
             />
-          )}
 
-          <Select
-            size="small"
-            allowClear
-            showSearch
-            optionFilterProp="label"
-            placeholder="全部平台"
-            value={source}
-            onChange={(v) => {
-              setSource(v);
-              resetPageAndSelection();
-            }}
-            options={sourceOptions}
-            style={{ width: 148 }}
-          />
+            <Select
+              allowClear
+              showSearch
+              placeholder="全部分类"
+              value={category}
+              onChange={(v) => {
+                setCategory(v);
+                resetPageAndSelection();
+              }}
+              options={(facetsQuery.data?.categories || []).map((c) => ({ value: c, label: c }))}
+            />
 
-          <Select
-            size="small"
-            allowClear
-            showSearch
-            placeholder="全部分类"
-            value={category}
-            onChange={(v) => {
-              setCategory(v);
-              resetPageAndSelection();
-            }}
-            options={(facetsQuery.data?.categories || []).map((c) => ({ value: c, label: c }))}
-            style={{ width: 120 }}
-          />
+            <Select
+              allowClear
+              placeholder="全部状态"
+              value={perfState}
+              onChange={(v) => {
+                setPerfState(v);
+                resetPageAndSelection();
+              }}
+              options={Object.entries(PERF_STATE_META).map(([value, m]) => ({
+                value,
+                label: m.label,
+              }))}
+            />
 
-          <Select
-            size="small"
-            allowClear
-            placeholder="全部状态"
-            value={perfState}
-            onChange={(v) => {
-              setPerfState(v);
-              resetPageAndSelection();
-            }}
-            options={Object.entries(PERF_STATE_META).map(([value, m]) => ({
-              value,
-              label: m.label,
-            }))}
-            style={{ width: 108 }}
-          />
+            <Button
+              icon={<UndoOutlined />}
+              disabled={activeFilterCount === 0}
+              className={`show-reset-btn${activeFilterCount > 0 ? ' is-active' : ''}`}
+              onClick={handleResetFilters}
+            >
+              重置{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+            </Button>
+          </div>
 
-          <Button size="small" onClick={handleResetFilters}>
-            重置
-          </Button>
+          {/* 第三层：演出城市快速切换带 */}
+          <div className="show-city-section">
+            <div className="show-city-bar">
+              <div className="show-city-bar-left">
+                <span className="show-city-label">
+                  <EnvironmentOutlined />
+                  <span>演出城市</span>
+                </span>
+                <div className="show-city-chips">
+                  <button
+                    type="button"
+                    aria-pressed={!city}
+                    className={`show-city-pill${!city ? ' is-active' : ''}`}
+                    onClick={() => {
+                      setCity(undefined);
+                      resetPageAndSelection();
+                    }}
+                  >
+                    全部
+                  </button>
+                  {city && !hotCities.includes(city) && (
+                    <button
+                      type="button"
+                      aria-pressed
+                      className="show-city-pill is-active is-custom"
+                      title="点击取消该城市筛选"
+                      onClick={() => {
+                        setCity(undefined);
+                        resetPageAndSelection();
+                      }}
+                    >
+                      <span>{city}</span>
+                      <span className="show-city-pill-x" aria-hidden="true">×</span>
+                    </button>
+                  )}
+                  {hotCities.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-pressed={city === c}
+                      className={`show-city-pill${city === c ? ' is-active' : ''}`}
+                      onClick={() => {
+                        setCity(c);
+                        resetPageAndSelection();
+                      }}
+                    >
+                      {c}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-          <Button
-            size="small"
-            icon={<TableOutlined />}
-            onClick={() => setColConfigOpen(true)}
-          >
-            列设置 ({enabledColCount})
-          </Button>
+              {allCities.length > hotCities.length && (
+                <button
+                  type="button"
+                  aria-expanded={cityExpanded}
+                  className={`show-city-expand-btn${cityExpanded ? ' is-open' : ''}`}
+                  onClick={() => setCityExpanded((v) => !v)}
+                >
+                  <span>{cityExpanded ? '收起' : `全部 (${allCities.length})`}</span>
+                  {cityExpanded ? <UpOutlined /> : <DownOutlined />}
+                </button>
+              )}
+              {allCities.length <= hotCities.length && allCities.length > 0 && (
+                <button
+                  type="button"
+                  aria-expanded={cityExpanded}
+                  className={`show-city-expand-btn${cityExpanded ? ' is-open' : ''}`}
+                  onClick={() => setCityExpanded((v) => !v)}
+                >
+                  <span>{cityExpanded ? '收起' : '筛选'}</span>
+                  {cityExpanded ? <UpOutlined /> : <DownOutlined />}
+                </button>
+              )}
+            </div>
+
+            {cityExpanded && (
+              <div className="show-city-expanded-panel">
+                <div className="show-city-expanded-head">
+                  <Input
+                    size="small"
+                    allowClear
+                    prefix={<SearchOutlined className="show-search-icon" />}
+                    placeholder="按城市名称检索..."
+                    value={citySearch}
+                    onChange={(e) => setCitySearch(e.target.value)}
+                    style={{ width: 228, maxWidth: '100%' }}
+                  />
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    共收录 <span className="tabular-nums">{allCities.length}</span> 个城市
+                  </Text>
+                </div>
+                <div className="show-city-expanded-grid">
+                  {filteredExpandedCities.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-pressed={city === c}
+                      className={`show-city-pill show-city-pill--tray${city === c ? ' is-active' : ''}`}
+                      onClick={() => {
+                        setCity(c);
+                        setCityExpanded(false);
+                        setCitySearch('');
+                        resetPageAndSelection();
+                      }}
+                    >
+                      {c}
+                    </button>
+                  ))}
+                  {filteredExpandedCities.length === 0 && (
+                    <Text type="secondary" style={{ fontSize: 12.5 }}>
+                      未找到匹配城市
+                    </Text>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="show-admin-subbar">
-          <Space size={10} wrap align="center">
-            <Space size={6}>
-              <Text type="secondary" style={{ fontSize: 12.5 }}>
-                跨渠道去重
-              </Text>
+        {/* 第四层：底部数据汇总、去重开关与运维工具栏 */}
+        <div className="show-filter-footer">
+          <div className="show-filter-footer-left">
+            <span className="show-result-summary">
+              共 <strong className="tabular-nums">{totalCount.toLocaleString()}</strong> 条演出
+            </span>
+            <span className="show-footer-sep" aria-hidden="true" />
+            <label className="show-dedupe-toggle">
+              <span>跨渠道去重</span>
               <Switch
                 size="small"
                 checked={dedupe}
@@ -981,11 +1060,11 @@ export function ShowsPage() {
                   resetPageAndSelection();
                 }}
               />
-            </Space>
+            </label>
             {dedupe && channelTotal != null && channelTotal > totalCount && (
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                已合并同场多渠道（共 {channelTotal} 条原始渠道记录）
-              </Text>
+              <span className="show-merge-badge tabular-nums">
+                合并 {channelTotal.toLocaleString()} 条原始渠道记录
+              </span>
             )}
             {selectedRowKeys.length > 0 && (
               <Tag
@@ -994,12 +1073,12 @@ export function ShowsPage() {
                 onClose={() => setSelectedRowKeys([])}
                 style={{ marginInlineEnd: 0 }}
               >
-                已选中 {selectedRowKeys.length} 项
+                已勾选 {selectedRowKeys.length} 项
               </Tag>
             )}
-          </Space>
+          </div>
 
-          <div className="toolbar-group show-admin-actions">
+          <div className="show-admin-actions">
             <Permission code="ticket:show:edit">
               <MigrationManager
                 size="small"
@@ -1024,6 +1103,7 @@ export function ShowsPage() {
               </Button>
             </Permission>
             <Permission code="ticket:show:delete">
+              <span className="show-footer-sep" aria-hidden="true" />
               <Button
                 size="small"
                 danger
@@ -1097,6 +1177,10 @@ export function ShowsPage() {
         show={detailShow}
         onClose={() => setDetailShow(null)}
         onPreviewImage={(url, title) => setPreviewImage({ url, title })}
+        onEdit={(record) => {
+          setDetailShow(null);
+          setEditingShow(record);
+        }}
       />
 
       <ShowEditDrawer
