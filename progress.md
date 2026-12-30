@@ -324,3 +324,13 @@
 ### Notes
 - 改动文件为 `server/services/show_service.py`、`admin-web/src/api/shows.ts`、`admin-web/src/pages/ticket/ShowsPage.tsx`、`tests/test_admin_show_sync_metadata.py` 和 `docs/历史数据迁移.md`。
 - 本次不改数据库结构。若授权 key 的签发管理员被删除，页面显示“未关联管理员”。
+
+## 2026-12-30 - Task: 演出数据桌面端对齐、独立采集记录页与四字菜单重排部署
+### What was done
+- 提交并推送 `ff71038` 到远端 `main`：重构 `/ticket/shows` 对齐桌面端 42 列台账/热城栏/抽屉并修复长来源标签溢出；新增 `/api/admin/crawl-runs*` 接口与独立 `/ticket/crawl-runs` 页面展示桌面端上报的采集记录；左侧 12 项菜单按四分组重排并统一为 4 字标题，`seed.py` 自动安全升级旧默认值并为既有角色补授新菜单权限。
+- 在 `qwhd` 备份数据库、角色、配置与容器状态至 `/opt/daxi/backups/pre-ff71038-20261230-141251`，构建 `daxi-server:ff71038-qwhd1` 并平滑切换后端容器与 `/var/www/daxi/ff71038` 静态资源；`daxi-postgres-1` 与同机 `qwhd` 站点均未变动。
+### Testing
+- 本地隔离 `DAXI_DATA_DIR` 执行服务端与演出接口测试共 78 passed；`admin-web` `pnpm typecheck` 与 `vite build` 通过；Playwright Chromium 1440px（浅色/深色）与 390px 实测无报错、无横向溢出、无标签/按钮裁切。
+- 线上验证：`daxi-server-1` 健康且镜像 revision 为 `ff710384d30d4b847c45330b865096164700e7f0`；`daxi-postgres-1` 容器 ID 未变；线上 `admin_menus` 已升级为 12 项四字菜单并按新顺序生效，`TicketCrawlRuns` 已授予 `super_admin`/`operator`/`viewer`，线上 `crawl_runs` 表已有 23 条历史采集记录可查；`/api/health` 返回 200，`/api/admin/crawl-runs` 未鉴权返回 401，首页已切换至 `index-CDDktiMH.js` 与 `index-BO361TTc.css`，`latest.json` 保持 `v1.0.38`。
+### Notes
+- 服务器回滚点为 `/opt/daxi/backups/pre-ff71038-20261230-141251`、镜像 `daxi-server:4c85e40-qwhd1` 和静态目录 `/var/www/daxi/4c85e40`（原 Nginx 备份 `/opt/daxi/app.nginx.before-ff71038`）。本次部署未修改数据库表结构或线上安装包。
