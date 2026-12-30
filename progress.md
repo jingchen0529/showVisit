@@ -228,3 +228,11 @@
 ### Notes
 - 文件为 .github/workflows/release.yml、desktop/release.json、scripts/build_macos.sh、scripts/release_desktop.py、scripts/upload_release_to_admin.py、tests/test_release_workflow.py、tests/test_server_releases.py、.env.example、README.md、BUILD.md、docs/architecture/central-platform-design.md 和 progress.md。
 - Git 回滚点 01716e5。回退前注意旧版工作流会恢复标签公开发布。服务器配置备份在 /opt/daxi/before-ci-20261229/，如需停用上传，核对后恢复其中 .env 和 compose.yaml，并在 /opt/daxi 执行 docker compose up -d --no-deps --wait server。
+
+## 2026-12-30 - Task: 固定“打包发布”项目指令
+### What was done
+- 约定由执行助手查询后台全部版本，默认递增最高版本的补丁号，调用现有三端构建入口并验收草稿，正式上线留给用户。
+### Testing
+- 核对 BUILD.md 与发布入口 --help。运行 .venv/bin/python -m pytest -q tests/test_release_workflow.py tests/test_server_releases.py -k 'release_workflow or desktop_upload_stays_draft'，7 项通过。git diff --check 通过。此次未触发实际发布。
+### Notes
+- 仅修改 AGENTS.md 和追加 progress.md。回滚可删除 AGENTS.md 新增的“桌面端打包发布”节，保留进度记录。脚本参数未变。
