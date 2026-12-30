@@ -334,3 +334,14 @@
 - 线上验证：`daxi-server-1` 健康且镜像 revision 为 `ff710384d30d4b847c45330b865096164700e7f0`；`daxi-postgres-1` 容器 ID 未变；线上 `admin_menus` 已升级为 12 项四字菜单并按新顺序生效，`TicketCrawlRuns` 已授予 `super_admin`/`operator`/`viewer`，线上 `crawl_runs` 表已有 23 条历史采集记录可查；`/api/health` 返回 200，`/api/admin/crawl-runs` 未鉴权返回 401，首页已切换至 `index-CDDktiMH.js` 与 `index-BO361TTc.css`，`latest.json` 保持 `v1.0.38`。
 ### Notes
 - 服务器回滚点为 `/opt/daxi/backups/pre-ff71038-20261230-141251`、镜像 `daxi-server:4c85e40-qwhd1` 和静态目录 `/var/www/daxi/4c85e40`（原 Nginx 备份 `/opt/daxi/app.nginx.before-ff71038`）。本次部署未修改数据库表结构或线上安装包。
+
+
+## 2026-12-30 - Task: 多账号数据彻底隔离与全局弹窗视口约束部署
+### What was done
+- 提交并推送 `28d4e5d` 到远端 `main`：新增 `owner_user_id` 归属隔离（覆盖密钥、演出、原始详情、采集记录、迁移任务、运行总览、终端版本分布、审计日志及桌面端 `/api/client/*`），超管可查看全部并按账号筛选、签发/编辑密钥时可指定或转移归属账号；新增幂等升级模块 `server/schema_upgrade.py` 与 Alembic 迁移 `20261230_0003`；前端全局居中并约束所有 Modal/Drawer 高度不超过视口且内容区内部滚动，登录/退出时清理 React Query 缓存。
+- 在 `qwhd` 备份生产数据库、角色、配置与容器状态至 `/opt/daxi/backups/pre-28d4e5d-20261230-144627`；先在隔离的临时 PostgreSQL 16 容器恢复 `daxi.dump` 并演练 `alembic upgrade head` 通过后再构建部署 `daxi-server:28d4e5d-qwhd1` 与 `/var/www/daxi/28d4e5d` 静态产物并重载 Nginx；`daxi-postgres-1` 与同机 `qwhd` 站点未变动。
+### Testing
+- 本地测试：46 项服务端、迁移与账号隔离测试全部通过（含本机 PostgreSQL 18 触发器与老库补列验证）；SQLite 下 `alembic upgrade head -> downgrade 20261230_0002 -> upgrade head` 回环通过；`admin-web` `tsc --noEmit` 与 `vite build` 通过；Playwright Chromium 在 `1280x720`、`1024x560`、`390x844` 三分辨率验收 22 组弹窗无溢出且超管/`alice`/`bob` 浏览器切换隔离正常。
+- 线上验证：`daxi-server-1` 健康且镜像 revision 为 `28d4e5da4f716c3ff0a4cb1f7a870f1e7c14fe06`；`daxi-postgres-1` 容器 ID 保持 `964c31779bd26738382006b6d2443d76f3fe286f89b4f4031ff9412bf25d9f7a` 未变；`alembic_version` 为 `20261230_0003`，1 把密钥、1572 条演出、849 条原始详情、23 条采集记录与 1 条迁移任务均已完成 `owner_user_id` 回填；只读核验 `admin` 可见全部、`huangxin` 隔离为 0 条他人数据；`/api/health` 200，`/api/admin/system/users/options` 与 `/api/admin/shows` 未鉴权 401，首页已切换至 `index-PSOCQAVF.js` 与 `index-9UifM_BY.css`（含 `.ant-modal-container` 视口约束），`latest.json` 保持 `v1.0.38`，同机 `qwhd.idaolue.com` 保持正常。
+### Notes
+- 服务器回滚点为 `/opt/daxi/backups/pre-28d4e5d-20261230-144627`（含完整 `daxi.dump` 与 `globals.sql`）、镜像 `daxi-server:ff71038-qwhd1` 和静态目录 `/var/www/daxi/ff71038`（原 Nginx 备份 `/opt/daxi/app.nginx.before-28d4e5d`）。如回滚至 `ff71038`，需同步从备份恢复数据库或执行 `alembic downgrade 20261230_0002`（注意多账号产生同场演出的场景需先备份）。
