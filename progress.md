@@ -345,3 +345,13 @@
 - 线上验证：`daxi-server-1` 健康且镜像 revision 为 `28d4e5da4f716c3ff0a4cb1f7a870f1e7c14fe06`；`daxi-postgres-1` 容器 ID 保持 `964c31779bd26738382006b6d2443d76f3fe286f89b4f4031ff9412bf25d9f7a` 未变；`alembic_version` 为 `20261230_0003`，1 把密钥、1572 条演出、849 条原始详情、23 条采集记录与 1 条迁移任务均已完成 `owner_user_id` 回填；只读核验 `admin` 可见全部、`huangxin` 隔离为 0 条他人数据；`/api/health` 200，`/api/admin/system/users/options` 与 `/api/admin/shows` 未鉴权 401，首页已切换至 `index-PSOCQAVF.js` 与 `index-9UifM_BY.css`（含 `.ant-modal-container` 视口约束），`latest.json` 保持 `v1.0.38`，同机 `qwhd.idaolue.com` 保持正常。
 ### Notes
 - 服务器回滚点为 `/opt/daxi/backups/pre-28d4e5d-20261230-144627`（含完整 `daxi.dump` 与 `globals.sql`）、镜像 `daxi-server:ff71038-qwhd1` 和静态目录 `/var/www/daxi/ff71038`（原 Nginx 备份 `/opt/daxi/app.nginx.before-28d4e5d`）。如回滚至 `ff71038`，需同步从备份恢复数据库或执行 `alembic downgrade 20261230_0002`（注意多账号产生同场演出的场景需先备份）。
+
+## 2026-12-30 - Task: 演出搜索筛选区与演出详情抽屉 UI 重构部署
+### What was done
+- 提交并推送 `24ab2c8` 到远端 `main`：保留底部桌面端对齐的演出台账表格，将 `/ticket/shows` 顶部筛选卡重构为四层结构（关键词搜索+快捷筛选+高频操作、多维筛选对齐网格、圆角城市胶囊与移动端横向滚动条、底部数据汇总与运维条）；将 `ShowDetailDrawer` 重做为结构化演出档案视图（头部核心信息卡+票价区间高亮、双列场次票档网格+多场次切换、紧凑多渠道对比胶囊、分区项目档案与采集记录、可折叠说明及 16:10 现场图集），并统一浅色/深色语义 CSS 变量。
+- 本次仅涉及前端静态资源，未触及后端镜像或数据库结构；在 `qwhd` 上传静态产物至 `/var/www/daxi/24ab2c8`，备份 `/opt/daxi/app.nginx` 至 `/opt/daxi/app.nginx.before-24ab2c8` 后切换 Nginx `root` 并平滑重载；`daxi-server-1`（`daxi-server:28d4e5d-qwhd1`）、`daxi-postgres-1` 及同机 `qwhd.idaolue.com` 均保持原状。
+### Testing
+- 本地验证：`admin-web` 执行 `tsc --noEmit` 与 `vite build` 零错误通过；Impeccable 静态规范检测返回 `[]`；Playwright Chromium 在 `1440x900`（亮/暗色）、`1280x720`（亮色）与 `390x844`（移动端）完成 11 张截图与交互复核，零控制台/页面错误、零横向溢出、桌面端筛选栏严格单行对齐且抽屉高度不超视口。
+- 线上验证：`https://daxi.idaolue.com/` 已切换至 `index-rCdCaCiS.js` 与 `index-BPcy7V0N.css`（确认包含 `.show-filter-footer`、`.show-detail-hero-panel`、`.show-tier-grid`）；`/api/health` 返回 200，`latest.json` 保持 `v1.0.38`，`daxi-server-1` 与 `daxi-postgres-1` 均 healthy，`https://qwhd.idaolue.com/` 返回 302 正常。
+### Notes
+- 回滚方式：在 `qwhd` 将 `/opt/daxi/app.nginx.before-24ab2c8` 覆盖回 `/opt/daxi/app.nginx`（指向 `/var/www/daxi/28d4e5d`），执行 `nginx -t && systemctl reload nginx` 即可瞬间回退，无需重启后端容器或处理数据库。
