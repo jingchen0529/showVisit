@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.repositories.show_repo import ShowQuery
 from app.services.migration_records import invalid_count
+from app.utils.holiday import holiday_label
+from app.utils.showstate import performance_status
 from server.deps import (
     AdminPrincipal,
     client_ip_from,
@@ -65,6 +67,14 @@ def _query_from_body(body: ClearPreviewRequest) -> ShowQuery:
         confirmed_to=body.confirmed_to,
         detail_pending=body.detail_pending,
     )
+
+
+def _enrich_show(show: dict[str, Any]) -> dict[str, Any]:
+    """注入运行时派生字段：节假日 + 演出状态（与桌面端 /api/shows 口径一致）。"""
+    start = show.get("start_time")
+    show["holiday"] = holiday_label(start)
+    show["perf_state"] = performance_status(start, raw_status=show.get("status"))
+    return show
 
 
 @router.get("/stats")
@@ -123,9 +133,37 @@ def admin_list_shows(
         offset=(page - 1) * pageSize,
     )
     total = show_service.count_shows(db, q)
-    items = show_service.list_shows(db, q, sort_by=sort_by, descending=desc)
+    channel_total = (
+        show_service.count_shows(
+            db,
+            ShowQuery(
+                source=source,
+                city=city,
+                category=category,
+                status=status,
+                perf_state=perf_state,
+                keyword=keyword,
+                date=date,
+                date_from=date_from,
+                date_to=date_to,
+                confirmed_from=confirmed_from,
+                confirmed_to=confirmed_to,
+                detail_pending=detail_pending,
+                dedupe=False,
+            ),
+        )
+        if dedupe
+        else total
+    )
+    items = [_enrich_show(item) for item in show_service.list_shows(db, q, sort_by=sort_by, descending=desc)]
     return vben_ok(
-        {"items": items, "total": total, "page": page, "pageSize": pageSize}
+        {
+            "items": items,
+            "total": total,
+            "channel_total": channel_total,
+            "page": page,
+            "pageSize": pageSize,
+        }
     )
 
 
@@ -254,7 +292,7 @@ def admin_get_show(
     item = show_service.get_show(db, show_id)
     if item is None:
         raise HTTPException(status_code=404, detail="演出记录不存在")
-    return vben_ok(item)
+    return vben_ok(_enrich_show(item))
 
 
 @router.patch("/{show_id:path}")
@@ -281,7 +319,7 @@ def admin_update_show(
         ip=client_ip_from(request),
     )
     db.commit()
-    return vben_ok(updated, message="演出记录已更新")
+    return vben_ok(_enrich_show(updated), message="演出记录已更新")
 
 
 @router.post("/clear/preview")

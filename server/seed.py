@@ -66,7 +66,7 @@ _MENU_SEED: list[dict] = [
             {
                 "type": "menu",
                 "name": "TicketShows",
-                "title": "演出管理",
+                "title": "演出数据",
                 "path": "/ticket/shows",
                 "component": "/ticket/shows/index",
                 "icon": "lucide:database",
@@ -80,13 +80,23 @@ _MENU_SEED: list[dict] = [
             },
             {
                 "type": "menu",
+                "name": "TicketCrawlRuns",
+                "title": "采集记录",
+                "path": "/ticket/crawl-runs",
+                "component": "/ticket/crawl-runs/index",
+                "icon": "lucide:history",
+                "auth_code": "ticket:crawl_run:list",
+                "sort_order": 2,
+            },
+            {
+                "type": "menu",
                 "name": "TicketPlatforms",
                 "title": "平台管理",
                 "path": "/ticket/platforms",
                 "component": "/ticket/platforms/index",
                 "icon": "lucide:layers-3",
                 "auth_code": "ticket:platform:list",
-                "sort_order": 2,
+                "sort_order": 3,
                 "children": [
                     {"type": "button", "name": "TicketPlatformEdit", "title": "编辑票务平台", "auth_code": "ticket:platform:edit", "sort_order": 1},
                 ],
@@ -99,10 +109,39 @@ _MENU_SEED: list[dict] = [
                 "component": "/ticket/cities/index",
                 "icon": "lucide:map-pin",
                 "auth_code": "ticket:city:list",
-                "sort_order": 3,
+                "sort_order": 4,
                 "children": [
                     {"type": "button", "name": "TicketCityEdit", "title": "编辑与启停城市", "auth_code": "ticket:city:edit", "sort_order": 1},
                     {"type": "button", "name": "TicketCitySync", "title": "同步平台城市", "auth_code": "ticket:city:sync", "sort_order": 2},
+                ],
+            },
+        ],
+    },
+    {
+        "type": "catalog",
+        "name": "LicenseCenter",
+        "title": "授权管理",
+        "path": "/license",
+        "component": "BasicLayout",
+        "redirect": "/license/list",
+        "icon": "lucide:key-round",
+        "auth_code": "license:manage",
+        "sort_order": 3,
+        "meta_json": {"hideChildrenInMenu": True},
+        "children": [
+            {
+                "type": "menu",
+                "name": "LicenseList",
+                "title": "授权管理",
+                "path": "/license/list",
+                "component": "/license/list/index",
+                "icon": "lucide:shield-check",
+                "auth_code": "license:list",
+                "sort_order": 1,
+                "children": [
+                    {"type": "button", "name": "LicenseCreate", "title": "签发密钥", "auth_code": "license:create", "sort_order": 1},
+                    {"type": "button", "name": "LicenseToggle", "title": "启停与编辑密钥", "auth_code": "license:toggle", "sort_order": 2},
+                    {"type": "button", "name": "LicenseRevoke", "title": "吊销密钥", "auth_code": "license:revoke", "sort_order": 3},
                 ],
             },
         ],
@@ -116,7 +155,7 @@ _MENU_SEED: list[dict] = [
         "redirect": "/release/list",
         "icon": "lucide:package-check",
         "auth_code": "release:manage",
-        "sort_order": 3,
+        "sort_order": 4,
         "meta_json": {"hideChildrenInMenu": True},
         "children": [
             {
@@ -141,53 +180,34 @@ _MENU_SEED: list[dict] = [
     },
     {
         "type": "catalog",
-        "name": "LicenseCenter",
-        "title": "授权管理",
-        "path": "/license",
-        "component": "BasicLayout",
-        "redirect": "/license/list",
-        "icon": "lucide:key-round",
-        "auth_code": "license:manage",
-        "sort_order": 4,
-        "meta_json": {"hideChildrenInMenu": True},
-        "children": [
-            {
-                "type": "menu",
-                "name": "LicenseList",
-                "title": "授权管理",
-                "path": "/license/list",
-                "component": "/license/list/index",
-                "icon": "lucide:shield-check",
-                "auth_code": "license:list",
-                "sort_order": 1,
-                "children": [
-                    {"type": "button", "name": "LicenseCreate", "title": "签发密钥", "auth_code": "license:create", "sort_order": 1},
-                    {"type": "button", "name": "LicenseToggle", "title": "启停与编辑密钥", "auth_code": "license:toggle", "sort_order": 2},
-                    {"type": "button", "name": "LicenseRevoke", "title": "吊销密钥", "auth_code": "license:revoke", "sort_order": 3},
-                ],
-            },
-        ],
-    },
-    {
-        "type": "catalog",
         "name": "System",
         "title": "系统管理",
         "path": "/system",
         "component": "BasicLayout",
-        "redirect": "/system/user",
+        "redirect": "/system/captcha",
         "icon": "lucide:settings",
         "auth_code": "system:manage",
         "sort_order": 5,
         "children": [
             {
                 "type": "menu",
+                "name": "SystemCaptcha",
+                "title": "系统配置",
+                "path": "/system/captcha",
+                "component": "/system/captcha/index",
+                "icon": "lucide:badge-check",
+                "auth_code": "system:captcha:manage",
+                "sort_order": 1,
+            },
+            {
+                "type": "menu",
                 "name": "SystemUser",
-                "title": "管理员",
+                "title": "账号管理",
                 "path": "/system/user",
                 "component": "/system/user/index",
                 "icon": "lucide:users",
                 "auth_code": "system:user:list",
-                "sort_order": 1,
+                "sort_order": 2,
                 "children": [
                     {"type": "button", "name": "SystemUserCreate", "title": "新增管理员", "auth_code": "system:user:create", "sort_order": 1},
                     {"type": "button", "name": "SystemUserEdit", "title": "编辑管理员", "auth_code": "system:user:edit", "sort_order": 2},
@@ -203,7 +223,7 @@ _MENU_SEED: list[dict] = [
                 "component": "/system/role/index",
                 "icon": "lucide:shield",
                 "auth_code": "system:role:list",
-                "sort_order": 2,
+                "sort_order": 3,
                 "children": [
                     {"type": "button", "name": "SystemRoleCreate", "title": "新增角色", "auth_code": "system:role:create", "sort_order": 1},
                     {"type": "button", "name": "SystemRoleEdit", "title": "分配权限", "auth_code": "system:role:edit", "sort_order": 2},
@@ -218,7 +238,7 @@ _MENU_SEED: list[dict] = [
                 "component": "/system/menu/index",
                 "icon": "lucide:list-tree",
                 "auth_code": "system:menu:list",
-                "sort_order": 3,
+                "sort_order": 4,
                 "children": [
                     {"type": "button", "name": "SystemMenuCreate", "title": "新增菜单", "auth_code": "system:menu:create", "sort_order": 1},
                     {"type": "button", "name": "SystemMenuEdit", "title": "编辑菜单", "auth_code": "system:menu:edit", "sort_order": 2},
@@ -233,44 +253,49 @@ _MENU_SEED: list[dict] = [
                 "component": "/system/audit/index",
                 "icon": "lucide:file-clock",
                 "auth_code": "system:audit:list",
-                "sort_order": 4,
-            },
-            {
-                "type": "menu",
-                "name": "SystemCaptcha",
-                "title": "系统配置",
-                "path": "/system/captcha",
-                "component": "/system/captcha/index",
-                "icon": "lucide:badge-check",
-                "auth_code": "system:captcha:manage",
                 "sort_order": 5,
             },
         ],
     },
 ]
 
-# 旧版冗长种子标题升级映射（仅升级未人工改动过的旧默认值）
+# 旧版种子标题升级映射（仅升级未人工改动过的旧默认值）
 _LEGACY_MENU_TITLES: dict[str, set[str]] = {
     "Dashboard": {"运行总览"},
     "DashboardOverview": {"数据大盘"},
     "TicketData": {"演出与城市数据"},
-    "TicketShows": {"演出数据管理"},
+    "TicketShows": {"演出数据管理", "演出管理"},
     "TicketCities": {"城市主数据管理"},
     "LicenseCenter": {"桌面端授权管理"},
     "LicenseList": {"密钥与设备绑定"},
     "System": {"系统与权限管理"},
-    "SystemUser": {"管理员管理"},
+    "SystemUser": {"管理员管理", "管理员"},
     "SystemRole": {"角色与权限管理"},
     "SystemAudit": {"操作审计日志"},
     "SystemCaptcha": {"大麦打码"},
 }
 
+# 旧版默认排序升级映射（仅升级仍处于历史默认排序值的菜单，不覆盖人工自定义排序）
+_LEGACY_MENU_SORT_ORDERS: dict[str, set[int]] = {
+    "TicketPlatforms": {2},
+    "TicketCities": {2, 3},
+    "LicenseCenter": {4},
+    "ReleaseCenter": {3},
+    "System": {4},
+    "SystemCaptcha": {5},
+    "SystemUser": {1},
+    "SystemRole": {2},
+    "SystemMenu": {3},
+    "SystemAudit": {4},
+}
 
-def _seed_menus(db: Session) -> list[AdminMenu]:
+
+def _seed_menus(db: Session) -> tuple[list[AdminMenu], list[AdminMenu]]:
     existing_by_name = {
         menu.name: menu for menu in db.execute(select(AdminMenu)).scalars().all()
     }
     all_menus: list[AdminMenu] = list(existing_by_name.values())
+    created_menus: list[AdminMenu] = []
 
     def _upsert_tree(nodes: list[dict], parent_id: int | None) -> None:
         for node in nodes:
@@ -296,9 +321,15 @@ def _seed_menus(db: Session) -> list[AdminMenu]:
                 db.flush()
                 existing_by_name[menu.name] = menu
                 all_menus.append(menu)
+                created_menus.append(menu)
             else:
                 if menu.title in _LEGACY_MENU_TITLES.get(menu.name, set()):
                     menu.title = node["title"]
+                target_order = int(node.get("sort_order", 0))
+                if menu.sort_order in _LEGACY_MENU_SORT_ORDERS.get(menu.name, set()):
+                    menu.sort_order = target_order
+                if node["name"] == "System" and menu.redirect == "/system/user":
+                    menu.redirect = node.get("redirect", menu.redirect)
                 seed_meta = dict(node.get("meta_json") or {})
                 if seed_meta.get("hideChildrenInMenu") and not (menu.meta_json or {}).get("hideChildrenInMenu"):
                     menu.meta_json = {**(menu.meta_json or {}), **seed_meta}
@@ -307,11 +338,23 @@ def _seed_menus(db: Session) -> list[AdminMenu]:
                 _upsert_tree(children, menu.id)
 
     _upsert_tree(_MENU_SEED, None)
-    return all_menus
+    return all_menus, created_menus
+
+
+_VIEWER_AUTH_CODES = {
+    "dashboard:view",
+    "dashboard:overview",
+    "ticket:manage",
+    "ticket:show:list",
+    "ticket:show:export",
+    "ticket:crawl_run:list",
+    "ticket:city:list",
+    "ticket:platform:list",
+}
 
 
 def seed_rbac(db: Session) -> None:
-    all_menus = _seed_menus(db)
+    all_menus, created_menus = _seed_menus(db)
     settings = get_settings()
 
     role_defs = [
@@ -335,19 +378,19 @@ def seed_rbac(db: Session) -> None:
                     if m.auth_code.startswith(("dashboard:", "ticket:", "license:", "release:"))
                 ]
             elif code == "viewer":
-                role.menus = [
-                    m
-                    for m in all_menus
-                    if m.auth_code in {
-                        "dashboard:view",
-                        "dashboard:overview",
-                        "ticket:manage",
-                        "ticket:show:list",
-                        "ticket:show:export",
-                        "ticket:city:list",
-                        "ticket:platform:list",
-                    }
-                ]
+                role.menus = [m for m in all_menus if m.auth_code in _VIEWER_AUTH_CODES]
+        elif created_menus:
+            existing_ids = {m.id for m in role.menus}
+            if code == "operator":
+                for m in created_menus:
+                    if m.id not in existing_ids and m.auth_code.startswith(
+                        ("dashboard:", "ticket:", "license:", "release:")
+                    ):
+                        role.menus.append(m)
+            elif code == "viewer":
+                for m in created_menus:
+                    if m.id not in existing_ids and m.auth_code in _VIEWER_AUTH_CODES:
+                        role.menus.append(m)
         roles[code] = role
 
     # 确保超级管理员角色涵盖全部新增种子菜单

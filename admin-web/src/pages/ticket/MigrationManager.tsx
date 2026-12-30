@@ -53,9 +53,10 @@ const price = (p?: ShowPrice) => {
   return values.length ? '¥' + values.join(' – ') : p?.raw || '暂无报价';
 };
 
-export function MigrationManager({ refresh, retry }: {
+export function MigrationManager({ refresh, retry, size = 'middle' }: {
   refresh: () => void;
   retry: (license: number | null) => void;
+  size?: 'small' | 'middle' | 'large';
 }) {
   const [open, setOpen] = useState(false);
   const [jobId, setJobId] = useState('');
@@ -102,7 +103,7 @@ export function MigrationManager({ refresh, retry }: {
 
   return (
     <>
-      <Button icon={<HistoryOutlined />} onClick={() => setOpen(true)}>数据迁移管理</Button>
+      <Button size={size} icon={<HistoryOutlined />} onClick={() => setOpen(true)}>数据迁移管理</Button>
       <Drawer title="数据迁移管理" open={open} size="min(1160px, 98vw)" onClose={() => setOpen(false)}
         extra={<Button loading={list.isFetching} onClick={() => list.refetch()}>刷新</Button>}>
         <Alert type="info" showIcon style={{ marginBottom: 16 }}

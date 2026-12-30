@@ -111,11 +111,32 @@ def test_rbac_roles_menus_users_and_permission_enforcement(tmp_path: Path):
     with client:
         super_headers = _admin_login(client)
 
-        # 1. 超级管理员可以看到全部 5 个顶级目录和全量权限码
+        # 1. 超级管理员可以看到全部 5 个顶级目录，且按既定顺序与 4 字菜单名展示（含独立采集记录）
         menus_resp = client.get("/api/admin/menu/all", headers=super_headers)
         assert menus_resp.status_code == 200
-        top_names = [m["name"] for m in menus_resp.json()["data"]]
-        assert top_names == ["Dashboard", "TicketData", "ReleaseCenter", "LicenseCenter", "System"]
+        menu_tree = menus_resp.json()["data"]
+        top_names = [m["name"] for m in menu_tree]
+        assert top_names == ["Dashboard", "TicketData", "LicenseCenter", "ReleaseCenter", "System"]
+        leaf_titles = [
+            child["meta"]["title"]
+            for root in menu_tree
+            for child in (root.get("children") or [])
+        ]
+        assert leaf_titles == [
+            "数据总览",
+            "演出数据",
+            "采集记录",
+            "平台管理",
+            "城市管理",
+            "授权管理",
+            "版本发布",
+            "系统配置",
+            "账号管理",
+            "角色权限",
+            "菜单管理",
+            "操作日志",
+        ]
+        assert all(len(t) == 4 for t in leaf_titles)
 
         # 2. 获取完整菜单树，定位只读查看所需节点
         tree_resp = client.get("/api/admin/system/menus", headers=super_headers)
@@ -1018,3 +1039,220 @@ def test_migration_api_ownership_replay_review_and_rollback(tmp_path):
         assert client.get(path, headers=clients[0]).json()["status"] == "partial_rollback"
         assert client.post(path + "/batches/1", headers=clients[0], json=body).status_code == 409
     manager.engine.dispose()
+
+
+def test_legacy_menu_seed_upgrade_and_custom_preservation(tmp_path: Path):
+    """已有数据库重启初始化时，将旧默认菜单名称/顺序平滑升级为 4 字规范顺序并补齐采集记录，同时保留人工自定义菜单。"""
+    from sqlalchemy import select
+
+    from server.models import AdminMenu
+    from server.seed import seed_rbac
+
+    mgr, client = _make_server_client(f"sqlite:///{tmp_path / 'legacy_menus.sqlite3'}")
+    with client:
+        with mgr.session_factory() as db:
+            by_name = {m.name: m for m in db.execute(select(AdminMenu)).scalars().all()}
+            db.delete(by_name["TicketCrawlRuns"])
+            db.flush()
+            by_name["TicketShows"].title = "演出管理"
+            by_name["SystemUser"].title = "管理员"
+            by_name["TicketPlatforms"].sort_order = 2
+            by_name["TicketCities"].sort_order = 3
+            by_name["ReleaseCenter"].sort_order = 3
+            by_name["LicenseCenter"].sort_order = 4
+            by_name["System"].sort_order = 4
+            by_name["SystemUser"].sort_order = 1
+            by_name["SystemRole"].sort_order = 2
+            by_name["SystemMenu"].sort_order = 3
+            by_name["SystemAudit"].sort_order = 4
+            by_name["SystemCaptcha"].sort_order = 5
+            by_name["TicketCities"].title = "自定城市"
+            by_name["TicketCities"].sort_order = 99
+            db.commit()
+
+            seed_rbac(db)
+            db.commit()
+
+        headers = _admin_login(client)
+        tree = client.get("/api/admin/menu/all", headers=headers).json()["data"]
+        assert [m["name"] for m in tree] == [
+            "Dashboard",
+            "TicketData",
+            "LicenseCenter",
+            "ReleaseCenter",
+            "System",
+        ]
+        ticket_children = [c["meta"]["title"] for c in tree[1]["children"]]
+        assert ticket_children == ["演出数据", "采集记录", "平台管理", "自定城市"]
+        system_children = [c["meta"]["title"] for c in tree[4]["children"]]
+        assert system_children == ["系统配置", "账号管理", "角色权限", "菜单管理", "操作日志"]
+    mgr.engine.dispose()
+
+
+def test_admin_shows_enriches_perf_state_holiday_and_channel_total(tmp_path: Path):
+    """后台 /api/admin/shows 列表、详情与编辑接口均注入演出状态、节假日及渠道总数。"""
+    from server.models import CloudShow
+
+    mgr, client = _make_server_client(f"sqlite:///{tmp_path / 'shows_enrich.sqlite3'}")
+    with client:
+        with mgr.session_factory() as db:
+            for src, sid, price in [("tongminghu", "p1", 180.0), ("damai", "p2", 220.0)]:
+                db.add(
+                    CloudShow(
+                        id=f"{src}:{sid}:s1",
+                        source=src,
+                        source_id=sid,
+                        title="【北京】话剧《钦差大臣》",
+                        city="北京",
+                        venue_name="通明湖中演大剧院",
+                        category="话剧歌剧",
+                        status="onsale",
+                        min_price=price,
+                        max_price=price,
+                        start_time="2026-10-01T19:30:00",
+                        event_group_id="grp-same-event",
+                        ticket_tier_count=1,
+                        payload={
+                            "id": f"{src}:{sid}:s1",
+                            "source": src,
+                            "source_id": sid,
+                            "title": "【北京】话剧《钦差大臣》",
+                            "category": "话剧歌剧",
+                            "venue": {"name": "通明湖中演大剧院", "city": "北京"},
+                            "price": {"min_price": price, "max_price": price},
+                            "status": "onsale",
+                            "start_time": "2026-10-01T19:30:00",
+                            "extras": {"event_group_id": "grp-same-event"},
+                        },
+                        crawled_at="2026-12-30T05:00:00",
+                        last_confirmed_at="2026-12-30T05:27:00",
+                    )
+                )
+            db.commit()
+
+        headers = _admin_login(client)
+        listed = client.get("/api/admin/shows", headers=headers).json()["data"]
+        assert listed["total"] == 1
+        assert listed["channel_total"] == 2
+        row = listed["items"][0]
+        assert row["perf_state"] == "已演出"
+        assert row["holiday"] == "国庆节"
+
+        detail = client.get(f"/api/admin/shows/{row['id']}", headers=headers).json()["data"]
+        assert detail["perf_state"] == "已演出"
+        assert detail["holiday"] == "国庆节"
+
+        patched = client.patch(
+            f"/api/admin/shows/{row['id']}",
+            headers=headers,
+            json={"status": "cancelled"},
+        ).json()["data"]
+        assert patched["perf_state"] == "取消"
+    mgr.engine.dispose()
+
+
+def test_admin_crawl_runs_reporting_listing_filtering_and_detail(tmp_path: Path):
+    """客户端上报采集记录后，管理后台可按授权/关联管理员、平台、状态与关键词查询并查看详情。"""
+    mgr, client = _make_server_client(f"sqlite:///{tmp_path / 'crawl_runs.sqlite3'}")
+    with client:
+        admin_headers = _admin_login(client)
+        issued = client.post(
+            "/api/admin/licenses/batch",
+            headers=admin_headers,
+            json={"count": 1, "label": "北京运营1号机"},
+        ).json()["data"]["items"][0]
+        fp = "f" * 64
+        act = client.post(
+            "/api/client/license/activate",
+            json={
+                "license_key": issued["plaintextKey"],
+                "device_fingerprint": fp,
+                "device_name": "Mac-Studio-BJ",
+                "device_os": "macos-aarch64",
+            },
+        )
+        assert act.status_code == 200
+        client_headers = {
+            "Authorization": f"Bearer {act.json()['access_token']}",
+            "X-Device-Fingerprint": fp,
+        }
+
+        r1 = client.post(
+            "/api/client/ingest/run",
+            headers=client_headers,
+            json={
+                "payload": {
+                    "job": {
+                        "sources": ["tongminghu", "damai"],
+                        "cities": ["北京"],
+                        "max_pages": 5,
+                        "mode": "full",
+                    },
+                    "started_at": "2026-12-30T05:00:00",
+                    "finished_at": "2026-12-30T05:02:15",
+                    "raw_count": 6,
+                    "show_count": 12,
+                    "ledger_visible_count": 12,
+                    "ledger_hidden_count": 0,
+                    "duplicate_count": 4,
+                    "db_rows_before": 100,
+                    "db_rows_after": 108,
+                    "by_source": {"tongminghu": 4, "damai": 2},
+                    "errors": [],
+                }
+            },
+        )
+        assert r1.status_code == 200
+        run1_id = r1.json()["id"]
+
+        r2 = client.post(
+            "/api/client/ingest/run",
+            headers=client_headers,
+            json={
+                "payload": {
+                    "job": {"sources": ["damai"], "cities": ["上海"], "mode": "resume_detail"},
+                    "started_at": "2026-12-30T05:10:00",
+                    "finished_at": "2026-12-30T05:10:40",
+                    "raw_count": 2,
+                    "show_count": 2,
+                    "by_source": {"damai": 2},
+                    "errors": ["damai: 触发风控冷却"],
+                }
+            },
+        )
+        assert r2.status_code == 200
+
+        summary = client.get("/api/admin/crawl-runs/summary", headers=admin_headers).json()["data"]
+        assert summary["totalRuns"] == 2
+        assert summary["partialRuns"] == 1
+        assert summary["failedRuns"] == 0
+        assert len(summary["licenses"]) == 1
+
+        all_runs = client.get("/api/admin/crawl-runs", headers=admin_headers).json()["data"]
+        assert all_runs["total"] == 2
+        assert all_runs["items"][0]["status"] == "partial"
+        assert all_runs["items"][1]["id"] == run1_id
+        assert all_runs["items"][1]["licenseAdmin"]["username"] == "admin"
+        assert all_runs["items"][1]["deviceName"] == "Mac-Studio-BJ"
+        assert all_runs["items"][1]["durationSeconds"] == 135
+        assert all_runs["items"][1]["newCount"] == 8
+
+        filtered_source = client.get(
+            "/api/admin/crawl-runs",
+            headers=admin_headers,
+            params={"source": "tongminghu"},
+        ).json()["data"]
+        assert filtered_source["total"] == 1
+        assert filtered_source["items"][0]["id"] == run1_id
+
+        filtered_partial = client.get(
+            "/api/admin/crawl-runs",
+            headers=admin_headers,
+            params={"status": "partial", "keyword": "风控"},
+        ).json()["data"]
+        assert filtered_partial["total"] == 1
+
+        detail = client.get(f"/api/admin/crawl-runs/{run1_id}", headers=admin_headers).json()["data"]
+        assert detail["payload"]["by_source"]["tongminghu"] == 4
+        assert client.get("/api/admin/crawl-runs/999999", headers=admin_headers).status_code == 404
+    mgr.engine.dispose()

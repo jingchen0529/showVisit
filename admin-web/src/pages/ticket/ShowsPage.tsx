@@ -1,15 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import dayjs, { type Dayjs } from 'dayjs';
 import {
   Alert,
   App,
   Badge,
   Button,
   Card,
-  Descriptions,
-  Drawer,
+  DatePicker,
+  Divider,
   Dropdown,
-  Form,
+  Empty,
   Input,
   InputNumber,
   Modal,
@@ -19,51 +20,140 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
   Upload,
 } from 'antd';
+import type { ColumnsType } from 'antd/es/table';
 import type { MenuProps } from 'antd';
 import {
   ClearOutlined,
+  DeleteOutlined,
+  DownOutlined,
   DownloadOutlined,
   EditOutlined,
+  ExportOutlined,
   EyeOutlined,
   InboxOutlined,
   ReloadOutlined,
+  SearchOutlined,
+  TableOutlined,
+  UpOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
 import { showsApi, type ClearPreviewResult, type ShowRecord } from '@/api/shows';
 import { Permission } from '@/components/Permission';
 import { MigrationManager } from './MigrationManager';
+import { ShowColumnConfigDrawer } from './ShowColumnConfigDrawer';
+import { ShowDetailDrawer } from './ShowDetailDrawer';
+import { ShowEditDrawer } from './ShowEditDrawer';
 import {
+  PERF_STATE_DISPLAY_META,
   PERF_STATE_META,
-  SHOW_STATUS_META,
   SOURCE_LABELS,
-  fmtDateTime,
 } from '@/utils/labels';
+import {
+  cleanPosterUrl,
+  computeDatePresetRange,
+  extraBool,
+  formatLicenseAdmin,
+  getShowCellValue,
+  loadVisibleColumnsMap,
+  saveVisibleColumnsMap,
+  SHOW_DATE_PRESETS,
+  SHOW_TABLE_COLUMNS,
+  sourceLabel,
+  todayDateString,
+} from '@/utils/showFormatters';
 
 const { Text } = Typography;
+const { RangePicker } = DatePicker;
+
+function PosterThumb({
+  url,
+  title,
+  onPreview,
+}: {
+  url?: string;
+  title: string;
+  onPreview: (cleanUrl: string, title: string) => void;
+}) {
+  const [failed, setFailed] = useState(false);
+  const cleanUrl = cleanPosterUrl(url);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [cleanUrl]);
+
+  if (!cleanUrl || failed) {
+    return <span className="show-muted-dash">—</span>;
+  }
+
+  return (
+    <button
+      type="button"
+      className="show-poster-thumb-btn"
+      title="点击预览海报"
+      onClick={() => onPreview(cleanUrl, title)}
+    >
+      <img
+        src={cleanUrl}
+        alt={title}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        className="show-poster-thumb-img"
+        onError={() => setFailed(true)}
+      />
+    </button>
+  );
+}
 
 export function ShowsPage() {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
 
+  const [keywordInput, setKeywordInput] = useState('');
   const [keyword, setKeyword] = useState('');
   const [source, setSource] = useState<string | undefined>();
   const [city, setCity] = useState<string | undefined>();
   const [category, setCategory] = useState<string | undefined>();
-  const [status, setStatus] = useState<string | undefined>();
   const [perfState, setPerfState] = useState<string | undefined>();
+  const [dateFrom, setDateFrom] = useState<string | undefined>();
+  const [dateTo, setDateTo] = useState<string | undefined>();
+  const [confirmedFrom, setConfirmedFrom] = useState<string | undefined>();
+  const [confirmedTo, setConfirmedTo] = useState<string | undefined>();
   const [detailPending, setDetailPending] = useState<boolean | undefined>();
   const [dedupe, setDedupe] = useState(true);
+  const [savedDateRange, setSavedDateRange] = useState<[string | undefined, string | undefined] | null>(
+    null,
+  );
+
+  const [cityExpanded, setCityExpanded] = useState(false);
+  const [citySearch, setCitySearch] = useState('');
+
   const [sortBy, setSortBy] = useState('last_confirmed_at');
   const [desc, setDesc] = useState(true);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
 
+  const [visibleColumns, setVisibleColumns] = useState<Record<string, boolean>>(loadVisibleColumnsMap);
+  const [colConfigOpen, setColConfigOpen] = useState(false);
+
+  const [isWideScreen, setIsWideScreen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 960 : true,
+  );
+  useEffect(() => {
+    const onResize = () => setIsWideScreen(window.innerWidth >= 960);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   const [detailShow, setDetailShow] = useState<ShowRecord | null>(null);
   const [editingShow, setEditingShow] = useState<ShowRecord | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ShowRecord | null>(null);
+  const [deletingSingle, setDeletingSingle] = useState(false);
+  const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [importLicense, setImportLicense] = useState<number | null>(null);
   const [importing, setImporting] = useState(false);
@@ -73,32 +163,34 @@ export function ShowsPage() {
   const [clearing, setClearing] = useState(false);
   const [exporting, setExporting] = useState(false);
 
-  const [editForm] = Form.useForm();
-
-  useEffect(() => {
-    if (editingShow) {
-      editForm.setFieldsValue({
-        title: editingShow.title,
-        category: editingShow.category,
-        status: editingShow.status,
-        city: editingShow.venue?.city,
-        venue_name: editingShow.venue?.name,
-        min_price: editingShow.price?.min_price,
-        max_price: editingShow.price?.max_price,
-      });
-    }
-  }, [editingShow, editForm]);
-
-  const filterParams = {
-    source,
-    city,
-    category,
-    status,
-    perf_state: perfState,
-    keyword: keyword || undefined,
-    detail_pending: detailPending,
-    dedupe,
-  };
+  const filterParams = useMemo(
+    () => ({
+      source,
+      city,
+      category,
+      perf_state: perfState,
+      keyword: keyword || undefined,
+      date_from: dateFrom,
+      date_to: dateTo,
+      confirmed_from: confirmedFrom,
+      confirmed_to: confirmedTo,
+      detail_pending: detailPending,
+      dedupe,
+    }),
+    [
+      source,
+      city,
+      category,
+      perfState,
+      keyword,
+      dateFrom,
+      dateTo,
+      confirmedFrom,
+      confirmedTo,
+      detailPending,
+      dedupe,
+    ],
+  );
 
   const facetsQuery = useQuery({
     queryKey: ['shows-facets'],
@@ -118,16 +210,134 @@ export function ShowsPage() {
   });
 
   const refresh = () => {
-    queryClient.invalidateQueries({ queryKey: ['shows-list'] });
-    queryClient.invalidateQueries({ queryKey: ['shows-facets'] });
+    void queryClient.invalidateQueries({ queryKey: ['shows-list'] });
+    void queryClient.invalidateQueries({ queryKey: ['shows-facets'] });
   };
 
-  const handleExport = async (fmt: 'xlsx' | 'csv' | 'json') => {
+  const allCities = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const c of facetsQuery.data?.cities || []) {
+      const trimmed = (c || '').trim();
+      if (trimmed && trimmed !== '全部' && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        out.push(trimmed);
+      }
+    }
+    return out;
+  }, [facetsQuery.data?.cities]);
+
+  const hotCities = useMemo(() => allCities.slice(0, 21), [allCities]);
+
+  const filteredExpandedCities = useMemo(() => {
+    const q = citySearch.trim().toLowerCase();
+    if (!q) return allCities;
+    return allCities.filter((c) => c.toLowerCase().includes(q));
+  }, [allCities, citySearch]);
+
+  const sourceOptions = useMemo(() => {
+    const ordered = Array.from(
+      new Set([...(facetsQuery.data?.sources || []), ...Object.keys(SOURCE_LABELS)]),
+    );
+    return ordered.map((code) => ({
+      value: code,
+      label: SOURCE_LABELS[code] || code,
+    }));
+  }, [facetsQuery.data?.sources]);
+
+  const today = todayDateString();
+  const confirmedTodayActive = confirmedFrom === today && confirmedTo === today;
+  const detailPendingActive = detailPending === true;
+
+  const pickerValue: [Dayjs, Dayjs] | null =
+    dateFrom && dateTo ? [dayjs(dateFrom), dayjs(dateTo)] : null;
+
+  const rangePresets = useMemo(
+    () =>
+      SHOW_DATE_PRESETS.map((preset) => {
+        const [f, t] = computeDatePresetRange(preset);
+        return {
+          label: preset.label,
+          value: [dayjs(f), dayjs(t)] as [Dayjs, Dayjs],
+        };
+      }),
+    [],
+  );
+
+  const resetPageAndSelection = () => {
+    setPage(1);
+    setSelectedRowKeys([]);
+  };
+
+  const handleToggleConfirmedToday = () => {
+    if (confirmedTodayActive) {
+      setConfirmedFrom(undefined);
+      setConfirmedTo(undefined);
+      if (savedDateRange) {
+        setDateFrom(savedDateRange[0]);
+        setDateTo(savedDateRange[1]);
+        setSavedDateRange(null);
+      }
+    } else {
+      if (detailPendingActive) {
+        setDetailPending(undefined);
+      } else {
+        setSavedDateRange([dateFrom, dateTo]);
+      }
+      setDateFrom(undefined);
+      setDateTo(undefined);
+      setConfirmedFrom(today);
+      setConfirmedTo(today);
+    }
+    resetPageAndSelection();
+  };
+
+  const handleToggleDetailPending = () => {
+    if (detailPendingActive) {
+      setDetailPending(undefined);
+      if (savedDateRange) {
+        setDateFrom(savedDateRange[0]);
+        setDateTo(savedDateRange[1]);
+        setSavedDateRange(null);
+      }
+    } else {
+      if (confirmedTodayActive) {
+        setConfirmedFrom(undefined);
+        setConfirmedTo(undefined);
+      } else {
+        setSavedDateRange([dateFrom, dateTo]);
+      }
+      setDateFrom(undefined);
+      setDateTo(undefined);
+      setDetailPending(true);
+    }
+    resetPageAndSelection();
+  };
+
+  const handleResetFilters = () => {
+    setKeywordInput('');
+    setKeyword('');
+    setSource(undefined);
+    setCity(undefined);
+    setCategory(undefined);
+    setPerfState(undefined);
+    setDateFrom(undefined);
+    setDateTo(undefined);
+    setConfirmedFrom(undefined);
+    setConfirmedTo(undefined);
+    setDetailPending(undefined);
+    setSavedDateRange(null);
+    setSortBy('last_confirmed_at');
+    setDesc(true);
+    resetPageAndSelection();
+  };
+
+  const handleExport = async (fmt: 'xlsx' | 'csv' | 'json', onlySelected = false) => {
     setExporting(true);
     try {
       await showsApi.exportShows(fmt, {
         ...filterParams,
-        ids: selectedRowKeys.length > 0 ? selectedRowKeys.map(String) : undefined,
+        ids: onlySelected && selectedRowKeys.length > 0 ? selectedRowKeys.map(String) : undefined,
       });
       message.success(`已开始下载 ${fmt.toUpperCase()} 导出文件`);
     } catch (err) {
@@ -138,13 +348,36 @@ export function ShowsPage() {
   };
 
   const exportMenu: MenuProps['items'] = [
-    { key: 'xlsx', label: '导出 Excel（36 列标准台账）', onClick: () => handleExport('xlsx') },
-    { key: 'csv', label: '导出 CSV', onClick: () => handleExport('csv') },
-    { key: 'json', label: '导出 JSON', onClick: () => handleExport('json') },
+    ...(selectedRowKeys.length > 0
+      ? [
+          {
+            key: 'xlsx-selected',
+            label: `导出勾选的 ${selectedRowKeys.length} 条（Excel 36 列台账）`,
+            onClick: () => handleExport('xlsx', true),
+          },
+          { type: 'divider' as const },
+        ]
+      : []),
+    {
+      key: 'xlsx-all',
+      label: `导出筛选全部 ${listQuery.data?.total ?? 0} 条（Excel 36 列台账）`,
+      onClick: () => handleExport('xlsx', false),
+    },
+    {
+      key: 'csv',
+      label: '导出 CSV',
+      onClick: () => handleExport('csv', selectedRowKeys.length > 0),
+    },
+    {
+      key: 'json',
+      label: '导出 JSON',
+      onClick: () => handleExport('json', selectedRowKeys.length > 0),
+    },
   ];
 
   const loadClearPreview = async (scope: 'selected' | 'filtered' | 'all') => {
     setClearScope(scope);
+    setClearPreview(null);
     try {
       const res = await showsApi.previewClear({
         ...filterParams,
@@ -160,7 +393,7 @@ export function ShowsPage() {
   const handleOpenClear = () => {
     const initialScope = selectedRowKeys.length > 0 ? 'selected' : 'filtered';
     setClearOpen(true);
-    loadClearPreview(initialScope);
+    void loadClearPreview(initialScope);
   };
 
   const handleConfirmClear = async () => {
@@ -182,464 +415,697 @@ export function ShowsPage() {
     }
   };
 
-  const handleSaveEdit = async (values: {
-    title: string;
-    category?: string;
-    status?: string;
-    city?: string;
-    venue_name?: string;
-    min_price?: number;
-    max_price?: number;
-  }) => {
-    if (!editingShow) return;
+  const handleConfirmSingleDelete = async () => {
+    if (!deleteTarget) return;
+    setDeletingSingle(true);
     try {
-      const patch: Record<string, unknown> = {
-        title: values.title,
-        category: values.category,
-        status: values.status,
-        venue: {
-          ...(editingShow.venue || {}),
-          city: values.city,
-          name: values.venue_name,
-        },
-        price: {
-          ...(editingShow.price || {}),
-          min_price: values.min_price ?? null,
-          max_price: values.max_price ?? null,
-        },
-      };
-      const res = await showsApi.update(editingShow.id, patch);
-      message.success(res.message);
-      setEditingShow(null);
+      await showsApi.clear({
+        scope: 'selected',
+        ids: [deleteTarget.id],
+      });
+      message.success('已删除该条演出记录');
+      setSelectedRowKeys((prev) => prev.filter((k) => String(k) !== deleteTarget.id));
+      setDeleteTarget(null);
       refresh();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '保存修改失败');
+      message.error(err instanceof Error ? err.message : '删除失败');
+    } finally {
+      setDeletingSingle(false);
     }
   };
 
-  const formatPrice = (p?: ShowRecord['price']) => {
-    if (!p) return '-';
-    if (p.min_price != null && p.max_price != null) {
-      return p.min_price === p.max_price
-        ? `¥${p.min_price}`
-        : `¥${p.min_price} ~ ¥${p.max_price}`;
+  const openDetail = async (row: ShowRecord) => {
+    try {
+      const full = await showsApi.getDetail(row.id);
+      setDetailShow(full);
+    } catch {
+      setDetailShow(row);
     }
-    if (p.min_price != null) return `¥${p.min_price} 起`;
-    return p.raw || '-';
   };
 
-  return (
-    <Card className="page-card">
-      <div className="filter-toolbar show-filters">
-        <Input.Search
-          allowClear
-          placeholder="搜索演出标题关键词"
-          onSearch={(val) => {
-            setKeyword(val.trim());
-            setPage(1);
-          }}
-        />
-        <Select
-          allowClear
-          showSearch
-          placeholder="票务来源"
-          value={source}
-          onChange={(v) => {
-            setSource(v);
-            setPage(1);
-          }}
-          options={(facetsQuery.data?.sources || Object.keys(SOURCE_LABELS)).map((s) => ({
-            value: s,
-            label: SOURCE_LABELS[s] || s,
-          }))}
-        />
-        <Select
-          allowClear
-          showSearch
-          placeholder="城市"
-          value={city}
-          onChange={(v) => {
-            setCity(v);
-            setPage(1);
-          }}
-          options={(facetsQuery.data?.cities || []).map((c) => ({ value: c, label: c }))}
-        />
-        <Select
-          allowClear
-          showSearch
-          placeholder="分类"
-          value={category}
-          onChange={(v) => {
-            setCategory(v);
-            setPage(1);
-          }}
-          options={(facetsQuery.data?.categories || []).map((c) => ({ value: c, label: c }))}
-        />
-        <Select
-          allowClear
-          placeholder="售票状态"
-          value={status}
-          onChange={(v) => {
-            setStatus(v);
-            setPage(1);
-          }}
-          options={Object.entries(SHOW_STATUS_META).map(([value, m]) => ({
-            value,
-            label: m.label,
-          }))}
-        />
-        <Select
-          allowClear
-          placeholder="演出进程"
-          value={perfState}
-          onChange={(v) => {
-            setPerfState(v);
-            setPage(1);
-          }}
-          options={Object.entries(PERF_STATE_META).map(([value, m]) => ({
-            value,
-            label: m.label,
-          }))}
-        />
-        <Select
-          allowClear
-          placeholder="详情完整度"
-          value={detailPending === undefined ? undefined : detailPending ? 'pending' : 'complete'}
-          onChange={(v) => {
-            setDetailPending(v === undefined ? undefined : v === 'pending');
-            setPage(1);
-          }}
-          options={[
-            { value: 'complete', label: '详情完整' },
-            { value: 'pending', label: '待补详情' },
-          ]}
-        />
-        <Space size={6}>
-          <Text type="secondary" style={{ fontSize: 12.5 }}>
-            跨渠道去重
-          </Text>
-          <Switch
-            size="small"
-            checked={dedupe}
-            onChange={(checked) => {
-              setDedupe(checked);
-              setPage(1);
-            }}
-          />
-        </Space>
-      </div>
+  const openEdit = async (row: ShowRecord) => {
+    try {
+      const full = await showsApi.getDetail(row.id);
+      setEditingShow(full);
+    } catch {
+      setEditingShow(row);
+    }
+  };
 
-      <div className="page-toolbar">
-        <div className="toolbar-group">
-          <Button icon={<ReloadOutlined />} loading={listQuery.isFetching} onClick={refresh}>
-            刷新
-          </Button>
-          {selectedRowKeys.length > 0 && (
-            <Tag color="blue">已勾选 {selectedRowKeys.length} 条记录</Tag>
-          )}
-        </div>
+  const enabledColCount = useMemo(
+    () => SHOW_TABLE_COLUMNS.filter((c) => visibleColumns[c.key]).length,
+    [visibleColumns],
+  );
 
-        <div className="toolbar-group">
-          <Permission code="ticket:show:edit">
-            <MigrationManager refresh={refresh} retry={(license) => {
-              setImportLicense(license);
-              setImportOpen(true);
-            }} />
-            <Button icon={<UploadOutlined />} onClick={() => { setImportLicense(null); setImportOpen(true); }}>
-              导入历史 SQLite
-            </Button>
-          </Permission>
-          <Permission code="ticket:show:export">
-            <Dropdown menu={{ items: exportMenu }}>
-              <Button type="primary" icon={<DownloadOutlined />} loading={exporting}>
-                导出台账
-              </Button>
-            </Dropdown>
-          </Permission>
-          <Permission code="ticket:show:delete">
-            <Button danger icon={<ClearOutlined />} onClick={handleOpenClear}>
-              清除数据
-            </Button>
-          </Permission>
-        </div>
-      </div>
+  const { tableColumns, totalScrollX } = useMemo(() => {
+    const activeDefs = SHOW_TABLE_COLUMNS.filter((c) => visibleColumns[c.key]);
+    const scrollX = activeDefs.reduce((acc, c) => acc + c.width, 48);
 
-      <Table
-        rowKey="id"
-        size="middle"
-        loading={listQuery.isLoading}
-        dataSource={listQuery.data?.items || []}
-        tableLayout="fixed"
-        scroll={{ x: 1180 }}
-        rowSelection={{
-          selectedRowKeys,
-          onChange: (keys) => setSelectedRowKeys(keys),
-        }}
-        onChange={(_pag, _filters, sorter) => {
-          const s = Array.isArray(sorter) ? sorter[0] : sorter;
-          if (s?.field) {
-            setSortBy(String(s.field));
-            setDesc(s.order === 'descend');
-          }
-        }}
-        pagination={{
-          current: page,
-          pageSize,
-          total: listQuery.data?.total || 0,
-          showSizeChanger: true,
-          pageSizeOptions: ['20', '50', '100', '200'],
-          showTotal: (t) => `共 ${t} 条演出记录`,
-          onChange: (p, ps) => {
-            setPage(p);
-            setPageSize(ps);
+    const cols: ColumnsType<ShowRecord> = activeDefs.map((col) => {
+      const sortOrder =
+        col.sorterField && sortBy === col.sorterField
+          ? desc
+            ? ('descend' as const)
+            : ('ascend' as const)
+          : null;
+
+      if (col.key === 'poster') {
+        return {
+          key: col.key,
+          title: col.title,
+          width: col.width,
+          align: 'center',
+          render: (_: unknown, r: ShowRecord) => (
+            <PosterThumb
+              url={r.poster_url}
+              title={r.title}
+              onPreview={(url, title) => setPreviewImage({ url, title })}
+            />
+          ),
+        };
+      }
+
+      if (col.key === 'source') {
+        return {
+          key: col.key,
+          title: col.title,
+          dataIndex: 'source',
+          width: col.width,
+          render: (val: string) => {
+            const label = sourceLabel(val);
+            return (
+              <Tooltip title={label}>
+                <Tag color="geekblue" className="show-source-tag">
+                  {label}
+                </Tag>
+              </Tooltip>
+            );
           },
-        }}
-        columns={[
-          {
-            title: '演出标题',
-            dataIndex: 'title',
-            render: (title: string, r: ShowRecord) => (
-              <div>
-                <Space size={6} wrap>
-                  <Text strong>{title}</Text>
-                  {(r.channel_offers?.length || 0) > 1 && (
-                    <Badge
-                      count={`${r.channel_offers?.length}渠道`}
-                      style={{ backgroundColor: '#2563eb' }}
-                    />
-                  )}
-                </Space>
-                <div style={{ fontSize: 12, color: 'var(--daxi-text-muted)' }}>
-                  {r.venue?.name || '-'}
-                </div>
-              </div>
-            ),
+        };
+      }
+
+      if (col.key === 'last_admin') {
+        return {
+          key: col.key,
+          title: col.title,
+          width: col.width,
+          render: (_: unknown, r: ShowRecord) => {
+            const label = formatLicenseAdmin(r.last_license_admin);
+            if (!label) return <span className="show-muted-dash">未关联管理员</span>;
+            return (
+              <Tooltip title={label}>
+                <Tag color="purple" className="show-source-tag">
+                  {label}
+                </Tag>
+              </Tooltip>
+            );
           },
-          {
-            title: '来源',
-            dataIndex: 'source',
-            width: 100,
-            render: (v: string) => <Tag color="geekblue">{SOURCE_LABELS[v] || v}</Tag>,
-          },
-          {
-            title: '城市 / 分类',
-            width: 108,
-            render: (_: unknown, r: ShowRecord) => (
-              <div>
-                <div>{r.venue?.city || '-'}</div>
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  {r.category || '-'}
-                </Text>
-              </div>
-            ),
-          },
-          {
-            title: '演出时间',
-            dataIndex: 'start_time',
-            sorter: true,
-            width: 156,
-            render: (v?: string) => <span className="tabular-nums">{fmtDateTime(v)}</span>,
-          },
-          {
-            title: '票价区间',
-            dataIndex: 'min_price',
-            sorter: true,
-            width: 112,
-            render: (_: unknown, r: ShowRecord) => (
-              <span className="tabular-nums">{formatPrice(r.price)}</span>
-            ),
-          },
-          {
-            title: '状态',
-            width: 100,
-            render: (_: unknown, r: ShowRecord) => {
-              const st = SHOW_STATUS_META[r.status || 'unknown'] || SHOW_STATUS_META.unknown;
-              const ps = r.perf_state ? PERF_STATE_META[r.perf_state] : null;
-              return (
-                <Space size={4} wrap>
-                  <Tag color={st.color}>{st.label}</Tag>
-                  {ps && <Tag color={ps.color}>{ps.label}</Tag>}
-                </Space>
-              );
-            },
-          },
-          {
-            title: '最近确认时间',
-            dataIndex: 'last_confirmed_at',
-            sorter: true,
-            width: 156,
-            render: (_: unknown, r: ShowRecord) => (
-              <span className="tabular-nums">
-                {fmtDateTime(r.last_confirmed_at || r.crawled_at)}
-              </span>
-            ),
-          },
-          {
-            title: '关联管理员',
-            width: 148,
-            render: (_: unknown, r: ShowRecord) => (
-              <Space size={4} wrap>
-                {r.last_license_admin?.username ? (
-                  <Tag color="purple">
-                    {r.last_license_admin.username}
-                    {r.last_license_admin.real_name &&
-                      `（${r.last_license_admin.real_name}）`}
+        };
+      }
+
+      if (col.key === 'title') {
+        return {
+          key: col.key,
+          title: col.title,
+          dataIndex: 'title',
+          width: col.width,
+          render: (title: string, r: ShowRecord) => {
+            const isPending = extraBool(r, 'detail_pending');
+            const offerCount = r.channel_offers?.length || 0;
+            return (
+              <div className="show-title-cell">
+                <Tooltip title={title}>
+                  <Text strong className="show-title-text">
+                    {title || '-'}
+                  </Text>
+                </Tooltip>
+                {isPending && (
+                  <Tag color="orange" className="show-inline-badge">
+                    待补
                   </Tag>
-                ) : (
-                  <Text type="secondary">未关联管理员</Text>
                 )}
-              </Space>
-            ),
+                {offerCount > 1 && (
+                  <Badge
+                    count={`${offerCount}渠道`}
+                    style={{ backgroundColor: '#2563eb', flexShrink: 0 }}
+                  />
+                )}
+              </div>
+            );
           },
-          {
-            title: '操作',
-            width: 144,
-            render: (_: unknown, r: ShowRecord) => (
-              <Space size={2}>
+        };
+      }
+
+      if (col.key === 'status') {
+        return {
+          key: col.key,
+          title: col.title,
+          width: col.width,
+          render: (_: unknown, r: ShowRecord) => {
+            const raw = r.perf_state;
+            if (raw) {
+              const meta = PERF_STATE_DISPLAY_META[raw] || { color: 'default', label: raw };
+              return <Tag color={meta.color}>{meta.label}</Tag>;
+            }
+            if (extraBool(r, 'detail_pending')) {
+              return <Tag color="orange">待补详情</Tag>;
+            }
+            return <span className="show-muted-dash">-</span>;
+          },
+        };
+      }
+
+      if (col.key === 'url') {
+        return {
+          key: col.key,
+          title: col.title,
+          width: col.width,
+          render: (_: unknown, r: ShowRecord) =>
+            r.url ? (
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0 }}
+                icon={<ExportOutlined />}
+                href={r.url}
+                target="_blank"
+                rel="noreferrer"
+              >
+                打开链接
+              </Button>
+            ) : (
+              <span className="show-muted-dash">-</span>
+            ),
+        };
+      }
+
+      if (col.key === 'actions') {
+        return {
+          key: col.key,
+          title: col.title,
+          width: col.width,
+          fixed: isWideScreen ? 'right' : undefined,
+          render: (_: unknown, r: ShowRecord) => (
+            <Space size={4}>
+              <Button
+                size="small"
+                type="link"
+                style={{ paddingInline: 4 }}
+                icon={<EyeOutlined />}
+                onClick={() => void openDetail(r)}
+              >
+                详情
+              </Button>
+              <Permission code="ticket:show:edit">
                 <Button
                   size="small"
                   type="link"
-                  icon={<EyeOutlined />}
-                  onClick={async () => {
-                    try {
-                      const full = await showsApi.getDetail(r.id);
-                      setDetailShow(full);
-                    } catch {
-                      setDetailShow(r);
-                    }
+                  style={{ paddingInline: 4 }}
+                  icon={<EditOutlined />}
+                  onClick={() => void openEdit(r)}
+                >
+                  编辑
+                </Button>
+              </Permission>
+              <Permission code="ticket:show:delete">
+                <Button
+                  size="small"
+                  type="link"
+                  danger
+                  style={{ paddingInline: 4 }}
+                  icon={<DeleteOutlined />}
+                  onClick={() => setDeleteTarget(r)}
+                >
+                  删除
+                </Button>
+              </Permission>
+            </Space>
+          ),
+        };
+      }
+
+      const isTabular =
+        col.key === 'seq' ||
+        col.key === 'start_time' ||
+        col.key === 'year' ||
+        col.key === 'month' ||
+        col.key === 'quarter' ||
+        col.key === 'day' ||
+        col.key === 'session_count' ||
+        col.key === 'price' ||
+        col.key === 'crawled_at' ||
+        col.key === 'last_confirmed_at';
+
+      return {
+        key: col.key,
+        title: col.title,
+        dataIndex: col.sorterField || col.key,
+        width: col.width,
+        sorter: Boolean(col.sorterField),
+        sortOrder,
+        ellipsis: { showTitle: true },
+        render: (_: unknown, r: ShowRecord, index: number) => {
+          const seqNumber = (page - 1) * pageSize + index + 1;
+          const val = getShowCellValue(r, col.key, seqNumber);
+          if (!val) return <span className="show-muted-dash">-</span>;
+          return (
+            <span className={col.key === 'id' ? 'mono' : isTabular ? 'tabular-nums' : undefined}>
+              {val}
+            </span>
+          );
+        },
+      };
+    });
+
+    return { tableColumns: cols, totalScrollX: scrollX };
+  }, [visibleColumns, sortBy, desc, page, pageSize, isWideScreen]);
+
+  const totalCount = listQuery.data?.total ?? 0;
+  const channelTotal = listQuery.data?.channel_total;
+
+  return (
+    <Space orientation="vertical" size={14} style={{ width: '100%' }}>
+      <Card className="page-card show-filter-card">
+        <div className="show-city-bar">
+          <div className="show-city-bar-left">
+            <Text type="secondary" className="show-city-label">
+              演出城市
+            </Text>
+            <div className="show-city-chips">
+              <Button
+                size="small"
+                type={!city ? 'primary' : 'text'}
+                onClick={() => {
+                  setCity(undefined);
+                  resetPageAndSelection();
+                }}
+              >
+                全部
+              </Button>
+              {hotCities.map((c) => (
+                <Button
+                  key={c}
+                  size="small"
+                  type={city === c ? 'primary' : 'text'}
+                  onClick={() => {
+                    setCity(c);
+                    resetPageAndSelection();
                   }}
                 >
-                  详情
+                  {c}
                 </Button>
-                <Permission code="ticket:show:edit">
-                  <Button
-                    size="small"
-                    type="link"
-                    icon={<EditOutlined />}
-                    onClick={() => setEditingShow(r)}
-                  >
-                    编辑
-                  </Button>
-                </Permission>
-              </Space>
-            ),
-          },
-        ]}
-      />
+              ))}
+              {city && !hotCities.includes(city) && (
+                <Tag
+                  color="blue"
+                  closable
+                  onClose={() => {
+                    setCity(undefined);
+                    resetPageAndSelection();
+                  }}
+                  style={{ marginInlineEnd: 0, alignSelf: 'center' }}
+                >
+                  {city}
+                </Tag>
+              )}
+            </div>
+          </div>
 
-      {/* 详情抽屉 */}
-      <Drawer
-        title={detailShow?.title || '演出详情'}
-        size={760}
-        open={detailShow !== null}
-        onClose={() => setDetailShow(null)}
-      >
-        {detailShow && (
-          <Space orientation="vertical" size={16} style={{ width: '100%' }}>
-            <Descriptions bordered size="small" column={2}>
-              <Descriptions.Item label="内部 ID" span={2}>
-                <span className="mono">{detailShow.id}</span>
-              </Descriptions.Item>
-              <Descriptions.Item label="来源平台">
-                {SOURCE_LABELS[detailShow.source] || detailShow.source}
-              </Descriptions.Item>
-              <Descriptions.Item label="分类">{detailShow.category || '-'}</Descriptions.Item>
-              <Descriptions.Item label="城市">{detailShow.venue?.city || '-'}</Descriptions.Item>
-              <Descriptions.Item label="场馆">{detailShow.venue?.name || '-'}</Descriptions.Item>
-              <Descriptions.Item label="演出时间">
-                {fmtDateTime(detailShow.start_time)}
-              </Descriptions.Item>
-              <Descriptions.Item label="票价区间">
-                {formatPrice(detailShow.price)}
-              </Descriptions.Item>
-              <Descriptions.Item label="节假日">{detailShow.holiday || '-'}</Descriptions.Item>
-              <Descriptions.Item label="详情链接">
-                {detailShow.url ? (
-                  <a href={detailShow.url} target="_blank" rel="noreferrer">
-                    打开原站页面
-                  </a>
-                ) : (
-                  '-'
-                )}
-              </Descriptions.Item>
-            </Descriptions>
+          <Button
+            size="small"
+            type="text"
+            icon={cityExpanded ? <UpOutlined /> : <DownOutlined />}
+            onClick={() => setCityExpanded((v) => !v)}
+            style={{ flexShrink: 0 }}
+          >
+            {cityExpanded ? '收起' : '展开'}
+          </Button>
+        </div>
 
-            {detailShow.sessions && detailShow.sessions.length > 0 && (
-              <Card size="small" title={`场次与票档明细（${detailShow.sessions.length} 场）`}>
-                <Table
-                  rowKey={(s, idx) => `${s.session_id || idx}`}
+        {cityExpanded && (
+          <div className="show-city-expanded-panel">
+            <div className="show-city-expanded-head">
+              <Input
+                size="small"
+                allowClear
+                prefix={<SearchOutlined style={{ color: 'var(--daxi-text-muted)' }} />}
+                placeholder="搜索更多城市..."
+                value={citySearch}
+                onChange={(e) => setCitySearch(e.target.value)}
+                style={{ width: 220, maxWidth: '100%' }}
+              />
+              <Text type="secondary" style={{ fontSize: 12.5 }}>
+                共收录 {allCities.length + 1} 个城市
+              </Text>
+            </div>
+            <div className="show-city-expanded-grid">
+              {filteredExpandedCities.map((c) => (
+                <Button
+                  key={c}
                   size="small"
-                  pagination={false}
-                  dataSource={detailShow.sessions}
-                  columns={[
-                    { title: '场次名称', dataIndex: 'name', width: 200 },
-                    {
-                      title: '开演时间',
-                      dataIndex: 'start_time',
-                      width: 160,
-                      render: (v?: string) => fmtDateTime(v),
-                    },
-                    {
-                      title: '票档',
-                      render: (_: unknown, s) => (
-                        <Space size={4} wrap>
-                          {(s.ticket_tiers || []).map((t, i) => (
-                            <Tag key={i} color={t.available === false ? 'default' : 'blue'}>
-                              {t.name || (t.price != null ? `¥${t.price}` : '未知票档')}
-                            </Tag>
-                          ))}
-                        </Space>
-                      ),
-                    },
-                  ]}
-                />
-              </Card>
+                  type={city === c ? 'primary' : 'default'}
+                  onClick={() => {
+                    setCity(c);
+                    setCityExpanded(false);
+                    setCitySearch('');
+                    resetPageAndSelection();
+                  }}
+                >
+                  {c}
+                </Button>
+              ))}
+              {filteredExpandedCities.length === 0 && (
+                <Text type="secondary" style={{ fontSize: 12.5 }}>
+                  未找到匹配城市
+                </Text>
+              )}
+            </div>
+          </div>
+        )}
+
+        <Divider style={{ margin: '10px 0 12px' }} />
+
+        <div className="show-action-bar">
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            loading={listQuery.isFetching}
+            onClick={refresh}
+          >
+            刷新
+          </Button>
+
+          <Permission code="ticket:show:export">
+            <Dropdown menu={{ items: exportMenu }}>
+              <Button size="small" icon={<DownloadOutlined />} loading={exporting}>
+                导出数据
+              </Button>
+            </Dropdown>
+          </Permission>
+
+          <RangePicker
+            size="small"
+            allowClear
+            value={pickerValue}
+            presets={rangePresets}
+            placeholder={['采集开始日期', '采集结束日期']}
+            onChange={(vals) => {
+              setConfirmedFrom(undefined);
+              setConfirmedTo(undefined);
+              setSavedDateRange(null);
+              if (vals?.[0] && vals?.[1]) {
+                setDateFrom(vals[0].format('YYYY-MM-DD'));
+                setDateTo(vals[1].format('YYYY-MM-DD'));
+              } else {
+                setDateFrom(undefined);
+                setDateTo(undefined);
+              }
+              resetPageAndSelection();
+            }}
+          />
+
+          <Button
+            size="small"
+            type={confirmedTodayActive ? 'primary' : 'default'}
+            onClick={handleToggleConfirmedToday}
+          >
+            今天确认过
+          </Button>
+
+          <Button
+            size="small"
+            type={detailPendingActive ? 'primary' : 'default'}
+            onClick={handleToggleDetailPending}
+          >
+            待补详情
+          </Button>
+
+          <Input.Search
+            size="small"
+            allowClear
+            placeholder="搜索演出标题关键词..."
+            value={keywordInput}
+            onChange={(e) => {
+              const v = e.target.value;
+              setKeywordInput(v);
+              if (!v) {
+                setKeyword('');
+                resetPageAndSelection();
+              }
+            }}
+            onSearch={(val) => {
+              setKeyword(val.trim());
+              resetPageAndSelection();
+            }}
+            style={{ width: 204, maxWidth: '100%' }}
+          />
+
+          <Select
+            size="small"
+            allowClear
+            showSearch
+            optionFilterProp="label"
+            placeholder="全部平台"
+            value={source}
+            onChange={(v) => {
+              setSource(v);
+              resetPageAndSelection();
+            }}
+            options={sourceOptions}
+            style={{ width: 148 }}
+          />
+
+          <Select
+            size="small"
+            allowClear
+            showSearch
+            placeholder="全部分类"
+            value={category}
+            onChange={(v) => {
+              setCategory(v);
+              resetPageAndSelection();
+            }}
+            options={(facetsQuery.data?.categories || []).map((c) => ({ value: c, label: c }))}
+            style={{ width: 120 }}
+          />
+
+          <Select
+            size="small"
+            allowClear
+            placeholder="全部状态"
+            value={perfState}
+            onChange={(v) => {
+              setPerfState(v);
+              resetPageAndSelection();
+            }}
+            options={Object.entries(PERF_STATE_META).map(([value, m]) => ({
+              value,
+              label: m.label,
+            }))}
+            style={{ width: 108 }}
+          />
+
+          <Button size="small" onClick={handleResetFilters}>
+            重置
+          </Button>
+
+          <Button
+            size="small"
+            icon={<TableOutlined />}
+            onClick={() => setColConfigOpen(true)}
+          >
+            列设置 ({enabledColCount})
+          </Button>
+        </div>
+
+        <div className="show-admin-subbar">
+          <Space size={10} wrap align="center">
+            <Space size={6}>
+              <Text type="secondary" style={{ fontSize: 12.5 }}>
+                跨渠道去重
+              </Text>
+              <Switch
+                size="small"
+                checked={dedupe}
+                onChange={(checked) => {
+                  setDedupe(checked);
+                  resetPageAndSelection();
+                }}
+              />
+            </Space>
+            {dedupe && channelTotal != null && channelTotal > totalCount && (
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                已合并同场多渠道（共 {channelTotal} 条原始渠道记录）
+              </Text>
+            )}
+            {selectedRowKeys.length > 0 && (
+              <Tag
+                color="blue"
+                closable
+                onClose={() => setSelectedRowKeys([])}
+                style={{ marginInlineEnd: 0 }}
+              >
+                已选中 {selectedRowKeys.length} 项
+              </Tag>
             )}
           </Space>
-        )}
-      </Drawer>
 
-      {/* 编辑演出 */}
+          <div className="toolbar-group show-admin-actions">
+            <Permission code="ticket:show:edit">
+              <MigrationManager
+                size="small"
+                refresh={refresh}
+                retry={(license) => {
+                  setImportLicense(license);
+                  setImportOpen(true);
+                }}
+              />
+              <Button
+                size="small"
+                icon={<UploadOutlined />}
+                onClick={() => {
+                  setImportLicense(null);
+                  setImportOpen(true);
+                }}
+              >
+                导入历史 SQLite
+              </Button>
+            </Permission>
+            <Permission code="ticket:show:delete">
+              <Button
+                size="small"
+                danger
+                icon={<ClearOutlined />}
+                onClick={handleOpenClear}
+              >
+                清除数据
+              </Button>
+            </Permission>
+          </div>
+        </div>
+      </Card>
+
+      <Card className="page-card show-table-card">
+        <Table<ShowRecord>
+          className="shows-desktop-table"
+          rowKey="id"
+          size="small"
+          loading={listQuery.isLoading || listQuery.isFetching}
+          dataSource={listQuery.data?.items || []}
+          columns={tableColumns}
+          tableLayout="fixed"
+          scroll={{ x: totalScrollX }}
+          rowClassName={(record, idx) => {
+            const selected = selectedRowKeys.includes(record.id);
+            if (selected) return 'show-row-selected';
+            return idx % 2 === 1 ? 'show-row-stripe' : '';
+          }}
+          locale={{
+            emptyText: (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description="暂无符合条件的演出记录"
+              />
+            ),
+          }}
+          rowSelection={{
+            columnWidth: 44,
+            selectedRowKeys,
+            onChange: (keys) => setSelectedRowKeys(keys),
+          }}
+          onChange={(_pag, _filters, sorter) => {
+            const s = Array.isArray(sorter) ? sorter[0] : sorter;
+            if (s?.field && s.order) {
+              setSortBy(String(s.field));
+              setDesc(s.order === 'descend');
+            } else {
+              setSortBy('last_confirmed_at');
+              setDesc(true);
+            }
+          }}
+          pagination={{
+            current: page,
+            pageSize,
+            total: totalCount,
+            showSizeChanger: true,
+            pageSizeOptions: ['20', '50', '100', '200'],
+            showTotal: (t, range) =>
+              t > 0
+                ? `当前显示 ${range[0]}-${range[1]} / 共 ${t} 条记录`
+                : '共 0 条记录',
+            onChange: (p, ps) => {
+              setPage(p);
+              setPageSize(ps);
+            },
+          }}
+        />
+      </Card>
+
+      <ShowDetailDrawer
+        show={detailShow}
+        onClose={() => setDetailShow(null)}
+        onPreviewImage={(url, title) => setPreviewImage({ url, title })}
+      />
+
+      <ShowEditDrawer
+        show={editingShow}
+        onClose={() => setEditingShow(null)}
+        onSaved={refresh}
+      />
+
+      <ShowColumnConfigDrawer
+        open={colConfigOpen}
+        visibleMap={visibleColumns}
+        onClose={() => setColConfigOpen(false)}
+        onSave={(next) => {
+          setVisibleColumns(next);
+          saveVisibleColumnsMap(next);
+          message.success('列显示配置已保存');
+        }}
+      />
+
       <Modal
-        title="编辑演出信息"
-        open={editingShow !== null}
-        onCancel={() => setEditingShow(null)}
-        onOk={() => editForm.submit()}
-        destroyOnHidden
+        title={previewImage?.title || '海报预览'}
+        open={previewImage !== null}
+        footer={null}
+        width={560}
+        onCancel={() => setPreviewImage(null)}
+        centered
       >
-        <Form form={editForm} layout="vertical" onFinish={handleSaveEdit}>
-          <Form.Item name="title" label="演出标题" rules={[{ required: true }]}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="category" label="分类">
-            <Input />
-          </Form.Item>
-          <Form.Item name="status" label="售票状态">
-            <Select
-              options={Object.entries(SHOW_STATUS_META).map(([value, m]) => ({
-                value,
-                label: m.label,
-              }))}
+        {previewImage && (
+          <div style={{ textAlign: 'center', padding: '8px 0' }}>
+            <img
+              src={previewImage.url}
+              alt={previewImage.title}
+              referrerPolicy="no-referrer"
+              style={{
+                maxWidth: '100%',
+                maxHeight: '72vh',
+                borderRadius: 8,
+                objectFit: 'contain',
+              }}
             />
-          </Form.Item>
-          <Form.Item name="city" label="城市">
-            <Input />
-          </Form.Item>
-          <Form.Item name="venue_name" label="场馆">
-            <Input />
-          </Form.Item>
-          <Space style={{ width: '100%' }}>
-            <Form.Item name="min_price" label="最低票价">
-              <InputNumber min={0} />
-            </Form.Item>
-            <Form.Item name="max_price" label="最高票价">
-              <InputNumber min={0} />
-            </Form.Item>
-          </Space>
-        </Form>
+          </div>
+        )}
       </Modal>
 
-      {/* 导入历史 SQLite */}
+      <Modal
+        title="确认删除该条演出记录？"
+        open={deleteTarget !== null}
+        onCancel={() => !deletingSingle && setDeleteTarget(null)}
+        onOk={handleConfirmSingleDelete}
+        okText="确认删除"
+        okButtonProps={{ danger: true, loading: deletingSingle }}
+      >
+        <Space orientation="vertical" size={12} style={{ width: '100%' }}>
+          <Text>您即将彻底删除演出项目：</Text>
+          {deleteTarget && <Alert type="error" showIcon title={deleteTarget.title} />}
+          <Text type="secondary" style={{ fontSize: 12.5 }}>
+            此删除操作不可撤销，删除后该记录将从云端共享库中移除。
+          </Text>
+        </Space>
+      </Modal>
+
       <Modal
         title="导入本地历史 SQLite（daxi.sqlite3）"
         open={importOpen}
@@ -653,9 +1119,15 @@ export function ShowsPage() {
           title="历史演出将合并到共享库"
           description="此处上传整个文件。请先关闭旧客户端，确认客户已授权并保留备份。系统按场次合并，人工修订也会共享，采集记录按客户保存。单文件上限 200 MB。"
         />
-        <InputNumber value={importLicense} min={1} precision={0} disabled={importing}
-          style={{ width: '100%', marginBottom: 14 }} onChange={setImportLicense}
-          placeholder="客户授权编号（非密钥），留空将按独立离线库保存" />
+        <InputNumber
+          value={importLicense}
+          min={1}
+          precision={0}
+          disabled={importing}
+          style={{ width: '100%', marginBottom: 14 }}
+          onChange={setImportLicense}
+          placeholder="客户授权编号（非密钥），留空将按独立离线库保存"
+        />
         <Upload.Dragger
           accept=".sqlite3,.db,.sqlite"
           multiple={false}
@@ -690,11 +1162,10 @@ export function ShowsPage() {
         </Upload.Dragger>
       </Modal>
 
-      {/* 安全预览清除 */}
       <Modal
-        title="安全预览并清除云端演出数据"
+        title="批量清除云端演出数据确认"
         open={clearOpen}
-        onCancel={() => setClearOpen(false)}
+        onCancel={() => !clearing && setClearOpen(false)}
         onOk={handleConfirmClear}
         okText="确认永久清除"
         okButtonProps={{ danger: true, loading: clearing, disabled: !clearPreview }}
@@ -702,7 +1173,7 @@ export function ShowsPage() {
         <Space orientation="vertical" size={14} style={{ width: '100%' }}>
           <Radio.Group
             value={clearScope}
-            onChange={(e) => loadClearPreview(e.target.value)}
+            onChange={(e) => void loadClearPreview(e.target.value)}
             options={[
               {
                 label: `已勾选记录 (${selectedRowKeys.length})`,
@@ -718,12 +1189,12 @@ export function ShowsPage() {
             <Alert
               type="warning"
               showIcon
-              title={`本次清除预计影响 ${clearPreview.events} 个去重事件 / ${clearPreview.channel_rows} 条场次记录 / ${clearPreview.raw_items} 条原始详情`}
+              title={`本次清除预计影响 ${clearPreview.events} 场演出 / ${clearPreview.channel_rows} 条渠道记录 / ${clearPreview.raw_items} 条原始详情`}
               description="清除操作不可撤销，请仔细核对影响数量后再确认。"
             />
           )}
         </Space>
       </Modal>
-    </Card>
+    </Space>
   );
 }

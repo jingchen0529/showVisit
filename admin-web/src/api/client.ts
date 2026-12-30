@@ -154,6 +154,7 @@ export async function downloadAdminFile(
 ): Promise<void> {
   const res = await http.get<Blob>(url, {
     params,
+    paramsSerializer: { indexes: null },
     responseType: 'blob',
     timeout: 120_000,
   });

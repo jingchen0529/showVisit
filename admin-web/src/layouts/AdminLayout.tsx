@@ -31,27 +31,51 @@ import { useUiStore } from '@/stores/uiStore';
 
 const { Header, Sider, Content } = Layout;
 
+const CLIENT_OPS_ROOTS = new Set(['LicenseCenter', 'ReleaseCenter']);
+
+function menuGroupKey(route: BackendMenuRoute): string {
+  if (CLIENT_OPS_ROOTS.has(route.name)) return 'ClientOps';
+  return route.name || route.path || 'default';
+}
+
 function buildAntdMenuItems(routes: BackendMenuRoute[]): MenuProps['items'] {
   const items: NonNullable<MenuProps['items']> = [];
+  let prevGroup: string | null = null;
 
-  const appendLeaves = (nodes: BackendMenuRoute[], inheritedIcon?: string) => {
+  const collectLeaves = (
+    nodes: BackendMenuRoute[],
+    inheritedIcon?: string,
+  ): NonNullable<MenuProps['items']> => {
+    const out: NonNullable<MenuProps['items']> = [];
     for (const r of nodes) {
       if (r.meta?.hideInMenu) continue;
       const icon = r.meta?.icon || inheritedIcon;
       const visibleChildren = (r.children || []).filter((c) => !c.meta?.hideInMenu);
       if (visibleChildren.length > 0) {
-        appendLeaves(visibleChildren, icon);
+        out.push(...collectLeaves(visibleChildren, icon));
       } else if (r.path) {
-        items.push({
+        out.push({
           key: r.path,
           icon: renderMenuIcon(icon),
           label: r.meta?.title || r.name,
         });
       }
     }
+    return out;
   };
 
-  appendLeaves(routes);
+  for (const root of routes) {
+    if (root.meta?.hideInMenu) continue;
+    const leaves = collectLeaves([root]);
+    if (leaves.length === 0) continue;
+    const group = menuGroupKey(root);
+    if (prevGroup !== null && prevGroup !== group) {
+      items.push({ type: 'divider' });
+    }
+    items.push(...leaves);
+    prevGroup = group;
+  }
+
   return items;
 }
 

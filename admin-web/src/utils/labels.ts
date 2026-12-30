@@ -34,10 +34,19 @@ export const SHOW_STATUS_META: Record<string, { color: string; label: string }> 
 };
 
 export const PERF_STATE_META: Record<string, { color: string; label: string }> = {
-  upcoming: { color: 'processing', label: '即将上演' },
-  ongoing: { color: 'green', label: '今日演出' },
-  ended: { color: 'default', label: '已结束' },
-  cancelled: { color: 'red', label: '已取消' },
+  upcoming: { color: 'processing', label: '未演出' },
+  ongoing: { color: 'green', label: '演出中' },
+  done: { color: 'default', label: '已演出' },
+  cancelled: { color: 'red', label: '取消' },
+};
+
+export const PERF_STATE_DISPLAY_META: Record<string, { color: string; label: string }> = {
+  ...PERF_STATE_META,
+  未演出: { color: 'processing', label: '未演出' },
+  演出中: { color: 'green', label: '演出中' },
+  已演出: { color: 'default', label: '已演出' },
+  取消: { color: 'red', label: '取消' },
+  ended: { color: 'default', label: '已演出' },
 };
 
 export const ROLE_TYPE_LABELS: Record<string, { color: string; label: string }> = {
@@ -246,12 +255,14 @@ export function formatAuditDetail(detail: Record<string, unknown> | null): strin
 
 export const MENU_PAGE_PRESETS = [
   { component: '/dashboard/overview/index', label: '数据总览页', path: '/dashboard/overview' },
-  { component: '/ticket/shows/index', label: '演出管理页', path: '/ticket/shows' },
+  { component: '/ticket/shows/index', label: '演出数据页', path: '/ticket/shows' },
+  { component: '/ticket/crawl-runs/index', label: '采集记录页', path: '/ticket/crawl-runs' },
+  { component: '/ticket/platforms/index', label: '平台管理页', path: '/ticket/platforms' },
   { component: '/ticket/cities/index', label: '城市管理页', path: '/ticket/cities' },
-  { component: '/ticket/platforms/index', label: '平台维护页', path: '/ticket/platforms' },
-  { component: '/release/list/index', label: '版本发布页', path: '/release/list' },
   { component: '/license/list/index', label: '授权管理页', path: '/license/list' },
-  { component: '/system/user/index', label: '管理员管理页', path: '/system/user' },
+  { component: '/release/list/index', label: '版本发布页', path: '/release/list' },
+  { component: '/system/captcha/index', label: '系统配置页', path: '/system/captcha' },
+  { component: '/system/user/index', label: '账号管理页', path: '/system/user' },
   { component: '/system/role/index', label: '角色权限页', path: '/system/role' },
   { component: '/system/menu/index', label: '菜单管理页', path: '/system/menu' },
   { component: '/system/audit/index', label: '操作日志页', path: '/system/audit' },
@@ -262,13 +273,16 @@ export const MENU_ICON_OPTIONS = [
   { label: '数据趋势', value: 'lucide:activity' },
   { label: '演出票券', value: 'lucide:ticket' },
   { label: '数据库', value: 'lucide:database' },
+  { label: '采集记录', value: 'lucide:history' },
+  { label: '平台分组', value: 'lucide:layers-3' },
   { label: '城市定位', value: 'lucide:map-pin' },
   { label: '版本发布', value: 'lucide:package-check' },
   { label: '发版火箭', value: 'lucide:rocket' },
   { label: '授权密钥', value: 'lucide:key-round' },
   { label: '安全认证', value: 'lucide:shield-check' },
   { label: '系统设置', value: 'lucide:settings' },
-  { label: '管理员团队', value: 'lucide:users' },
+  { label: '参数配置', value: 'lucide:badge-check' },
+  { label: '账号团队', value: 'lucide:users' },
   { label: '角色权限', value: 'lucide:shield' },
   { label: '菜单结构', value: 'lucide:list-tree' },
   { label: '操作日志', value: 'lucide:file-clock' },

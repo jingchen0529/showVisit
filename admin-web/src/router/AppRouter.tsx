@@ -14,6 +14,7 @@ import { MenusPage } from '@/pages/system/MenusPage';
 import { RolesPage } from '@/pages/system/RolesPage';
 import { UsersPage } from '@/pages/system/UsersPage';
 import { CitiesPage } from '@/pages/ticket/CitiesPage';
+import { CrawlRunsPage } from '@/pages/ticket/CrawlRunsPage';
 import { PlatformsPage } from '@/pages/ticket/PlatformsPage';
 import { ShowsPage } from '@/pages/ticket/ShowsPage';
 import { useAuthStore } from '@/stores/authStore';
@@ -83,6 +84,10 @@ export function AppRouter() {
           <Route
             path="/ticket/shows"
             element={<GuardedPage path="/ticket/shows" element={<ShowsPage />} />}
+          />
+          <Route
+            path="/ticket/crawl-runs"
+            element={<GuardedPage path="/ticket/crawl-runs" element={<CrawlRunsPage />} />}
           />
           <Route
             path="/ticket/cities"

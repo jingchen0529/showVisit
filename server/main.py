@@ -16,6 +16,7 @@ from server.routers import (
     admin_auth,
     admin_captcha,
     admin_cities,
+    admin_crawl_runs,
     admin_dashboard,
     admin_licenses,
     admin_platforms,
@@ -83,6 +84,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_releases.router)
     app.include_router(admin_settings.router)
     app.include_router(admin_shows.router)
+    app.include_router(admin_crawl_runs.router)
     app.include_router(admin_cities.router)
     app.include_router(releases_public.router)
     app.include_router(client_license.router)
