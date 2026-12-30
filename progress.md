@@ -294,3 +294,6 @@
 - 线上浏览器标题为「采集平台」，公开更新清单为已由用户此前上线的 v1.0.38。部署前数据库已只有该版本的 5 个文件，部署过程未触发发布清理。当前管理员初始环境密码已不再有效，登录接口返回 401，未重置账号。
 ### Notes
 - 服务器回滚点为 /opt/daxi/backups/pre-9e4ef8-20261230-131643、镜像 daxi-server:acd683e-qwhd1 和静态目录 /var/www/daxi/acd683e。回滚需恢复备份配置、切换镜像和 Nginx root 后 reload。此次部署没有删除线上安装包。
+
+### Correction
+- 上一条部署记录中的路径和 revision 缩写应为 9e4aef8，正确备份目录是 /opt/daxi/backups/pre-9e4aef8-20261230-131643，正确静态目录是 /var/www/daxi/9e4aef8，正确镜像 revision 是 9e4aef8d244785a1f4be21860f9619ecc73c4b18。
